@@ -837,9 +837,9 @@ let intrcount = ref 0
 let intrRequested () = !intrcount <> 0
 
 type stateItem =
-  { mutable ri : reconItem;
+  { ri : reconItem;
     mutable bytesTransferred : Uutil.Filesize.t;
-    mutable bytesToTransfer : Uutil.Filesize.t }
+    bytesToTransfer : Uutil.Filesize.t }
 
 let doTransport reconItemList numskip isSkip =
   let items =
@@ -1419,7 +1419,7 @@ module PathMap = Map.Make (Path)
 let waitForChangesRoot: Common.root -> unit -> unit Lwt.t =
   Remote.registerRootCmd
     "waitForChanges" Umarshal.unit Umarshal.unit
-    (fun (fspath, _) -> Fswatchold.wait (Update.archiveHash fspath))
+    (fun (fspath, _) -> Fswatch.wait (Update.archiveHash fspath))
 
 let waitForChanges t =
   let dt = t -. Unix.gettimeofday () in

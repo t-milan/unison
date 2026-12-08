@@ -276,19 +276,6 @@ let init () = begin
   argv
 end
 
-(* non-GUI startup for Mac GUI version *)
-let nonGuiStartup () = begin
-  let argv = init() in (* might not return *)
-  (* if it returns start a UI *)
-  (try
-    (match Util.StringMap.find uiPrefName argv with
-      "text"::_    -> (Uitext.Body.start Uicommon.Text; exit 0)
-    | "graphic"::_ -> () (* fallthru *)
-    | _            -> Prefs.printUsage Uicommon.usageMsg; exit 1)
-  with Not_found -> ());
-  ()
-end
-
 module Body = functor (Ui : Uicommon.UI) -> struct
   let argv = init() in (* might not return *)
   (* if it returns start a UI *)

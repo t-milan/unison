@@ -32,6 +32,6 @@ module F (M : sig type watch end) : sig
     val clear_event_memory : unit -> unit
   end
 
-  module F (M :S) : sig end
+  module F (_ : S) : sig end
 
 end

@@ -2429,10 +2429,10 @@ let t1 = Unix.gettimeofday () in
   let paths =
     match subpaths with
       Some (unsynchronizedPaths, blacklistedPaths) when unchangedOptions
-          && Fswatchold.running scanInfo.archHash ->
+          && Fswatch.running scanInfo.archHash ->
         let (>>) x f = f x in
         let paths =
-          Fswatchold.getChanges scanInfo.archHash
+          Fswatch.getChanges scanInfo.archHash
           (* We do not really need to filter here (they are filtered also
              by [buildUpdatePathTree], but that might reduce greatly and
              cheaply number of paths to consider... *)
@@ -2468,7 +2468,7 @@ let t1 = Unix.gettimeofday () in
         in
         filterPaths pathList (Safelist.append unsynchronizedPaths paths)
     | _ ->
-        if wantWatcher && Fswatchold.start scanInfo.archHash fspath then
+        if wantWatcher && Fswatch.start scanInfo.archHash then
           Hashtbl.replace previousFindOptions
             scanInfo.archHash (scanInfo.dirStamp, pathList)
         else

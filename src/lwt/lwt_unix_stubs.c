@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #include <errno.h>
@@ -710,3 +711,4 @@ CAMLprim value win_long_path_name(value path) {
 
   CAMLreturn(res == 0 || res > 32767 ? path : caml_copy_string_of_utf16(lbuf));
 }
+#endif /* _WIN32 */

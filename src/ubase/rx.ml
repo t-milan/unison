@@ -258,8 +258,8 @@ res
 (**** String matching ****)
 
 type state =
-  { mutable valid : bool;
-    mutable next : state array;
+  {         valid : bool;
+            next : state array;
             pos : pos;
             final : bool;
             desc : u }

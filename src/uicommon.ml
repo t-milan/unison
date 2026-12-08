@@ -184,9 +184,10 @@ let runtests =
   ^ "on the command line, dummy "
   ^ "subdirectories in the current directory will be created automatically.)")
 
-(* This ref is set to Test.test during initialization, avoiding a circular
-   dependency *)
-let testFunction = ref (fun () -> assert false)
+(* This ref is set to Test.test in the dedicated test binary (unison-test) *)
+let testFunction =
+  ref (fun () ->
+    raise (Util.Fatal "Self-tests are only available in the unison-test binary."))
 
 (**********************************************************************
                          Formatting functions

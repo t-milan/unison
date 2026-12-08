@@ -94,15 +94,6 @@ let installRoots termInteract =
   Negotiate.features (Common.sortRoots roots') >>=
   return)
 
-(* Alternate interface, should replace old interface eventually *)
-let installRoots2 () =
-  debug (fun () -> Util.msg "Installing roots...");
-  let () = uninstallRoots () in (* Clear out potential old roots *)
-  let roots = rawRoots () in
-  theroots :=
-    Safelist.map Remote.canonize ((Safelist.map Clroot.parseRoot) roots);
-  Lwt_unix.run (Negotiate.features (Common.sortRoots !theroots))
-
 let roots () =
   match !theroots with
     [root1;root2] -> (root1,root2)

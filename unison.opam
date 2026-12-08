@@ -1,35 +1,27 @@
 opam-version: "2.0"
-maintainer: "unison-hackers@lists.seas.upenn.edu"
+maintainer: "t-milan"
 authors: [
   "Trevor Jim"
   "Benjamin C. Pierce"
   "Jérôme Vouillon"
 ]
 license: "GPL-3.0-or-later"
-homepage: "https://www.cis.upenn.edu/~bcpierce/unison/"
-bug-reports: "https://github.com/bcpierce00/unison/issues"
-dev-repo: "git://github.com/bcpierce00/unison.git"
+homepage: "https://github.com/t-milan/unison"
+bug-reports: "https://github.com/t-milan/unison/issues"
+dev-repo: "git+https://github.com/t-milan/unison.git"
 build: [
-  [make "NATIVE=%{ocaml:native}%" "-j" jobs "tui" "fsmonitor" "manpage"] {!host-system-msvc:installed}
-  ["nmake" "NATIVE=%{ocaml:native}%" "tui" "fsmonitor"] {host-system-msvc:installed}
-]
-install: [
-  [make "install" "PREFIX=%{prefix}%"] {os != "win32"}
-  ["cmd" "/c" "copy" "src\\unison*.exe" "%{prefix}%\\bin"] {os = "win32"}
+  ["dune" "subst"] {dev}
+  ["dune" "build" "-p" name "-j" jobs "@install"]
+  ["dune" "runtest" "-p" name "-j" jobs] {with-test}
 ]
 depends: [
-  "ocaml" {>= "4.08"}
+  "ocaml" {>= "5.2"}
+  "dune" {>= "3.16"}
 ]
-depopts: [
-  "host-system-msvc" (* To silence the linter: needed for host-system-msvc:installed *)
-]
-synopsis: "File-synchronization tool for Unix and Windows"
+synopsis: "File-synchronization tool for Windows and Unix"
 description: """
-Unison is a file-synchronization tool for Unix and Windows. It allows
+Unison is a file-synchronization tool for Windows and Unix. It allows
 two replicas of a collection of files and directories to be stored on
 different hosts (or different disks on the same host), modified
 separately, and then brought up to date by propagating the changes in
-each replica to the other.
-
-This package contains the textual user interface, man pages and the
-file system monitor."""
+each replica to the other."""

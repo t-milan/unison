@@ -1,37 +1,75 @@
-(library
- (name compat)
- (wrapped false)
- (modules compat_digest))
+(include_subdirs unqualified)
+
+(rule
+ (target system_impl.ml)
+ (deps system/win/system_impl.ml)
+ (enabled_if (= %{os_type} "Win32"))
+ (action (copy %{deps} %{target})))
+
+(rule
+ (target system_impl.ml)
+ (deps system/generic/system_impl.ml)
+ (enabled_if (<> %{os_type} "Win32"))
+ (action (copy %{deps} %{target})))
+
+(rule
+ (target lwt_unix_impl.ml)
+ (deps lwt/win/lwt_unix_impl.ml)
+ (enabled_if (= %{os_type} "Win32"))
+ (action (copy %{deps} %{target})))
+
+(rule
+ (target lwt_unix_impl.ml)
+ (deps lwt/generic/lwt_unix_impl.ml)
+ (enabled_if (<> %{os_type} "Win32"))
+ (action (copy %{deps} %{target})))
+
+(rule
+ (target c_library_flags.sexp)
+ (enabled_if (= %{os_type} "Win32"))
+ (action (write-file %{target} "()")))
+
+(rule
+ (target c_library_flags.sexp)
+ (enabled_if (and (<> %{os_type} "Win32") (<> %{system} "macosx")))
+ (action (write-file %{target} "(-lutil)")))
+
+(rule
+ (target c_library_flags.sexp)
+ (enabled_if (= %{system} "macosx"))
+ (action (write-file %{target} "()")))
 
 (library
  (name unison_lib)
  (wrapped false)
- (modules :standard \ linktext linkgtk3 uigtk3 pixmaps uimacbridge test make_tools compat_digest)
- (modules_without_implementation ui)
+ (modules :standard \ linktext linktest test)
  (flags :standard
-        -open Compat_digest
         -w -3-6-9-10-26-27-32-34-35-38-39-50-52
-        -warn-error -3-6-9-10-26-27-32-34-35-39-50-52
+        -warn-error -3-6-9-10-26-27-32-34-35-38-39-50-52
         -no-strict-sequence)
  (foreign_stubs
   (language c)
-  (names bytearray_stubs osxsupport pty hash_compat props_xattr props_acl copy_stubs))
- (c_library_flags -lutil)
- (libraries compat str unix lwt_lib bigarray))
-
-(include_subdirs unqualified)
+  (names bytearray_stubs osxsupport pty hash_compat props_xattr props_acl copy_stubs system_win_stubs lwt_unix_stubs))
+ (c_library_flags (:include c_library_flags.sexp))
+ (libraries str unix))
 
 (executable
  (name linktext)
  (public_name unison)
- (package unison) ; Dummy: we don't use packages
+ (package unison)
  (modules linktext)
  (libraries unison_lib))
 
 (executable
- (name linkgtk3)
- (public_name unison-gui)
- (package unison-gui) ; Dummy: we don't use packages
- (flags :standard -w -3-6-9-27-32-52)
- (modules linkgtk3 uigtk3 pixmaps)
- (libraries threads unison_lib lablgtk3))
+ (name linktest)
+ (modules test linktest)
+ (flags :standard
+        -w -3-6-9-10-26-27-32-34-35-38-39-50-52
+        -warn-error -3-6-9-10-26-27-32-34-35-38-39-50-52
+        -no-strict-sequence)
+ (libraries unison_lib))
+
+(rule
+ (alias runtest)
+ (deps (:bin linktest.exe))
+ (action (run %{bin} -ui text -selftest)))

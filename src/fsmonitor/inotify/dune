@@ -11,16 +11,16 @@
    (= %{system} "linux_eabihf")
    (= %{system} "linux_eabi")))
  (modules :standard \ watcher)
- (flags :standard -w -3-27)
+ (flags :standard -w -3-27 -warn-error -3-27)
  (foreign_stubs
   (language c)
   (names inotify_stubs))
- (libraries unix lwt_lib))
+ (libraries unix unison_lib))
 
 (executable
  (name watcher)
  (public_name unison-fsmonitor)
- (package unison) ; Dummy: we don't use packages
+ (package unison)
  (enabled_if
   (or
    (= %{system} "linux")
@@ -29,5 +29,5 @@
    (= %{system} "linux_eabihf")
    (= %{system} "linux_eabi")))
  (modules watcher)
- (flags :standard -w -27)
+ (flags :standard -w -27 -warn-error -27)
  (libraries fswatcher_linux))

@@ -1,0 +1,13 @@
+(copy_files# ../watchercommon.ml{,i})
+(copy_files# ../../lwt/win/lwt_win.ml{,i})
+
+(executable
+ (name watcher)
+ (public_name unison-fsmonitor)
+ (package unison)
+ (enabled_if (= %{os_type} "Win32"))
+ (flags :standard
+        -w -3-6-9-26-27-32-34-35-38-39-50-52
+        -warn-error -3-6-9-26-27-32-34-35-38-39-50-52
+        -no-strict-sequence)
+ (libraries unix unison_lib))

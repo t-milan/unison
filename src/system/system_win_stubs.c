@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #define WINVER 0x0500
 
 #include <winsock2.h>
@@ -654,3 +655,4 @@ CAMLprim value win_vt_capable(value fd)
 
   CAMLreturn(Val_int(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING));
 }
+#endif /* _WIN32 */

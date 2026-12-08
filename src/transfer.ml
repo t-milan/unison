@@ -104,13 +104,13 @@ let minBlockSize = 700
 let queueSize = 65500
 let queueSizeFS = Uutil.Filesize.ofInt queueSize
 type tokenQueue =
-  { mutable data : Bytearray.t;  (* the queued tokens *)
+  { data : Bytearray.t;          (* the queued tokens *)
     mutable previous : [`Str of int | `Block of int | `None];
                                  (* some information about the
                                     previous token *)
     mutable pos : int;           (* head of the queue *)
     mutable prog : int;          (* the size of the data they represent *)
-    mutable bSize : int }        (* block size *)
+    bSize : int }                (* block size *)
 
 let encodeInt3 s pos i =
   assert (i >= 0 && i < 256 * 256 * 256);
@@ -612,9 +612,6 @@ struct
       mutable hitHit : int;
       mutable hitMiss : int;
       mutable missMiss : int;
-      mutable nbBlock : int;
-      mutable nbString : int;
-      mutable stringSize : int
     }
 
   let logMeasures pb =
@@ -680,9 +677,7 @@ struct
     let timer = Trace.startTimer "Compressing the new file" in
 
     (* Measures *)
-    let pb =
-      { hitHit = 0; hitMiss = 0; missMiss = 0;
-        nbBlock = 0; nbString = 0; stringSize = 0 } in
+    let pb = { hitHit = 0; hitMiss = 0; missMiss = 0 } in
 (*
     let transmit tokenList =
       Safelist.iter
