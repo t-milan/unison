@@ -1,0 +1,9 @@
+# Architecture Decision Records (ADRs)
+
+This directory documents significant architectural decisions made for this Unison fork.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-fork-direction-and-scope.md) | Fork Direction, Upstream Divergence, and Platform Scope | Accepted |
+| [0002](0002-single-build-system-dune.md) | Standardize on Dune as the Single OCaml Build System | Accepted |
+| [0003](0003-decoupled-ui-and-veloui.md) | Decoupled JSON-RPC Engine and VeloUI Windows Frontend | Accepted |
