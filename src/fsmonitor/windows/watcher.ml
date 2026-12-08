@@ -107,9 +107,9 @@ let flags =
             FILE_NOTIFY_CHANGE_LAST_WRITE; FILE_NOTIFY_CHANGE_CREATION;
             (*FILE_NOTIFY_CHANGE_SECURITY*)])
 
-let watch_root_directory path dir =
+let rec watch_root_directory path dir =
   let h = Lwt_win.open_directory path in
-  let path = Lwt_win.longpathname "" path in
+  let long_path = Lwt_win.longpathname "" path in
   let rec loop () =
     Lwt_win.readdirectorychanges h true flags >>= fun l ->
     let time = Unix.gettimeofday () in
@@ -118,7 +118,7 @@ let watch_root_directory path dir =
          if !previous_event <> Some ev then begin
            previous_event := Some ev;
            if !Watchercommon.debug then print_event ev;
-           let pathnm, ev = get_win_path path dir ev in
+           let pathnm, ev = get_win_path long_path dir ev in
            match pathnm with
              None ->
                ()
@@ -136,11 +136,31 @@ let watch_root_directory path dir =
   in
   ignore (Lwt.catch loop
             (fun e ->
-               set_watch dir None;
                begin try Lwt_win.close_dir h with Unix.Unix_error _ -> () end;
                if !Watchercommon.debug then
                  Format.eprintf "Error while reading directory changes: %s@."
-                   (Watchercommon.format_exc e); Lwt.return ()));
+                   (Watchercommon.format_exc e);
+               match get_watch dir with
+               | None -> Lwt.return ()
+               | Some watch_info ->
+                   (* Notify Unison that events may have been missed and attempt
+                      to re-establish the directory watch after a brief backoff. *)
+                   signal_overflow ();
+                   watch_info.handle <- None;
+                   Lwt_unix.sleep 1.0 >>= fun () ->
+                   begin match get_watch dir with
+                   | Some wi ->
+                       begin try
+                         wi.handle <- Some (watch_root_directory path dir)
+                       with Unix.Unix_error _ as e2 ->
+                         set_watch dir None;
+                         if !Watchercommon.debug then
+                           Format.eprintf "Failed to restart directory watch: %s@."
+                             (Watchercommon.format_exc e2)
+                       end;
+                       Lwt.return ()
+                   | None -> Lwt.return ()
+                   end));
   h
 
 let add_watch path file _ =

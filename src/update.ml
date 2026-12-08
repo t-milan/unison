@@ -341,6 +341,7 @@ let loadArchiveLocal fspath (thisRoot: string) :
       let header = input_line c in
       (* Sanity check on archive format *)
       if header<>formatString then begin
+        close_in_noerr c;
         Util.warn
           (Printf.sprintf
              "Archive format mismatch: found\n '%s'\n\
@@ -352,6 +353,7 @@ let loadArchiveLocal fspath (thisRoot: string) :
       let roots = input_line c in
       (* Sanity check on roots. *)
       if roots <> verboseArchiveName thisRoot then begin
+        close_in_noerr c;
         Util.warn
           (Printf.sprintf
              "Archive mismatch: found\n '%s'\n\
@@ -378,30 +380,30 @@ let loadArchiveLocal fspath (thisRoot: string) :
                          ^ fspath ^ "\n\
                          You should either upgrade Unison or invoke Unison \
                          once with -ignorearchives flag and then try again."));
-        try
-          (* Temporarily enable features that were used when storing the archive
-             to make sure the types are correct when loading the archive. *)
-          let negotiatedFts = Features.getEnabled () in
-          let () = Features.setEnabled commonFts in
-          (* Load the datastructure *)
-          let ((archive, hash, magic, properties) : archive * int * string * Proplist.t) =
-            Umarshal.from_channel mpayload c in
-          (* "paths" is stored separately to keep the archive file readable
-             for versions <= 2.53.3 *)
-          let properties =
-            try
-              let paths = Umarshal.from_channel mpaths c in
-              Proplist.add propPathKey paths properties
-            with End_of_file -> properties
-          in
-          close_in c;
-          (* Restore to the negotiated features *)
-          let () = Features.setEnabled negotiatedFts in
-          Some (archive, hash, magic, properties)
-        with Failure s | Umarshal.Error s -> raise (Util.Fatal (Printf.sprintf
-           "Archive file seems damaged (%s): \
-            use the -ignorearchives option, or \
-            throw away archives on both machines and try again" s)))
+        let negotiatedFts = Features.getEnabled () in
+        Fun.protect ~finally:(fun () -> Features.setEnabled negotiatedFts) (fun () ->
+          try
+            (* Temporarily enable features that were used when storing the archive
+               to make sure the types are correct when loading the archive. *)
+            Features.setEnabled commonFts;
+            (* Load the datastructure *)
+            let ((archive, hash, magic, properties) : archive * int * string * Proplist.t) =
+              Umarshal.from_channel mpayload c in
+            (* "paths" is stored separately to keep the archive file readable
+               for versions <= 2.53.3 *)
+            let properties =
+              try
+                let paths = Umarshal.from_channel mpaths c in
+                Proplist.add propPathKey paths properties
+              with End_of_file -> properties
+            in
+            close_in c;
+            Some (archive, hash, magic, properties)
+          with Failure s | Invalid_argument s | Umarshal.Error s ->
+            raise (Util.Fatal (Printf.sprintf
+              "Archive file seems damaged (%s): \
+               use the -ignorearchives option, or \
+               throw away archives on both machines and try again" s))))
     else
       (debug (fun() ->
          Util.msg "Archive %s not found\n"
@@ -1116,17 +1118,21 @@ let doArchiveCrashRecovery () =
           A new archive exists on all hosts: I'll use them.\n"
          Uutil.myName);
     Globals.allRootsIter (fun r -> postCommitArchiveOnRoot r ()) >>= (fun () ->
-    Globals.allRootsIter (fun r -> removeArchiveOnRoot r NewArch))
+    Globals.allRootsIter (fun r -> removeArchiveOnRoot r NewArch) >>= (fun () ->
+    (* Re-query archive presence now that MainArch has been installed on all roots *)
+    Globals.allRootsMap (fun r -> archivesExistOnRoot r ()) >>= (fun exl' ->
+    Lwt.return (fst (Safelist.split exl')))))
   end else if exists newnamesExist then begin
     Util.warn
       (Printf.sprintf
          "Warning: %s may have terminated abnormally last time.\n\
           A new archive exists on some hosts only; it will be ignored.\n"
          Uutil.myName);
-    Globals.allRootsIter (fun r -> removeArchiveOnRoot r NewArch)
+    Globals.allRootsIter (fun r -> removeArchiveOnRoot r NewArch) >>= (fun () ->
+    Lwt.return oldnamesExist)
   end else
-    Lwt.return ()
-  end >>= (fun () ->
+    Lwt.return oldnamesExist
+  end >>= (fun oldnamesExist ->
 
   (* Now verify that there are old archives on all hosts *)
   if forall oldnamesExist then begin
@@ -1308,7 +1314,7 @@ let rec removePathFromTree path tree =
         match removePathFromTree p t with
           None ->
             let newChildren = NameMap.remove nm children in
-            if NameMap.is_empty children then None else
+            if NameMap.is_empty newChildren then None else
             Some (PathTreeNode newChildren)
         | Some t ->
             Some (PathTreeNode (NameMap.add nm t children))
@@ -2565,7 +2571,18 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
      Lwt.return result))))
 
 let findUpdates ?wantWatcher subpaths =
-  let compareRev x y = -1 * (Path.compare x y) in (* Sort in reverse *)
+  let compareByComponents x y =
+    let rec cmp l1 l2 =
+      match l1, l2 with
+      | [], [] -> 0
+      | [], _ -> -1
+      | _, [] -> 1
+      | hd1 :: tl1, hd2 :: tl2 ->
+          let c = Name.compare hd1 hd2 in
+          if c <> 0 then c else cmp tl1 tl2
+    in
+    cmp (Path.toNames x) (Path.toNames y)
+  in
   let notIgnored p = not (Globals.shouldIgnore p) in
   let (//>) p ch =
     let rec prefix n1 n2 =
@@ -2577,16 +2594,16 @@ let findUpdates ?wantWatcher subpaths =
     in
     prefix (Path.toNames p) (Path.toNames ch)
   in
-  let rec keepPrefix acc p =
+  let keepPrefix acc p =
     match acc with
-    | [] -> [p]
-    | hd :: tl when p //> hd -> keepPrefix tl p (* p is hd's prefix, drop hd *)
+    | hd :: _ when hd //> p -> acc (* hd is already a prefix of p, drop p *)
     | _ -> p :: acc
   in
   let filteredPaths =
     Prefs.read Globals.paths
-    |> Safelist.sort compareRev
+    |> Safelist.sort compareByComponents
     |> Safelist.fold_left keepPrefix []
+    |> List.rev
     |> Safelist.filter notIgnored
   in
   findUpdatesOnPaths ?wantWatcher filteredPaths subpaths

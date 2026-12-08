@@ -26,7 +26,10 @@ let pseudo_prefix = "LEN"
 let pseudo path len = pseudo_prefix ^ (Uutil.Filesize.toString len) ^ "@" ^
                       (Digest.MD5.string (Path.toString path))
 
-let ispseudo f = Util.startswith f pseudo_prefix
+(* Real MD5 fingerprints are always 16 bytes; pseudo fingerprints start with
+   "LEN" and are always > 16 bytes ("LEN<len>@<16-byte-md5>"). Checking length
+   prevents the 1-in-2^24 false positive when a real MD5 begins with "LEN". *)
+let ispseudo f = String.length f <> 16 && Util.startswith f pseudo_prefix
 
 (* Assumes that (fspath, path) is a file and gives its ``digest '', that is  *)
 (* a short string of cryptographic quality representing it.                  *)

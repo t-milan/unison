@@ -459,7 +459,7 @@ struct
   (* Expected size of the [rsync_block_info] datastructure (in KiB). *)
   let memoryFootprint srcLength dstLength =
     let (blockSize, blockCount, csSize) = sizes srcLength dstLength in
-    blockCount * (csSize + 4)
+    (blockCount * (csSize + 4) + 1023) / 1024
 
   (*** DECOMPRESSION ***)
 

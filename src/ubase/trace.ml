@@ -153,7 +153,7 @@ let rec getLogch() =
       logch := Some (ch, file);
       ch
   | Some(ch, file) ->
-      if Prefs.read logfile = file then ch else begin
+      if Util.fileMaybeRelToUnisonDir (Prefs.read logfile) = file then ch else begin
         close_out ch;
         logch := None; getLogch ()
       end)

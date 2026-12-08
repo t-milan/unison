@@ -194,9 +194,20 @@ module ReTbl =
        let hash x = x.hash
      end)
 
-let h = ReTbl.create 101
+module EpsTbl =
+  Hashtbl.Make
+    (struct
+       type t = pos * u
+       let equal (p1, x) (p2, y) = p1 = p2 && x.hash = y.hash && x = y
+       let hash (p, x) = x.hash lxor (if p = Pos_bol then 0x5555 else 0)
+     end)
+
+let max_cache_entries = 16384
+
+let h = EpsTbl.create 101
 let rec contains_epsilon pos x =
-try ReTbl.find h x with Not_found ->
+let key = (pos, x) in
+try EpsTbl.find h key with Not_found ->
 let res =
   match x.desc with
     Cst _         -> never
@@ -210,14 +221,17 @@ let res =
   | Dif (y, z)    -> contains_epsilon pos y land
                      (lnot (contains_epsilon pos z))
 in
-ReTbl.add h x res; res
+if EpsTbl.length h >= max_cache_entries then EpsTbl.clear h;
+EpsTbl.add h key res; res
 
 module DiffTbl =
   Hashtbl.Make
     (struct
-       type t = int * u
-       let equal ((c : int), x) (d, y) = c = d && x.hash = y.hash && x = y
-       let hash (c, x) = x.hash + 11 * c
+       type t = int * pos * int * u
+       let equal ((nl1 : int), p1, (c : int), x) (nl2, p2, d, y) =
+         nl1 = nl2 && p1 = p2 && c = d && x.hash = y.hash && x = y
+       let hash (nl, p, c, x) =
+         x.hash + 11 * c + 31 * nl + (if p = Pos_bol then 1 else 0)
      end)
 
 let diff_cache = DiffTbl.create 101
@@ -237,7 +251,7 @@ let rec delta_seq nl pos c l =
         rdx
 
 and delta nl pos c x =
-let p = (c, x) in
+let p = (nl, pos, c, x) in
 try DiffTbl.find diff_cache p with Not_found ->
 let res =
   match x.desc with
@@ -252,6 +266,7 @@ let res =
   | Int l -> int (List.map (delta nl pos c) l)
   | Dif (y, z) -> dif (delta nl pos c y) (delta nl pos c z)
 in
+if DiffTbl.length diff_cache >= max_cache_entries then DiffTbl.clear diff_cache;
 DiffTbl.add diff_cache p res;
 res
 
@@ -813,7 +828,7 @@ let explode str =
       (mul beg [String.sub str s (i - s)], i)
     end else
     match str.[i] with
-      '\\' -> expl inner s (i + 2) acc beg
+      '\\' -> expl inner s (min (i + 2) l) acc beg
     | '{' ->
         let (t, i') = expl true (i + 1) (i + 1) [] [""] in
         expl inner i' i' acc

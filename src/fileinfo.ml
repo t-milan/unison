@@ -235,15 +235,17 @@ let stamp info =
 let ressStamp info = Osx.stamp info.osX
 
 let unchanged fspath path info =
-  (* The call to [Util.time] must be before the call to [get] *)
-  let t0 = Util.time () in
+  (* The call to [Unix.gettimeofday] must be before the call to [get] *)
+  let t0 = Unix.gettimeofday () in
   let info' = get ~archProps:info.desc true fspath path in
   let dataUnchanged =
-    Props.same_time info.desc info'.desc
+    Props.length info.desc = Props.length info'.desc
+      &&
+    Props.time info.desc = Props.time info'.desc
       &&
     stamp info = stamp info'
       &&
-    if Props.time info'.desc = t0 then begin
+    if floor (Props.time info'.desc) = floor t0 then begin
       Unix.sleep 1;
       false
     end else
@@ -251,4 +253,4 @@ let unchanged fspath path info =
   in
   (info', dataUnchanged,
    Osx.ressUnchanged info.osX.Osx.ressInfo info'.osX.Osx.ressInfo
-     (Some t0) dataUnchanged)
+     (Some (floor t0)) dataUnchanged)

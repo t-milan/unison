@@ -25,9 +25,12 @@ let debugverbose = Trace.debug "files+"
 
 (* ------------------------------------------------------------ *)
 
-let commitLogName = Util.fileInUnisonDir "DANGER.README"
+let legacyCommitLogName = Util.fileInUnisonDir "DANGER.README"
 
-let writeCommitLog source target tempname =
+let commitLogNameForRoot fspath =
+  Util.fileInUnisonDir ("DANGER." ^ Update.archiveHash fspath ^ ".README")
+
+let writeCommitLog commitLogName source target tempname =
   let sourcename = Fspath.toDebugString source in
   let targetname = Fspath.toDebugString target in
   debug (fun() -> Util.msg "Writing commit log: renaming %s to %s via %s\n"
@@ -46,7 +49,7 @@ let writeCommitLog source target tempname =
        Printf.fprintf c "(and delete this notice when you've done so).\n";
        close_out c)
 
-let clearCommitLog tmpName =
+let clearCommitLog commitLogName tmpName =
   debug (fun() -> (Util.msg "Deleting commit log\n"));
 
   let commitLogNameWin () =
@@ -67,23 +70,25 @@ let clearCommitLog tmpName =
     "clearing commit log"
       (fun () -> System.unlink commitLogUnlinkPath)
 
-let processCommitLog () =
-  if System.file_exists commitLogName then begin
+let checkCommitLogFile path =
+  if System.file_exists path then
     raise(Util.Fatal(
           Printf.sprintf
             "Warning: the previous run of %s terminated in a dangerous state.
             Please consult the file %s, delete it, and try again."
                 Uutil.myName
-                commitLogName))
-  end else
-    Lwt.return ()
+                path))
 
-let processCommitLogOnHost =
-  Remote.registerHostCmd "processCommitLog" Umarshal.unit Umarshal.unit processCommitLog
+let processCommitLogOnRoot =
+  Remote.registerRootCmd "processCommitLogForRoot" Umarshal.unit Umarshal.unit
+    (fun (fspath, ()) ->
+       checkCommitLogFile (commitLogNameForRoot fspath);
+       checkCommitLogFile legacyCommitLogName;
+       Lwt.return ())
 
 let processCommitLogs() =
   Lwt_unix.run
-    (Globals.allRootsIter (fun r -> processCommitLogOnHost r ()))
+    (Globals.allRootsIter (fun r -> processCommitLogOnRoot r ()))
 
 (* ------------------------------------------------------------ *)
 
@@ -332,32 +337,43 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
            (`FILE | `SYMLINK))    -> false
         | _                       -> true (* Safe default *) in
       if moveFirst then begin
+        let exception Move_exdev in
         debug (fun() -> Util.msg "rename: moveFirst=true\n");
         let tmpPath = Os.tempPath workingDirTo pathTo in
         let temp = Fspath.concat workingDirTo tmpPath in
         let temp' = Fspath.toDebugString temp in
+        let commitLog = commitLogNameForRoot fspathTo in
 
         debug (fun() ->
           Util.msg "moving %s to %s\n" (Fspath.toDebugString target) temp');
         Stasher.backup fspathTo localPathTo `ByCopying prevArch;
-        writeCommitLog source target temp';
+        writeCommitLog commitLog source target temp';
         Util.finalize (fun() ->
           (* If the first rename fails, the log can be removed: the
              filesystem is in a consistent state *)
           Os.rename "renameLocal(1)" target Path.empty temp Path.empty;
-          (* If the next renaming fails, we will be left with
-             DANGER.README file which will make any other
-             (similar) renaming fail in a cryptic way.  So it
-             seems better to abort early by converting Unix errors
-             to Fatal ones (rather than Transient). *)
-          Util.convertUnixErrorsToFatal "renaming with commit log"
-            (fun () ->
-              debug (fun() -> Util.msg "rename %s to %s\n"
-                       (Fspath.toDebugString source)
-                       (Fspath.toDebugString target));
-              Os.rename "renameLocal(2)" ?exdev
-                source Path.empty target Path.empty))
-          (fun _ -> clearCommitLog tmpPath);
+          (* If the next renaming fails with EXDEV and the caller handles it,
+             roll back the target rename cleanly so the caller can fall back
+             to copy+delete instead of stranding the directory in temp. *)
+          try
+            Util.convertUnixErrorsToFatal "renaming with commit log"
+              (fun () ->
+                debug (fun() -> Util.msg "rename %s to %s\n"
+                         (Fspath.toDebugString source)
+                         (Fspath.toDebugString target));
+                let exdev_opt =
+                  match exdev with
+                  | None -> None
+                  | Some _ -> Some (fun () -> raise_notrace Move_exdev)
+                in
+                Os.rename "renameLocal(2)" ?exdev:exdev_opt
+                  source Path.empty target Path.empty)
+          with Move_exdev ->
+            Util.convertUnixErrorsToFatal "rolling back rename after EXDEV"
+              (fun () ->
+                Os.rename "renameLocal(rollback)" temp Path.empty target Path.empty);
+            (match exdev with Some f -> f () | None -> assert false))
+          (fun _ -> clearCommitLog commitLog tmpPath);
         (* It is ok to leave a temporary file.  So, the log can be
            cleared before deleting it. *)
         Os.delete temp Path.empty

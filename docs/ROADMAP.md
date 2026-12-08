@@ -6,45 +6,45 @@ See [docs/adr/README.md](adr/README.md) for the Architecture Decision Records go
 
 ---
 
-## Phase 0 — Foundations, Build Consolidation & Critical Fixes *(In Progress)*
+## Phase 0 — Foundations, Build Consolidation & Critical Fixes *(Completed)*
 
 Goal: Establish a single clean build system (Dune), prune unmaintained legacy targets, and eliminate all critical security, memory-safety, crash, and core data-safety defects identified in the first-principles code review.
 
 ### Build & Repo Cleanup
 - [x] Record fork direction, build system, and UI Architecture Decision Records (`docs/adr/0001`–`0003`)
-- [ ] Consolidate OCaml build onto **Dune** (`dune build` / `dune test`) with native Windows + Linux/POSIX support
-- [ ] Remove legacy Makefiles (`Makefile`, `src/Makefile*`, `src/make_tools.ml`, `src/.depend`, sub-Makefiles)
-- [ ] Retire unmaintained UIs and dead targets (`uigtk3`, `uimac`, `unison-gui.opam`, `src/ui.mli`, `src/fsmonitor.py`, `src/fswatchold.ml`, `src/fsmonitor/solaris/`, `src/TODO.txt`, `src/ROADMAP.txt`)
-- [ ] Separate `test.ml` out of the production binary into a dedicated test executable so production servers never register destructive test RPCs
-- [ ] Update `unison.opam` and `.github/workflows/CI.yml` to build and test via Dune
+- [x] Consolidate OCaml build onto **Dune** (`dune build` / `dune test`) with native Windows + Linux/POSIX support
+- [x] Remove legacy Makefiles (`Makefile`, `src/Makefile*`, `src/make_tools.ml`, `src/.depend`, sub-Makefiles)
+- [x] Retire unmaintained UIs and dead targets (`uigtk3`, `uimac`, `unison-gui.opam`, `src/ui.mli`, `src/fsmonitor.py`, `src/fswatchold.ml`, `src/fsmonitor/solaris/`, `src/TODO.txt`, `src/ROADMAP.txt`)
+- [x] Separate `test.ml` out of the production binary into a dedicated test executable so production servers never register destructive test RPCs
+- [x] Update `unison.opam` and `.github/workflows/CI.yml` to build and test via Dune
 
 ### C FFI, OCaml GC & Runtime Safety
-- [ ] Fix all OCaml GC rooting violations (allocating inside `Store_field` on uninitialized blocks in `props_xattr.c`, `pty.c`, `lwt_unix_stubs.c`, `system_win_stubs.c`, `inotify_stubs.c`)
-- [ ] Fix `win_vt_capable` returning `Val_int(4)` instead of `Val_bool(...)` (`system_win_stubs.c`)
-- [ ] Fix `win_stat` double-stat recursion on non-symlinks, `WINTIME_TO_TIME` pre-1970 underflow, and `FSCTL_GET_REPARSE_POINT` size validation (`system_win_stubs.c`)
-- [ ] Fix `win_wait` unsigned timeout dead code, ignored `t2` completion short-circuit, `events` bounds check, `complQueue` leak, `win_kill_threads` handle guards, and `overlapped_action` / `win_readdirtorychanges` `GlobalAlloc` leaks (`lwt_unix_stubs.c`)
-- [ ] Fix Windows `ReadDirectoryChangesW` buffer use-after-release race (`lwt/win/lwt_unix_impl.ml`) and unchecked C parsing (`lwt_unix_stubs.c`)
-- [ ] Fix Windows named pipe squatting (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and `win_socket` OCaml 5 compatibility (`lwt_unix_stubs.c`)
-- [ ] Fix generic Lwt `wait_write` typo passing `inputs` instead of `outputs` (`lwt/generic/lwt_unix_impl.ml`)
-- [ ] Fix Windows ReFS cluster-alignment off-by-one-cluster rounding bug and `ClusterSizeInBytes == 0` guard (`copy_stubs.c`)
-- [ ] Fix remaining C stub defects (`props_xattr.c` glibc `strerror_r` / unchecked `malloc` / `ssize_t` truncation, `props_acl.c` `size_t` underflow / NULL deref / `acl_free`, `osxsupport.c` `fInfo` length check, `pty.c` `SearchPathW` / `HRESULT` / stub arity, `inotify_stubs.c` `IN_CLOEXEC` / length check)
+- [x] Fix all OCaml GC rooting violations (allocating inside `Store_field` on uninitialized blocks in `props_xattr.c`, `pty.c`, `lwt_unix_stubs.c`, `system_win_stubs.c`, `inotify_stubs.c`)
+- [x] Fix `win_vt_capable` returning `Val_int(4)` instead of `Val_bool(...)` (`system_win_stubs.c`)
+- [x] Fix `win_stat` double-stat recursion on non-symlinks, `WINTIME_TO_TIME` pre-1970 underflow, and `FSCTL_GET_REPARSE_POINT` size validation (`system_win_stubs.c`)
+- [x] Fix `win_wait` unsigned timeout dead code, ignored `t2` completion short-circuit, `events` bounds check, `complQueue` leak, `win_kill_threads` handle guards, and `overlapped_action` / `win_readdirtorychanges` `GlobalAlloc` leaks (`lwt_unix_stubs.c`)
+- [x] Fix Windows `ReadDirectoryChangesW` buffer use-after-release race (`lwt/win/lwt_unix_impl.ml`) and unchecked C parsing (`lwt_unix_stubs.c`)
+- [x] Fix Windows named pipe squatting (`FILE_FLAG_FIRST_PIPE_INSTANCE`) and `win_socket` OCaml 5 compatibility (`lwt_unix_stubs.c`)
+- [x] Fix generic Lwt `wait_write` typo passing `inputs` instead of `outputs` (`lwt/generic/lwt_unix_impl.ml`)
+- [x] Fix Windows ReFS cluster-alignment off-by-one-cluster rounding bug and `ClusterSizeInBytes == 0` guard (`copy_stubs.c`)
+- [x] Fix remaining C stub defects (`props_xattr.c` glibc `strerror_r` / unchecked `malloc` / `ssize_t` truncation, `props_acl.c` `size_t` underflow / NULL deref / `acl_free`, `osxsupport.c` `fInfo` length check, `pty.c` `SearchPathW` / `HRESULT` / stub arity, `inotify_stubs.c` `IN_CLOEXEC` / length check)
 
 ### Security & Wire Protocol Hardening
-- [ ] Fix shell command injection in `Files.diff` and `Files.formatMergeCmd` via single-pass placeholder substitution + hardened Windows quoting
-- [ ] Fix SSH option injection (`--` before `host`, stop splitting `user`/`port`/`host` on spaces, validate port format in `clroot.ml`)
-- [ ] Harden wire framing & deserialization: cap packet allocation size in `receivePacket`, verify remaining bytes before allocation in `Umarshal`, cap handshake line length in `receiveUntilSep`, catch `Invalid_argument`/`Not_found` cleanly, add server handshake timeout, and default `-socket` bind to loopback
+- [x] Fix shell command injection in `Files.diff` and `Files.formatMergeCmd` via single-pass placeholder substitution + hardened Windows quoting
+- [x] Fix SSH option injection (`--` before `host`, stop splitting `user`/`port`/`host` on spaces, validate port format in `clroot.ml`)
+- [x] Harden wire framing & deserialization: cap packet allocation size in `receivePacket`, verify remaining bytes before allocation in `Umarshal`, cap handshake line length in `receiveUntilSep`, catch `Invalid_argument`/`Not_found` cleanly, add server handshake timeout, and default `-socket` bind to loopback
 
 ### Core Sync Engine Data-Safety & Performance
-- [ ] Fix `Update.doArchiveCrashRecovery` checking stale `oldnamesExist` after recovering `NewArch`
-- [ ] Fix `Files.moveLocal` / `performRename` converting `EXDEV` from `Transient` to `Fatal` and stranding target directories
-- [ ] Scope `DANGER.README` per archive hash instead of process-global
-- [ ] Fix `Os.safeFingerprint` / `Fileinfo.unchanged` race detection (`Unix.gettimeofday ()` + `Props.length` check)
-- [ ] Fix `Transfer.Rsync.memoryFootprint` returning bytes instead of KiB (1024x rsync concurrency throttling bug)
-- [ ] Fix `Fingerprint.ispseudo` false-positive collision on 16-byte raw MD5s starting with `"LEN"`
-- [ ] Fix `Unicode.encode_char` 3-byte and 4-byte bounds checks before `Bytes.unsafe_set`
-- [ ] Fix `Update.findUpdates` overlapping-path deduplication when ASCII `< '/'` sorts between prefix and child
-- [ ] Fix Windows watcher error/overflow recovery (64 KiB buffer, trigger `signal_overflow` and restart instead of silently stopping)
-- [ ] Fix `Rx` global cache key poisoning (`pos`/`nl`) + trailing backslash crash, and `Trace.getLogch` reopen-on-every-line bug
+- [x] Fix `Update.doArchiveCrashRecovery` checking stale `oldnamesExist` after recovering `NewArch`
+- [x] Fix `Files.moveLocal` / `performRename` converting `EXDEV` from `Transient` to `Fatal` and stranding target directories
+- [x] Scope `DANGER.README` per archive hash instead of process-global
+- [x] Fix `Os.safeFingerprint` / `Fileinfo.unchanged` race detection (`Unix.gettimeofday ()` + `Props.length` check)
+- [x] Fix `Transfer.Rsync.memoryFootprint` returning bytes instead of KiB (1024x rsync concurrency throttling bug)
+- [x] Fix `Fingerprint.ispseudo` false-positive collision on 16-byte raw MD5s starting with `"LEN"`
+- [x] Fix `Unicode.encode_char` 3-byte and 4-byte bounds checks before `Bytes.unsafe_set`
+- [x] Fix `Update.findUpdates` overlapping-path deduplication when ASCII `< '/'` sorts between prefix and child
+- [x] Fix Windows watcher error/overflow recovery (64 KiB buffer, trigger `signal_overflow` and restart instead of silently stopping)
+- [x] Fix `Rx` global cache key poisoning (`pos`/`nl`) + trailing backslash crash, and `Trace.getLogch` reopen-on-every-line bug
 
 ---
 

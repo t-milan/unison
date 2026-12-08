@@ -76,14 +76,14 @@ let encode_char s i l c =
       i + 2
     end
   end else if c < 0x10000 then begin
-    if i + 1 >= l then fail () else begin
+    if i + 2 >= l then fail () else begin
       set s i (c lsr 12 + 0xE0);
       set s (i + 1) ((c lsr 6) land 0x3f + 0x80);
       set s (i + 2) (c land 0x3f + 0x80);
       i + 3
     end
   end else begin
-    if i + 1 >= l then fail () else begin
+    if i + 3 >= l then fail () else begin
       set s i (c lsr 18 + 0xF0);
       set s (i + 1) ((c lsr 12) land 0x3f + 0x80);
       set s (i + 2) ((c lsr 6) land 0x3f + 0x80);
