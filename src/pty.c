@@ -120,7 +120,7 @@ CAMLprim value win_openpty(value unit)
 
   /* This is the only way to use the new API while remaining compatible
    * with older Windows versions. */
-  pCreatePseudoConsole = (sCreatePseudoConsole)
+  pCreatePseudoConsole = (sCreatePseudoConsole)(void *)
       GetProcAddress(kernel32_module, "CreatePseudoConsole");
   if (pCreatePseudoConsole == NULL) {
     caml_unix_error(ENOSYS, "openpty", Nothing);
@@ -192,7 +192,7 @@ CAMLprim value win_closepty(value pty)
 
   /* This is the only way to use the new API while remaining compatible
    * with older Windows versions. */
-  pClosePseudoConsole = (sClosePseudoConsole)
+  pClosePseudoConsole = (sClosePseudoConsole)(void *)
       GetProcAddress(kernel32_module, "ClosePseudoConsole");
   if (pClosePseudoConsole == NULL) {
     caml_unix_error(ENOSYS, "closepty", Nothing);

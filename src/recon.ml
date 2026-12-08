@@ -322,28 +322,51 @@ let actionKind fromRc toRc =
   `DELETION
 
 let shouldCancel path rc1 rc2 root =
-  let test kind =
+  let testAt p kind =
     testCancelPref root kind
       ||
-    testPartialCancelPref root path kind
+    testPartialCancelPref root p kind
   in
+  let test kind = testAt path kind in
   let testSize rc =
        Prefs.read maxSizeThreshold >= 0
-    && Props.length rc.desc >=
+    && snd rc.size >=
          Uutil.Filesize.ofInt64
            (Int64.mul (Int64.of_int 1000)
                       (Int64.of_int (Prefs.read maxSizeThreshold)))
   in
-  match actionKind rc1 rc2 with
-    `UPDATE   ->
-     if test `UPDATE then true, "would update a file with noupdate or noupdatepartial set"
-     else testSize rc1, "would transfer a file of size greater than maxsizethreshold"
-  | `DELETION ->
-     if test `UPDATE then true, "would update a file with noupdate or noupdatepartial set"
-     else test `DELETION, "would delete a file with nodeletion or nodeletionpartial set"
-  | `CREATION ->
-     if test `CREATION then true, "would create a file with nocreation or nocreationpartial set"
-     else testSize rc1, "would transfer a file of size greater than maxsizethreshold"
+  match rc1.status with
+  | `MovedOut (dstPath, _, toDstRc) ->
+      let dst = Path.toString dstPath in
+      if test `DELETION then
+        true, "would delete/move a file with nodeletion or nodeletionpartial set"
+      else if toDstRc.typ = `ABSENT && testAt dst `CREATION then
+        true, "would create/move a file with nocreation or nocreationpartial set"
+      else if toDstRc.typ <> `ABSENT && testAt dst `UPDATE then
+        true, "would update/move a file with noupdate or noupdatepartial set"
+      else
+        testSize rc1, "would transfer a file of size greater than maxsizethreshold"
+  | `MovedIn (srcPath, _, _) ->
+      let src = Path.toString srcPath in
+      if testAt src `DELETION then
+        true, "would delete/move a file with nodeletion or nodeletionpartial set"
+      else if rc2.typ = `ABSENT && test `CREATION then
+        true, "would create/move a file with nocreation or nocreationpartial set"
+      else if rc2.typ <> `ABSENT && test `UPDATE then
+        true, "would update/move a file with noupdate or noupdatepartial set"
+      else
+        testSize rc1, "would transfer a file of size greater than maxsizethreshold"
+  | _ ->
+      match actionKind rc1 rc2 with
+        `UPDATE   ->
+         if test `UPDATE then true, "would update a file with noupdate or noupdatepartial set"
+         else testSize rc1, "would transfer a file of size greater than maxsizethreshold"
+      | `DELETION ->
+         if test `UPDATE then true, "would update a file with noupdate or noupdatepartial set"
+         else test `DELETION, "would delete a file with nodeletion or nodeletionpartial set"
+      | `CREATION ->
+         if test `CREATION then true, "would create a file with nocreation or nocreationpartial set"
+         else testSize rc1, "would transfer a file of size greater than maxsizethreshold"
 
 let filterRi ri =
   match ri.replicas with

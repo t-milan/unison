@@ -249,14 +249,14 @@ void win_init()
     return;
   }
 
-  pNtQueryInformationFile = (sNtQueryInformationFile) GetProcAddress(
+  pNtQueryInformationFile = (sNtQueryInformationFile)(void *) GetProcAddress(
       ntdll_module, "NtQueryInformationFile");
   if (pNtQueryInformationFile == NULL) {
     nt_api_available = 0;
     return;
   }
 
-  pRtlNtStatusToDosError = (sRtlNtStatusToDosError) GetProcAddress(
+  pRtlNtStatusToDosError = (sRtlNtStatusToDosError)(void *) GetProcAddress(
       ntdll_module, "RtlNtStatusToDosError");
   if (pRtlNtStatusToDosError == NULL) {
     nt_api_available = 0;

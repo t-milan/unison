@@ -186,14 +186,6 @@ let combine top bot op f l =
   in
   combine top l
 
-module ReTbl =
-  Hashtbl.Make
-    (struct
-       type t = u
-       let equal x y = x.hash = y.hash && x = y
-       let hash x = x.hash
-     end)
-
 module EpsTbl =
   Hashtbl.Make
     (struct
@@ -283,7 +275,7 @@ type rx =
   { initial : state;
     categ   : int array;
     ncat    : int;
-    states  : state ReTbl.t }
+    states  : state EpsTbl.t }
 
 let unknown =
   { valid = false; next = [||]; desc = empty ; pos = Pos_bol; final = false }
@@ -296,11 +288,12 @@ let mk_state ncat pos desc =
     final = contains_epsilon pos desc <> 0 }
 
 let find_state states ncat pos desc =
+  let key = (pos, desc) in
   try
-    ReTbl.find states desc
+    EpsTbl.find states key
   with Not_found ->
     let st = mk_state ncat pos desc in
-    ReTbl.add states desc st;
+    EpsTbl.add states key st;
     st
 
 let rec validate s i l rx cat st c =
@@ -370,7 +363,7 @@ let match_pref rx s p =
   if l0 >= 0 then Some (l0 - p) else None
 
 let mk_rx init categ ncat =
-  let states = ReTbl.create 97 in
+  let states = EpsTbl.create 97 in
   { initial = find_state states ncat Pos_bol init;
     categ = categ;
     ncat = ncat;

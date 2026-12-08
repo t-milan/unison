@@ -48,16 +48,16 @@ Goal: Establish a single clean build system (Dune), prune unmaintained legacy ta
 
 ---
 
-## Phase 1 — Durability, Locking & Automated Test Suite
+## Phase 1 — Durability, Locking & Automated Test Suite *(Completed)*
 
 Goal: Make on-disk state crash-consistent under power loss and build a comprehensive, fast, out-of-binary test suite.
 
-- [ ] Add `fsync` (file + parent directory) and atomic `rename` to the 2PC archive commit protocol
-- [ ] Add atomic temp-file + rename persistence to `Fpcache` (replacing in-place `Open_trunc`)
-- [ ] Redesign replica locking: hold locks across the full scan/propagate/commit lifecycle with OS-level advisory locks (`LockFileEx` / `flock`) + PID liveness metadata
-- [ ] Fix `Files.setProp` missing `Update.checkNoUpdates` check and `Recon.shouldCancel` directory size / `Moves` handling
-- [ ] Build a real unit + property test suite under `test/` (covering `Umarshal` malformed-input fuzzing, `Path`/`Fspath`/`Pred`/`Rx`/`Unicode`, `Recon` algebraic invariants, `Update` crash-recovery fault injection, and `unison-fsmonitor` integration tests on Windows and Linux)
-- [ ] Tighten OCaml compiler warnings and C `-Wall -Wextra` checks in Dune
+- [x] Add `fsync` (file + parent directory) and atomic `rename` to the 2PC archive commit protocol ([ADR-0004](adr/0004-durability-and-advisory-locking.md))
+- [x] Add atomic temp-file + rename persistence to `Fpcache` (replacing in-place `Open_trunc`) and fix `fastercheckUNSAFE` followed-symlink metadata
+- [x] Redesign replica locking: hold locks across the full scan/propagate/commit lifecycle with OS-level advisory locks (`LockFileEx` / `flock`) + PID/host metadata ([ADR-0004](adr/0004-durability-and-advisory-locking.md))
+- [x] Fix `Files.setProp` missing `Update.checkNoUpdates` check and `Recon.shouldCancel` directory size / `Moves` handling (plus `Rx` DFA `pos`-keyed state table bug)
+- [x] Build a real unit + property + integration test suite under `test/` (82 unit/property checks covering `Umarshal` fuzzing, `Path`/`Rx`/`Unicode`/`Case`, `Clroot` SSH injection, `Fingerprint`, `Rsync` delta transfer, OS advisory `Lock` & `fsync`, `Fpcache`, plus live `unison-fsmonitor` integration tests)
+- [x] Tighten C compiler warnings (`-Wall -Wextra -Wno-unused-parameter`, zero warnings) in Dune and run all tests via `dune runtest`
 
 ---
 

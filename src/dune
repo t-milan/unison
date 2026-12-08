@@ -49,6 +49,7 @@
         -no-strict-sequence)
  (foreign_stubs
   (language c)
+  (flags :standard -Wall -Wextra -Wno-unused-parameter)
   (names bytearray_stubs osxsupport pty hash_compat props_xattr props_acl copy_stubs os_durability_stubs system_win_stubs lwt_unix_stubs))
  (c_library_flags (:include c_library_flags.sexp))
  (libraries str unix))

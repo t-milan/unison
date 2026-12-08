@@ -176,6 +176,7 @@ let setPropLocal (fspath, (path, ui, newDesc, oldDesc)) =
   (* [ui] provides the modtime while [newDesc] provides the other
      file properties *)
   let localPath = Update.translatePathLocal fspath path in
+  ignore (Update.checkNoUpdates fspath localPath ui);
   let (workingDir,realPath) = Fspath.findWorkingDir fspath localPath in
   Fileinfo.set workingDir realPath (`Update oldDesc) newDesc;
   let newDesc = Props.purgeExtData newDesc in
@@ -206,8 +207,6 @@ let updatePropsOnRoot =
 let updateProps root path propOpt ui =
   updatePropsOnRoot root (path, propOpt, ui)
 
-(* FIX: we should check there has been no update before performing the
-   change *)
 let setProp rootFrom pathFrom rootTo pathTo newDesc oldDesc uiFrom uiTo =
   debug (fun() ->
     Util.msg

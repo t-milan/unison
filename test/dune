@@ -1,0 +1,27 @@
+(test
+ (name unit_tests)
+ (modules unit_tests)
+ (libraries unison_lib unix))
+
+(executable
+ (name fsmonitor_tests)
+ (modules fsmonitor_tests)
+ (libraries unix))
+
+(rule
+ (alias runtest)
+ (enabled_if (= %{os_type} "Win32"))
+ (deps (:test fsmonitor_tests.exe) (:fsm ../src/fsmonitor/windows/watcher.exe))
+ (action (run %{test} %{fsm})))
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (or
+   (= %{system} "linux")
+   (= %{system} "linux_elf")
+   (= %{system} "elf")
+   (= %{system} "linux_eabihf")
+   (= %{system} "linux_eabi")))
+ (deps (:test fsmonitor_tests.exe) (:fsm ../src/fsmonitor/inotify/watcher.exe))
+ (action (run %{test} %{fsm})))
