@@ -25,15 +25,18 @@ open Lwt
 type interface =
    Text
  | Graphic
+ | Ipc
 
 let minterface =
-  Umarshal.(sum2 unit unit
+  Umarshal.(sum3 unit unit unit
               (function
-               | Text -> I21 ()
-               | Graphic -> I22 ())
+               | Text -> I31 ()
+               | Graphic -> I32 ()
+               | Ipc -> I33 ())
               (function
-               | I21 () -> Text
-               | I22 () -> Graphic))
+               | I31 () -> Text
+               | I32 () -> Graphic
+               | I33 () -> Ipc))
 
 module type UI =
 sig
@@ -1221,3 +1224,392 @@ let exitCode = function
   | (true, false)  -> 1
   | _              -> 2
 (* (anySkipped?, anyFailure?) -> exit code *)
+
+(**********************************************************************
+                   Unified Sync-Session Controller
+ **********************************************************************)
+
+module Session = struct
+  type direction_change =
+    | DirLeftToRight
+    | DirRightToLeft
+    | DirMerge
+    | DirSkip
+    | DirRevert
+    | DirNewer
+    | DirOlder
+    | DirChanged
+    | DirInvert
+
+  type item_summary = {
+    updates_to_do : int;
+    skipped : int;
+    bytes_to_root1 : Uutil.Filesize.t;
+    bytes_to_root2 : Uutil.Filesize.t;
+    total_bytes : Uutil.Filesize.t;
+  }
+
+  type scan_result = {
+    items : Common.reconItem list;
+    any_equal_updates : bool;
+    dangerous_paths : Path.t list;
+    found_archives : bool;
+  }
+
+  type progress_event = {
+    index : int;
+    path : Path.t;
+    item_bytes_transferred : Uutil.Filesize.t;
+    item_bytes_total : Uutil.Filesize.t;
+    total_items_transferred : int;
+    total_items_to_transfer : int;
+    total_bytes_transferred : Uutil.Filesize.t;
+    total_bytes_to_transfer : Uutil.Filesize.t;
+    percent : float;
+    rate_bytes_per_sec : float;
+    eta : string;
+  }
+
+  type item_outcome =
+    | ItemSucceeded of { index : int; path : Path.t; partial : bool }
+    | ItemFailed of { index : int; path : Path.t; error : string }
+
+  type propagate_result = {
+    transferred : int;
+    skipped : int;
+    failed_paths : (Path.t * string) list;
+    partial_paths : Path.t list;
+    not_started : int;
+    aborted : bool;
+  }
+
+  let summarize items =
+    let updates_to_do, skipped, bytes_to_root1, bytes_to_root2 =
+      Safelist.fold_left
+        (fun (howmany, skipped, bytes1, bytes2) ri ->
+          if Common.problematic ri then
+            (howmany, skipped + 1, bytes1, bytes2)
+          else
+            let b1, b2 =
+              match ri.replicas with
+              | Problem _ -> (bytes1, bytes2)
+              | Different { direction; _ } -> (
+                  match direction with
+                  | Conflict _ | Merge -> (bytes1, bytes2)
+                  | Replica1ToReplica2 ->
+                      (bytes1, Uutil.Filesize.add (Common.riLength ri) bytes2)
+                  | Replica2ToReplica1 ->
+                      (Uutil.Filesize.add (Common.riLength ri) bytes1, bytes2))
+            in
+            (howmany + 1, skipped, b1, b2))
+        (0, 0, Uutil.Filesize.zero, Uutil.Filesize.zero)
+        items
+    in
+    let total_bytes =
+      Safelist.fold_left
+        (fun acc ri -> Uutil.Filesize.add (Common.riLength ri) acc)
+        Uutil.Filesize.zero items
+    in
+    { updates_to_do; skipped; bytes_to_root1; bytes_to_root2; total_bytes }
+
+  let apply_direction change ri =
+    match change with
+    | DirLeftToRight -> (
+        match ri.replicas with
+        | Different diff -> diff.direction <- Replica1ToReplica2; true
+        | Problem _ -> false)
+    | DirRightToLeft -> (
+        match ri.replicas with
+        | Different diff -> diff.direction <- Replica2ToReplica1; true
+        | Problem _ -> false)
+    | DirMerge -> (
+        match ri.replicas with
+        | Different diff -> diff.direction <- Merge; true
+        | Problem _ -> false)
+    | DirSkip -> (
+        match ri.replicas with
+        | Different { direction = Conflict _; _ } -> true
+        | Different diff -> diff.direction <- Conflict "skip requested"; true
+        | Problem _ -> false)
+    | DirRevert -> (
+        match ri.replicas with
+        | Different _ -> Recon.revertToDefaultDirection ri; true
+        | Problem _ -> false)
+    | DirNewer -> (
+        match ri.replicas with
+        | Different { direction = Conflict _; _ } ->
+            Recon.setDirection ri `Newer `Force; true
+        | Different _ ->
+            Recon.setDirection ri `Newer `Prefer; true
+        | Problem _ -> false)
+    | DirOlder -> (
+        match ri.replicas with
+        | Different { direction = Conflict _; _ } ->
+            Recon.setDirection ri `Older `Force; true
+        | Different _ ->
+            Recon.setDirection ri `Older `Prefer; true
+        | Problem _ -> false)
+    | DirChanged -> (
+        match ri.replicas with
+        | Different ({ rc1; rc2; _ } as diff)
+          when rc1.status = `Modified && rc2.status = `PropsChanged ->
+            diff.direction <- Replica1ToReplica2; true
+        | Different ({ rc1; rc2; _ } as diff)
+          when rc1.status = `PropsChanged && rc2.status = `Modified ->
+            diff.direction <- Replica2ToReplica1; true
+        | Different _ -> false
+        | Problem _ -> false)
+    | DirInvert -> (
+        match ri.replicas with
+        | Different ({ direction = Replica1ToReplica2; _ } as diff) ->
+            diff.direction <- Replica2ToReplica1; true
+        | Different ({ direction = Replica2ToReplica1; _ } as diff) ->
+            diff.direction <- Replica1ToReplica2; true
+        | Different _ -> false
+        | Problem _ -> false)
+
+  let unlock_archives () =
+    Lwt_unix.run (Update.unlockArchives ())
+
+  let with_archive_locks f =
+    Fun.protect ~finally:unlock_archives f
+
+  let close_session () =
+    (try unlock_archives () with _ -> ());
+    (try
+       match Globals.rootsInCanonicalOrder () with
+       | [_; otherRoot] -> Remote.clientCloseRootConnection otherRoot
+       | _ -> ()
+     with _ -> ());
+    Globals.uninstallRoots ();
+    Prefs.profileName := None;
+    initComplete := false
+
+  let finalize_roots_and_connect ~displayWaitMessage () =
+    let parsedRoots =
+      try Globals.parsedClRawRoots () with
+      | Invalid_argument s | Util.Fatal s | Prefs.IllegalValue s ->
+          raise (Util.Fatal ("There's a problem with one of the roots:\n" ^ s))
+    in
+    let numRemote =
+      Safelist.fold_left
+        (fun n (r : Clroot.clroot) ->
+          match r with
+          | ConnectLocal _ -> n
+          | ConnectByShell _ | ConnectBySocket _ -> n + 1)
+        0 parsedRoots
+    in
+    if numRemote > 1 then
+      raise (Util.Fatal "cannot synchronize more than one remote root");
+    Recon.checkThatPreferredRootIsValid ();
+    if numRemote = 0 then Prefs.set Xferhint.xferbycopying false;
+    if Prefs.read Globals.paths = [] then Prefs.set Globals.paths [Path.empty];
+    initComplete := true;
+    connectRoots ~displayWaitMessage ()
+
+  let open_profile ?(displayWaitMessage = fun () -> ()) profileName =
+    close_session ();
+    let f = Prefs.profilePathname profileName in
+    if not (System.file_exists f) then
+      raise
+        (Util.Fatal
+           (Printf.sprintf "Profile '%s' does not exist (looking for file %s)"
+              profileName f));
+    Prefs.resetToDefaults ();
+    Globals.uninstallRoots ();
+    Prefs.profileName := Some profileName;
+    Prefs.loadTheFile ();
+    if Safelist.length (Globals.rawRoots ()) <> 2 then
+      raise
+        (Util.Fatal
+           (Printf.sprintf "Profile '%s' must define exactly two roots"
+              profileName));
+    finalize_roots_and_connect ~displayWaitMessage ()
+
+  let open_roots ?(displayWaitMessage = fun () -> ()) ?(prefs = []) root1 root2 =
+    close_session ();
+    Prefs.resetToDefaults ();
+    Globals.uninstallRoots ();
+    Prefs.profileName := None;
+    Globals.setRawRoots [root1; root2];
+    if prefs <> [] then Prefs.loadStrings prefs;
+    finalize_roots_and_connect ~displayWaitMessage ()
+
+  let scan ?wantWatcher ?(pathsOpt = None) ?on_status ~displayWaitMessage () =
+    connectRoots ~displayWaitMessage ();
+    Trace.status "Looking for changes";
+    Uutil.setUpdateStatusPrinter on_status;
+    let updates =
+      Fun.protect
+        ~finally:(fun () -> Uutil.setUpdateStatusPrinter None)
+        (fun () -> Update.findUpdates ?wantWatcher pathsOpt)
+    in
+    let items, any_equal_updates, dangerous_paths =
+      Recon.reconcileAll ~allowPartial:true updates
+    in
+    let found_archives = !Update.foundArchives in
+    if not found_archives then Update.commitUpdates ();
+    if items = [] && found_archives && Prefs.read repeat = `NoRepeat then
+      Update.commitUpdates ();
+    { items; any_equal_updates; dangerous_paths; found_archives }
+
+  type state_item = {
+    ri : Common.reconItem;
+    mutable bytes_transferred : Uutil.Filesize.t;
+    bytes_to_transfer : Uutil.Filesize.t;
+  }
+
+  let propagate
+      ?(on_progress = fun _ -> ())
+      ?(on_item_done = fun _ -> ())
+      ?(verify_merge = fun _ _ -> true)
+      ?(wrap_transport = fun f -> f ())
+      ?(abort_requested = fun () -> false)
+      ?(commit_archive = true)
+      reconItemList =
+    let summary = summarize reconItemList in
+    if summary.updates_to_do = 0 then begin
+      if commit_archive && !Update.foundArchives && Prefs.read repeat = `NoRepeat
+      then
+        Update.commitUpdates ();
+      {
+        transferred = 0;
+        skipped = summary.skipped;
+        failed_paths = [];
+        partial_paths = [];
+        not_started = 0;
+        aborted = false;
+      }
+    end else begin
+      Abort.reset ();
+      let items =
+        Array.map
+          (fun ri ->
+            {
+              ri;
+              bytes_transferred = Uutil.Filesize.zero;
+              bytes_to_transfer = Common.riLength ri;
+            })
+          (Array.of_list reconItemList)
+      in
+      let total_items_transferred = ref 0 in
+      let total_items_to_transfer = Array.length items - summary.skipped in
+      let total_bytes_transferred = ref Uutil.Filesize.zero in
+      let total_bytes_to_transfer = summary.total_bytes in
+      let total_to_transfer =
+        Uutil.Filesize.(
+          add total_bytes_to_transfer (ofInt total_items_to_transfer))
+      in
+      let sta = Stats.init total_bytes_to_transfer in
+      let emit_progress idx bytes =
+        let item = items.(idx) in
+        item.bytes_transferred <-
+          Uutil.Filesize.add item.bytes_transferred bytes;
+        total_bytes_transferred :=
+          Uutil.Filesize.add !total_bytes_transferred bytes;
+        let total_transferred =
+          Uutil.Filesize.(
+            add !total_bytes_transferred (ofInt !total_items_transferred))
+        in
+        let percent =
+          Uutil.Filesize.percentageOfTotalSize total_transferred
+            total_to_transfer
+        in
+        let now = Unix.gettimeofday () in
+        Stats.update sta now !total_bytes_transferred;
+        let rate = Stats.avgRate1 sta in
+        let eta =
+          if percent <= 0. then "--:--"
+          else if percent >= 100. then "00:00:00"
+          else if Float.is_nan rate then "--:--"
+          else Stats.eta sta "--:--"
+        in
+        on_progress
+          {
+            index = idx;
+            path = item.ri.path1;
+            item_bytes_transferred = item.bytes_transferred;
+            item_bytes_total = item.bytes_to_transfer;
+            total_items_transferred = !total_items_transferred;
+            total_items_to_transfer;
+            total_bytes_transferred = !total_bytes_transferred;
+            total_bytes_to_transfer;
+            percent;
+            rate_bytes_per_sec = rate;
+            eta;
+          }
+      in
+      let show_progress i bytes _dbg =
+        emit_progress (Uutil.File.toLine i) bytes
+      in
+      Uutil.setProgressPrinter show_progress;
+      transportStart ();
+      let failed_paths = ref [] in
+      let partial_paths = ref [] in
+      let not_started = ref (Array.length items) in
+      let progress_item i =
+        incr total_items_transferred;
+        emit_progress i Uutil.Filesize.zero
+      in
+      let ui_wrapper i item =
+        Lwt.try_bind
+          (fun () ->
+            decr not_started;
+            Transport.transportItem item.ri (Uutil.File.ofLine i) verify_merge)
+          (fun () ->
+            let not_skip = not (Common.problematic item.ri) in
+            let is_partial = Common.partiallyProblematic item.ri && not_skip in
+            if is_partial then partial_paths := item.ri.path1 :: !partial_paths;
+            if not_skip then begin
+              progress_item i;
+              on_item_done
+                (ItemSucceeded
+                   { index = i; path = item.ri.path1; partial = is_partial })
+            end;
+            Lwt.return ())
+          (fun e ->
+            if not (Common.problematic item.ri) then progress_item i;
+            match e with
+            | Util.Transient s ->
+                let rem =
+                  Uutil.Filesize.sub item.bytes_to_transfer
+                    item.bytes_transferred
+                in
+                if rem <> Uutil.Filesize.zero then emit_progress i rem;
+                failed_paths := (item.ri.path1, s) :: !failed_paths;
+                on_item_done
+                  (ItemFailed { index = i; path = item.ri.path1; error = s });
+                Lwt.return ()
+            | _ -> Lwt.fail e)
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Uutil.setProgressPrinter (fun _ _ _ -> ()))
+        (fun () ->
+          wrap_transport (fun () ->
+              transportItems items
+                (fun { ri; _ } -> not (Common.isDeletion ri))
+                ui_wrapper;
+              transportItems items
+                (fun { ri; _ } -> Common.isDeletion ri)
+                ui_wrapper);
+          transportFinish ());
+      if commit_archive then begin
+        if not (Prefs.read Trace.terse) then
+          Trace.status "Saving synchronizer state";
+        Update.commitUpdates ()
+      end;
+      let failed = Safelist.rev !failed_paths in
+      let partial = Safelist.rev !partial_paths in
+      let failures = Safelist.length failed in
+      let transferred = max 0 (summary.updates_to_do - !not_started - failures) in
+      {
+        transferred;
+        skipped = summary.skipped;
+        failed_paths = failed;
+        partial_paths = partial;
+        not_started = !not_started;
+        aborted = Abort.isAll () || abort_requested ();
+      }
+    end
+end

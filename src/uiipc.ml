@@ -1,0 +1,971 @@
+(* Unison file synchronizer: src/uiipc.ml *)
+(* Line-delimited JSON-RPC control protocol over stdin/stdout (ADR-0005). *)
+
+open Common
+
+let protocol_version = 1
+
+external fd_has_data : Unix.file_descr -> bool = "unison_fd_has_data"
+
+(* ---------------- Framed I/O with stdout isolation ---------------- *)
+
+let ipc_out_ref : out_channel option ref = ref None
+
+let setup_ipc_channels () =
+  let dup_out = Unix.dup Unix.stdout in
+  Unix.dup2 Unix.stderr Unix.stdout;
+  let ch = Unix.out_channel_of_descr dup_out in
+  set_binary_mode_out ch true;
+  ipc_out_ref := Some ch;
+  Trace.sendLogMsgsToStderr := true
+
+let send_json (v : Json.t) =
+  match !ipc_out_ref with
+  | None -> ()
+  | Some ch ->
+      output_string ch (Json.to_string v);
+      output_char ch '\n';
+      flush ch
+
+let emit_event name data =
+  send_json (Json.Object [("event", Json.string name); ("data", data)])
+
+let send_result id result =
+  send_json (Json.Object [("id", id); ("result", result)])
+
+let send_error id code message =
+  send_json
+    (Json.Object
+       [
+         ("id", id);
+         ( "error",
+           Json.Object
+             [("code", Json.string code); ("message", Json.string message)] );
+       ])
+
+(* Line-buffered raw FD stdin reader so non-blocking PeekNamedPipe/select
+   stays in sync with already-read bytes. *)
+let stdin_buf = Buffer.create 4096
+let stdin_eof = ref false
+
+let pop_line_from_buf () =
+  let s = Buffer.contents stdin_buf in
+  match String.index_opt s '\n' with
+  | None -> None
+  | Some idx ->
+      let raw = String.sub s 0 idx in
+      let line =
+        if String.length raw > 0 && raw.[String.length raw - 1] = '\r' then
+          String.sub raw 0 (String.length raw - 1)
+        else raw
+      in
+      let rest_start = idx + 1 in
+      let rest_len = String.length s - rest_start in
+      Buffer.clear stdin_buf;
+      if rest_len > 0 then Buffer.add_substring stdin_buf s rest_start rest_len;
+      Some line
+
+let read_more_stdin () =
+  let tmp = Bytes.create 4096 in
+  let rec do_read () =
+    try Unix.read Unix.stdin tmp 0 4096
+    with Unix.Unix_error (Unix.EINTR, _, _) -> do_read ()
+  in
+  let n = do_read () in
+  if n = 0 then (
+    stdin_eof := true;
+    false)
+  else (
+    Buffer.add_subbytes stdin_buf tmp 0 n;
+    true)
+
+let rec read_line_blocking () =
+  match pop_line_from_buf () with
+  | Some line -> Some line
+  | None ->
+      if !stdin_eof then
+        let rem = Buffer.contents stdin_buf in
+        if rem = "" then None
+        else (
+          Buffer.clear stdin_buf;
+          Some rem)
+      else if read_more_stdin () then read_line_blocking ()
+      else read_line_blocking ()
+
+let try_read_line_nonblocking () =
+  match pop_line_from_buf () with
+  | Some line -> Some line
+  | None ->
+      if !stdin_eof then None
+      else if fd_has_data Unix.stdin then
+        if read_more_stdin () then pop_line_from_buf () else None
+      else None
+
+(* ---------------- Serialization helpers ---------------- *)
+
+let typ_to_string = function
+  | `ABSENT -> "absent"
+  | `FILE -> "file"
+  | `DIRECTORY -> "dir"
+  | `SYMLINK -> "symlink"
+
+let status_to_string_and_moved = function
+  | `Unchanged -> ("unchanged", None)
+  | `Created -> ("created", None)
+  | `Modified -> ("modified", None)
+  | `PropsChanged -> ("props_changed", None)
+  | `Deleted -> ("deleted", None)
+  | `MovedOut (p, _, _) -> ("moved_out", Some (Path.toString p))
+  | `MovedIn (p, _, _) -> ("moved_in", Some (Path.toString p))
+
+let direction_to_string = function
+  | Replica1ToReplica2 -> "left_to_right"
+  | Replica2ToReplica1 -> "right_to_left"
+  | Merge -> "merge"
+  | Conflict _ -> "conflict"
+
+let replica_content_to_json rc errors =
+  let status_str, moved_path = status_to_string_and_moved rc.status in
+  let item_count, size = rc.size in
+  let details = Props.toString (Props.setLength rc.desc size) in
+  Json.Object
+    [
+      ("type", Json.string (typ_to_string rc.typ));
+      ("status", Json.string status_str);
+      ("moved_path", Json.opt Json.string moved_path);
+      ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 size));
+      ("item_count", Json.int item_count);
+      ("details", Json.string details);
+      ("errors", Json.Array (Safelist.map Json.string errors));
+    ]
+
+let recon_item_to_json index ri =
+  let path1 = Path.toString ri.path1 in
+  let path2 = Path.toString ri.path2 in
+  let size_bytes = Uutil.Filesize.toInt64 (Common.riLength ri) in
+  let file_type = Common.riFileType ri in
+  let is_del = Common.isDeletion ri in
+  match ri.replicas with
+  | Problem msg ->
+      Json.Object
+        [
+          ("index", Json.int index);
+          ("path", Json.string path1);
+          ("path2", Json.string path2);
+          ("kind", Json.string "problem");
+          ("problem", Json.string msg);
+          ("direction", Json.string "error");
+          ("default_direction", Json.string "error");
+          ("conflict_reason", Json.Null);
+          ("is_conflict", Json.bool false);
+          ("is_deletion", Json.bool is_del);
+          ("forced", Json.bool false);
+          ("partial", Json.bool false);
+          ("size_bytes", Json.int64 size_bytes);
+          ("file_type", Json.string file_type);
+          ("root1", Json.Null);
+          ("root2", Json.Null);
+        ]
+  | Different diff ->
+      let conflict_reason =
+        match diff.direction with Conflict r -> Some r | _ -> None
+      in
+      let forced = diff.direction <> diff.default_direction in
+      let partial = diff.errors1 <> [] || diff.errors2 <> [] in
+      let r1_short, _, r2_short, display_path =
+        Uicommon.reconItem2stringList Path.empty ri
+      in
+      Json.Object
+        [
+          ("index", Json.int index);
+          ("path", Json.string path1);
+          ("path2", Json.string path2);
+          ("display_path", Json.string display_path);
+          ("kind", Json.string "different");
+          ("problem", Json.Null);
+          ("direction", Json.string (direction_to_string diff.direction));
+          ( "default_direction",
+            Json.string (direction_to_string diff.default_direction) );
+          ("conflict_reason", Json.opt Json.string conflict_reason);
+          ("is_conflict", Json.bool (Common.isConflict diff.direction));
+          ("is_deletion", Json.bool is_del);
+          ("forced", Json.bool forced);
+          ("partial", Json.bool partial);
+          ("size_bytes", Json.int64 size_bytes);
+          ("file_type", Json.string file_type);
+          ("root1_short", Json.string (String.trim r1_short));
+          ("root2_short", Json.string (String.trim r2_short));
+          ("root1", replica_content_to_json diff.rc1 diff.errors1);
+          ("root2", replica_content_to_json diff.rc2 diff.errors2);
+        ]
+
+let summary_to_json (s : Uicommon.Session.item_summary) =
+  Json.Object
+    [
+      ("updates_to_do", Json.int s.updates_to_do);
+      ("skipped", Json.int s.skipped);
+      ("bytes_to_root1", Json.int64 (Uutil.Filesize.toInt64 s.bytes_to_root1));
+      ("bytes_to_root2", Json.int64 (Uutil.Filesize.toInt64 s.bytes_to_root2));
+      ("total_bytes", Json.int64 (Uutil.Filesize.toInt64 s.total_bytes));
+    ]
+
+let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
+  Json.Object
+    [
+      ("name", Json.string name);
+      ("label", Json.opt Json.string info.label);
+      ("key", Json.opt Json.string info.key);
+      ("roots", Json.Array (Safelist.map Json.string info.roots));
+    ]
+
+(* ---------------- Validation helpers ---------------- *)
+
+let is_safe_profile_name name =
+  let len = String.length name in
+  if len = 0 || len > 128 then false
+  else if name = "." || name = ".." then false
+  else
+    let ok = ref true in
+    for i = 0 to len - 1 do
+      match name.[i] with
+      | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' -> ok := false
+      | c when Char.code c < 0x20 -> ok := false
+      | _ -> ()
+    done;
+    !ok && not (Util.startswith name ".#")
+
+let contains_newline s =
+  String.contains s '\n' || String.contains s '\r'
+
+(* ---------------- Session State ---------------- *)
+
+type session_state =
+  | Idle
+  | Open of { profile : string option }
+  | Scanned of {
+      profile : string option;
+      mutable items : Common.reconItem array;
+      dangerous_paths : Path.t list;
+    }
+
+let state_name = function
+  | Idle -> "idle"
+  | Open _ -> "open"
+  | Scanned _ -> "scanned"
+
+let current_state : session_state ref = ref Idle
+let next_prompt_id = ref 1
+
+let alloc_prompt_id () =
+  let id = !next_prompt_id in
+  incr next_prompt_id;
+  id
+
+(* ---------------- Parameter extraction ---------------- *)
+
+exception Rpc_error of string * string
+
+let rpc_err code msg = raise (Rpc_error (code, msg))
+
+let req_string params key =
+  match Json.member key params |> Option.map Json.as_string with
+  | Some (Some s) -> s
+  | _ -> rpc_err "invalid_params" ("Missing or invalid string parameter: " ^ key)
+
+let opt_string params key =
+  match Json.member key params with
+  | None | Some Json.Null -> None
+  | Some v -> (
+      match Json.as_string v with
+      | Some s -> Some s
+      | None -> rpc_err "invalid_params" ("Expected string for parameter: " ^ key))
+
+let opt_bool params key default =
+  match Json.member key params with
+  | None | Some Json.Null -> default
+  | Some v -> (
+      match Json.as_bool v with
+      | Some b -> b
+      | None -> rpc_err "invalid_params" ("Expected boolean for parameter: " ^ key))
+
+let req_int params key =
+  match Json.member key params |> Option.map Json.as_int with
+  | Some (Some n) -> n
+  | _ -> rpc_err "invalid_params" ("Missing or invalid integer parameter: " ^ key)
+
+let req_int_list params key =
+  match Json.member key params |> Option.map Json.as_list with
+  | Some (Some lst) ->
+      Safelist.map
+        (fun v ->
+          match Json.as_int v with
+          | Some n -> n
+          | None ->
+              rpc_err "invalid_params"
+                ("Expected integer array for parameter: " ^ key))
+        lst
+  | _ -> rpc_err "invalid_params" ("Missing or invalid array parameter: " ^ key)
+
+let opt_string_list params key =
+  match Json.member key params with
+  | None | Some Json.Null -> None
+  | Some v -> (
+      match Json.as_list v with
+      | None ->
+          rpc_err "invalid_params" ("Expected string array for parameter: " ^ key)
+      | Some lst ->
+          Some
+            (Safelist.map
+               (fun x ->
+                 match Json.as_string x with
+                 | Some s -> s
+                 | None ->
+                     rpc_err "invalid_params"
+                       ("Expected string element in parameter: " ^ key))
+               lst))
+
+(* ---------------- Request parsing ---------------- *)
+
+let parse_request line =
+  let json =
+    try Json.of_string line
+    with Json.Parse_error msg -> raise (Rpc_error ("parse_error", msg))
+  in
+  let id =
+    match Json.member "id" json with
+    | Some ((Json.Int _ | Json.String _) as id) -> id
+    | _ -> raise (Rpc_error ("invalid_request", "Missing integer or string 'id'"))
+  in
+  let method_name =
+    match Json.member "method" json |> Option.map Json.as_string with
+    | Some (Some m) -> m
+    | _ -> raise (Rpc_error ("invalid_request", "Missing string 'method'"))
+  in
+  let params =
+    match Json.member "params" json with
+    | None | Some Json.Null -> Json.Object []
+    | Some (Json.Object _ as obj) -> obj
+    | Some _ -> raise (Rpc_error ("invalid_params", "'params' must be an object"))
+  in
+  (id, method_name, params)
+
+(* ---------------- Interactive prompt & abort polling ---------------- *)
+
+let poll_abort_during_sync () =
+  let rec drain () =
+    match try_read_line_nonblocking () with
+    | None -> ()
+    | Some line ->
+        let trimmed = String.trim line in
+        if trimmed <> "" then begin
+          match parse_request trimmed with
+          | id, "abort", _ ->
+              Abort.all ();
+              send_result id (Json.Object [("aborted", Json.bool true)])
+          | id, method_name, _ ->
+              send_error id "busy"
+                ("Cannot handle '" ^ method_name ^ "' while sync is in progress")
+          | exception Rpc_error (code, msg) ->
+              send_error Json.Null code msg
+        end;
+        drain ()
+  in
+  drain ()
+
+let wait_for_prompt_reply prompt_id =
+  let rec loop () =
+    match read_line_blocking () with
+    | None ->
+        Abort.all ();
+        false
+    | Some line -> (
+        let trimmed = String.trim line in
+        if trimmed = "" then loop ()
+        else
+          match parse_request trimmed with
+          | id, "prompt_reply", params -> (
+              try
+                let pid = req_int params "prompt_id" in
+                let accept = opt_bool params "accept" false in
+                if pid <> prompt_id then begin
+                  send_error id "invalid_params"
+                    (Printf.sprintf "Expected prompt_id %d, got %d" prompt_id pid);
+                  loop ()
+                end else begin
+                  send_result id (Json.Object [("accepted", Json.bool accept)]);
+                  accept
+                end
+              with Rpc_error (code, msg) ->
+                send_error id code msg;
+                loop ())
+          | id, "abort", _ ->
+              Abort.all ();
+              send_result id (Json.Object [("aborted", Json.bool true)]);
+              false
+          | id, method_name, _ ->
+              send_error id "busy"
+                ("Waiting for prompt_reply to prompt_id "
+                 ^ string_of_int prompt_id
+                 ^ "; rejected '" ^ method_name ^ "'");
+              loop ()
+          | exception Rpc_error (code, msg) ->
+              send_error Json.Null code msg;
+              loop ())
+  in
+  loop ()
+
+(* ---------------- Command Handlers ---------------- *)
+
+let items_and_summary_json items_arr =
+  let items_list = Array.to_list items_arr in
+  let items_json =
+    Array.to_list (Array.mapi recon_item_to_json items_arr)
+  in
+  let summary = Uicommon.Session.summarize items_list in
+  (Json.Array items_json, summary_to_json summary)
+
+let handle_ping () =
+  Json.Object
+    [
+      ("protocol_version", Json.int protocol_version);
+      ("unison_version", Json.string Uutil.myVersion);
+      ("unison_dir", Json.string Util.unisonDir);
+      ("state", Json.string (state_name !current_state));
+    ]
+
+let handle_list_profiles () =
+  Uicommon.scanProfiles ();
+  let sorted =
+    Safelist.sort (fun (a, _) (b, _) -> String.compare a b)
+      !Uicommon.profilesAndRoots
+  in
+  Json.Object
+    [("profiles", Json.Array (Safelist.map profile_info_to_json sorted))]
+
+let handle_create_profile params =
+  let name = req_string params "name" in
+  let root1 = req_string params "root1" in
+  let root2 = req_string params "root2" in
+  let label = opt_string params "label" in
+  let overwrite = opt_bool params "overwrite" false in
+  if not (is_safe_profile_name name) then
+    rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+  if root1 = "" || root2 = "" || contains_newline root1 || contains_newline root2
+  then
+    rpc_err "invalid_params" "Roots must be non-empty single-line paths/URIs";
+  (match label with
+   | Some l when contains_newline l ->
+       rpc_err "invalid_params" "Label must be a single line"
+   | _ -> ());
+  Os.createUnisonDir ();
+  let filename = Prefs.profilePathname name in
+  if System.file_exists filename && not overwrite then
+    rpc_err "invalid_params" ("Profile already exists: " ^ name);
+  let ch =
+    System.open_out_gen [Open_wronly; Open_creat; Open_trunc] 0o600 filename
+  in
+  Fun.protect
+    ~finally:(fun () -> close_out_noerr ch)
+    (fun () ->
+      output_string ch "# Unison preferences file\n";
+      (match label with
+       | Some l when String.trim l <> "" ->
+           Printf.fprintf ch "label = %s\n" l
+       | _ -> ());
+      Printf.fprintf ch "root = %s\n" root1;
+      Printf.fprintf ch "root = %s\n" root2;
+      flush ch;
+      System.fsync_out_channel ch);
+  Json.Object
+    [
+      ("name", Json.string name);
+      ("label", Json.opt Json.string label);
+      ("key", Json.Null);
+      ("roots", Json.Array [Json.string root1; Json.string root2]);
+    ]
+
+let handle_delete_profile params =
+  let name = req_string params "name" in
+  if not (is_safe_profile_name name) then
+    rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+  (match !current_state with
+   | Open { profile = Some p } | Scanned { profile = Some p; _ } when p = name ->
+       rpc_err "invalid_state" "Cannot delete the currently open profile"
+   | _ -> ());
+  let filename = Prefs.profilePathname name in
+  if not (System.file_exists filename) then
+    rpc_err "not_found" ("Profile does not exist: " ^ name);
+  System.unlink filename;
+  Json.Object [("deleted", Json.bool true)]
+
+let current_roots_json profile =
+  let r1, r2 = Globals.roots () in
+  let l1, l2 = Uicommon.roots2niceStrings 32 (r1, r2) in
+  let is_remote =
+    match (r1, r2) with
+    | (Remote _, _), _ | _, (Remote _, _) -> true
+    | _ -> false
+  in
+  Json.Object
+    [
+      ("profile", Json.opt Json.string profile);
+      ("root1", Json.string (Common.root2string r1));
+      ("root2", Json.string (Common.root2string r2));
+      ("root1_label", Json.string l1);
+      ("root2_label", Json.string l2);
+      ("is_remote", Json.bool is_remote);
+    ]
+
+let handle_open_profile params =
+  let displayWaitMessage () =
+    emit_event "status" (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
+  in
+  current_state := Idle;
+  match opt_string params "name" with
+  | Some name ->
+      if not (is_safe_profile_name name) then
+        rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+      let filename = Prefs.profilePathname name in
+      if not (System.file_exists filename) then
+        rpc_err "not_found" ("Profile does not exist: " ^ name);
+      Uicommon.Session.open_profile ~displayWaitMessage name;
+      current_state := Open { profile = Some name };
+      current_roots_json (Some name)
+  | None ->
+      let root1 = req_string params "root1" in
+      let root2 = req_string params "root2" in
+      let prefs = Option.value ~default:[] (opt_string_list params "prefs") in
+      Uicommon.Session.open_roots ~displayWaitMessage ~prefs root1 root2;
+      current_state := Open { profile = None };
+      current_roots_json None
+
+let handle_close_profile () =
+  Uicommon.Session.close_session ();
+  current_state := Idle;
+  Json.Object [("closed", Json.bool true)]
+
+let handle_scan params =
+  let profile =
+    match !current_state with
+    | Idle -> rpc_err "invalid_state" "No profile or roots open; call open_profile first"
+    | Open { profile } -> profile
+    | Scanned { profile; _ } ->
+        Uicommon.Session.unlock_archives ();
+        current_state := Open { profile };
+        profile
+  in
+  let pathsOpt =
+    match opt_string_list params "paths" with
+    | None | Some [] -> None
+    | Some ps -> Some (Safelist.map Path.fromString ps, [])
+  in
+  let last_emit = ref 0. in
+  let on_status path =
+    let now = Unix.gettimeofday () in
+    if path = "" || now -. !last_emit >= 0.05 then begin
+      last_emit := now;
+      emit_event "scan_progress" (Json.Object [("path", Json.string path)])
+    end
+  in
+  let displayWaitMessage () =
+    emit_event "status"
+      (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
+  in
+  let res =
+    try
+      Uicommon.Session.scan ~pathsOpt ~on_status ~displayWaitMessage ()
+    with e ->
+      (try Uicommon.Session.unlock_archives () with _ -> ());
+      raise e
+  in
+  let items_arr = Array.of_list res.items in
+  if Array.length items_arr = 0 then begin
+    Uicommon.Session.unlock_archives ();
+    current_state := Open { profile }
+  end else
+    current_state :=
+      Scanned
+        {
+          profile;
+          items = items_arr;
+          dangerous_paths = res.dangerous_paths;
+        };
+  let items_json, summary_json = items_and_summary_json items_arr in
+  Json.Object
+    [
+      ("items", items_json);
+      ("summary", summary_json);
+      ("any_equal_updates", Json.bool res.any_equal_updates);
+      ( "dangerous_paths",
+        Json.Array (Safelist.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
+      ("found_archives", Json.bool res.found_archives);
+    ]
+
+let parse_direction = function
+  | "left_to_right" -> Uicommon.Session.DirLeftToRight
+  | "right_to_left" -> Uicommon.Session.DirRightToLeft
+  | "merge" -> Uicommon.Session.DirMerge
+  | "skip" -> Uicommon.Session.DirSkip
+  | "revert" -> Uicommon.Session.DirRevert
+  | "newer" -> Uicommon.Session.DirNewer
+  | "older" -> Uicommon.Session.DirOlder
+  | "changed" -> Uicommon.Session.DirChanged
+  | "invert" -> Uicommon.Session.DirInvert
+  | other -> rpc_err "invalid_params" ("Unknown direction: " ^ other)
+
+let handle_set_direction params =
+  match !current_state with
+  | Scanned s ->
+      let indices = req_int_list params "indices" in
+      let dir = parse_direction (req_string params "direction") in
+      let len = Array.length s.items in
+      let changed = ref 0 in
+      Safelist.iter
+        (fun idx ->
+          if idx < 0 || idx >= len then
+            rpc_err "invalid_params"
+              (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
+          if Uicommon.Session.apply_direction dir s.items.(idx) then
+            incr changed)
+        indices;
+      let items_json, summary_json = items_and_summary_json s.items in
+      Json.Object
+        [
+          ("changed", Json.int !changed);
+          ("items", items_json);
+          ("summary", summary_json);
+        ]
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
+let handle_ignore params =
+  match !current_state with
+  | Scanned s ->
+      let idx = req_int params "index" in
+      let mode = req_string params "mode" in
+      let len = Array.length s.items in
+      if idx < 0 || idx >= len then
+        rpc_err "invalid_params"
+          (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
+      let path = s.items.(idx).path1 in
+      let pattern =
+        match mode with
+        | "path" -> Uicommon.ignorePath path
+        | "name" -> (
+            match Path.finalName path with
+            | Some _ -> Uicommon.ignoreName path
+            | None -> rpc_err "invalid_params" "Cannot ignore root path by name")
+        | "ext" -> (
+            match Path.finalName path with
+            | Some _ -> Uicommon.ignoreExt path
+            | None -> rpc_err "invalid_params" "Cannot ignore root path by extension")
+        | other -> rpc_err "invalid_params" ("Unknown ignore mode: " ^ other)
+      in
+      let persisted =
+        match !Prefs.profileName with
+        | Some _ ->
+            Uicommon.addIgnorePattern pattern;
+            true
+        | None ->
+            if pattern = "Path " then
+              raise (Util.Transient "Can't ignore the root path!");
+            Globals.addRegexpToIgnore pattern;
+            Lwt_unix.run (Globals.propagatePrefs ());
+            false
+      in
+      let remaining =
+        Safelist.filter
+          (fun ri -> not (Globals.shouldIgnore ri.path1))
+          (Array.to_list s.items)
+      in
+      s.items <- Array.of_list remaining;
+      let items_json, summary_json = items_and_summary_json s.items in
+      Json.Object
+        [
+          ("pattern", Json.string pattern);
+          ("persisted", Json.bool persisted);
+          ("items", items_json);
+          ("summary", summary_json);
+        ]
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
+let handle_diff params =
+  match !current_state with
+  | Scanned s ->
+      let idx = req_int params "index" in
+      let len = Array.length s.items in
+      if idx < 0 || idx >= len then
+        rpc_err "invalid_params"
+          (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
+      let diff_result = ref None in
+      let diff_error = ref None in
+      Uicommon.showDiffs s.items.(idx)
+        (fun title text -> diff_result := Some (title, text))
+        (fun err -> diff_error := Some err)
+        Uutil.File.dummy;
+      (match (!diff_result, !diff_error) with
+       | Some (title, text), _ ->
+           Json.Object
+             [("title", Json.string title); ("text", Json.string text)]
+       | None, Some err -> rpc_err "transient" err
+       | None, None ->
+           Json.Object [("title", Json.string ""); ("text", Json.string "")])
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
+let handle_sync params =
+  match !current_state with
+  | Scanned s ->
+      let confirm_big = opt_bool params "confirm_big_deletes" false in
+      let items_list = Array.to_list s.items in
+      let proceed =
+        if s.dangerous_paths <> [] && Prefs.read Globals.confirmBigDeletes && not confirm_big
+        then begin
+          let pid = alloc_prompt_id () in
+          emit_event "prompt"
+            (Json.Object
+               [
+                 ("prompt_id", Json.int pid);
+                 ("kind", Json.string "confirm_big_deletes");
+                 ( "paths",
+                   Json.Array
+                     (Safelist.map (fun p -> Json.string (Path.toString p))
+                        s.dangerous_paths) );
+                 ("message", Json.string (Uicommon.dangerousPathMsg s.dangerous_paths));
+               ]);
+          wait_for_prompt_reply pid
+        end else
+          true
+      in
+      if not proceed then begin
+        Uicommon.Session.unlock_archives ();
+        current_state := Open { profile = s.profile };
+        Json.Object
+          [
+            ("transferred", Json.int 0);
+            ("skipped", Json.int (Array.length s.items));
+            ("failed", Json.Array []);
+            ("partial", Json.Array []);
+            ("not_started", Json.int (Array.length s.items));
+            ("aborted", Json.bool true);
+            ("exit_code", Json.int Uicommon.skippyExit);
+          ]
+      end else begin
+        let last_progress_t = ref 0. in
+        let last_items_done = ref (-1) in
+        let on_progress (ev : Uicommon.Session.progress_event) =
+          poll_abort_during_sync ();
+          let now = Unix.gettimeofday () in
+          if
+            now -. !last_progress_t >= 0.05
+            || !last_items_done <> ev.total_items_transferred
+            || ev.percent >= 100.
+          then begin
+            last_progress_t := now;
+            last_items_done := ev.total_items_transferred;
+            emit_event "transfer_progress"
+              (Json.Object
+                 [
+                   ("index", Json.int ev.index);
+                   ("path", Json.string (Path.toString ev.path));
+                   ("item_bytes", Json.int64 (Uutil.Filesize.toInt64 ev.item_bytes_transferred));
+                   ("item_total", Json.int64 (Uutil.Filesize.toInt64 ev.item_bytes_total));
+                   ("items_done", Json.int ev.total_items_transferred);
+                   ("items_total", Json.int ev.total_items_to_transfer);
+                   ("bytes_done", Json.int64 (Uutil.Filesize.toInt64 ev.total_bytes_transferred));
+                   ("bytes_total", Json.int64 (Uutil.Filesize.toInt64 ev.total_bytes_to_transfer));
+                   ("percent", Json.float ev.percent);
+                   ( "rate_bps",
+                     if Float.is_finite ev.rate_bytes_per_sec then
+                       Json.float ev.rate_bytes_per_sec
+                     else Json.Null );
+                   ("eta", Json.string ev.eta);
+                 ])
+          end
+        in
+        let on_item_done = function
+          | Uicommon.Session.ItemSucceeded { index; path; partial } ->
+              poll_abort_during_sync ();
+              emit_event "item_done"
+                (Json.Object
+                   [
+                     ("index", Json.int index);
+                     ("path", Json.string (Path.toString path));
+                     ("status", Json.string (if partial then "partial" else "ok"));
+                     ("error", Json.Null);
+                   ])
+          | Uicommon.Session.ItemFailed { index; path; error } ->
+              poll_abort_during_sync ();
+              emit_event "item_done"
+                (Json.Object
+                   [
+                     ("index", Json.int index);
+                     ("path", Json.string (Path.toString path));
+                     ("status", Json.string "failed");
+                     ("error", Json.string error);
+                   ])
+        in
+        let verify_merge title text =
+          if Prefs.read Uicommon.confirmmerge then begin
+            let pid = alloc_prompt_id () in
+            emit_event "prompt"
+              (Json.Object
+                 [
+                   ("prompt_id", Json.int pid);
+                   ("kind", Json.string "confirm_merge");
+                   ("title", Json.string title);
+                   ("text", Json.string text);
+                 ]);
+            wait_for_prompt_reply pid
+          end else
+            true
+        in
+        let res =
+          Fun.protect
+            ~finally:(fun () ->
+              (try Uicommon.Session.unlock_archives () with _ -> ());
+              current_state := Open { profile = s.profile })
+            (fun () ->
+              Uicommon.Session.propagate
+                ~on_progress
+                ~on_item_done
+                ~verify_merge
+                ~commit_archive:true
+                items_list)
+        in
+        let any_skipped =
+          res.skipped > 0 || res.partial_paths <> [] || res.not_started > 0 || res.aborted
+        in
+        let any_failures = res.failed_paths <> [] in
+        let exit_code = Uicommon.exitCode (any_skipped, any_failures) in
+        Json.Object
+          [
+            ("transferred", Json.int res.transferred);
+            ("skipped", Json.int res.skipped);
+            ( "failed",
+              Json.Array
+                (Safelist.map
+                   (fun (p, err) ->
+                     Json.Object
+                       [
+                         ("path", Json.string (Path.toString p));
+                         ("error", Json.string err);
+                       ])
+                   res.failed_paths) );
+            ( "partial",
+              Json.Array
+                (Safelist.map (fun p -> Json.string (Path.toString p))
+                   res.partial_paths) );
+            ("not_started", Json.int res.not_started);
+            ("aborted", Json.bool res.aborted);
+            ("exit_code", Json.int exit_code);
+          ]
+      end
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
+(* ---------------- Main IPC Loop ---------------- *)
+
+let dispatch_request id method_name params =
+  match method_name with
+  | "ping" | "hello" ->
+      send_result id (handle_ping ());
+      true
+  | "list_profiles" ->
+      send_result id (handle_list_profiles ());
+      true
+  | "create_profile" ->
+      send_result id (handle_create_profile params);
+      true
+  | "delete_profile" ->
+      send_result id (handle_delete_profile params);
+      true
+  | "open_profile" ->
+      send_result id (handle_open_profile params);
+      true
+  | "close_profile" ->
+      send_result id (handle_close_profile ());
+      true
+  | "scan" ->
+      send_result id (handle_scan params);
+      true
+  | "set_direction" ->
+      send_result id (handle_set_direction params);
+      true
+  | "ignore" ->
+      send_result id (handle_ignore params);
+      true
+  | "diff" ->
+      send_result id (handle_diff params);
+      true
+  | "sync" ->
+      send_result id (handle_sync params);
+      true
+  | "abort" ->
+      Abort.all ();
+      send_result id (Json.Object [("aborted", Json.bool true)]);
+      true
+  | "prompt_reply" ->
+      rpc_err "invalid_state" "No prompt is currently active"
+  | "quit" ->
+      Uicommon.Session.close_session ();
+      current_state := Idle;
+      send_result id (Json.Object [("ok", Json.bool true)]);
+      false
+  | other ->
+      rpc_err "unknown_method" ("Unknown IPC method: " ^ other)
+
+let start () =
+  setup_ipc_channels ();
+  Sys.catch_break true;
+  Os.createUnisonDir ();
+  Trace.messageDisplayer :=
+    (fun s ->
+      let s = String.trim s in
+      if s <> "" then
+        emit_event "status" (Json.Object [("message", Json.string s)]));
+  Util.warnPrinter :=
+    Some
+      (fun s ->
+        emit_event "warning" (Json.Object [("message", Json.string s)]));
+  emit_event "ready"
+    (Json.Object
+       [
+         ("protocol_version", Json.int protocol_version);
+         ("unison_version", Json.string Uutil.myVersion);
+         ("unison_dir", Json.string Util.unisonDir);
+       ]);
+  Fun.protect
+    ~finally:(fun () -> Uicommon.Session.close_session ())
+    (fun () ->
+      let rec loop () =
+        match read_line_blocking () with
+        | None -> ()
+        | Some line ->
+            let trimmed = String.trim line in
+            if trimmed = "" then loop ()
+            else
+              let keep_going =
+                try
+                  let id, method_name, params = parse_request trimmed in
+                  try dispatch_request id method_name params with
+                  | Rpc_error (code, msg) ->
+                      send_error id code msg;
+                      true
+                  | Util.Transient msg ->
+                      send_error id "transient" msg;
+                      true
+                  | Util.Fatal msg | Prefs.IllegalValue msg ->
+                      send_error id "fatal" msg;
+                      true
+                  | Sys.Break ->
+                      send_error id "fatal" "Interrupted";
+                      false
+                  | e ->
+                      send_error id "fatal" (Uicommon.exn2string e);
+                      true
+                with Rpc_error (code, msg) ->
+                  send_error Json.Null code msg;
+                  true
+              in
+              if keep_going then loop ()
+      in
+      loop ());
+  exit 0

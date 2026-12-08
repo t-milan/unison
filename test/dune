@@ -8,6 +8,16 @@
  (modules fsmonitor_tests)
  (libraries unix))
 
+(executable
+ (name ipc_tests)
+ (modules ipc_tests)
+ (libraries unison_lib unix))
+
+(rule
+ (alias runtest)
+ (deps (:test ipc_tests.exe) (:unison ../src/linktext.exe))
+ (action (run %{test} %{unison})))
+
 (rule
  (alias runtest)
  (enabled_if (= %{os_type} "Win32"))

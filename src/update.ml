@@ -2538,7 +2538,10 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
      Remote.Thread.unwindProtect
        (fun () ->
           loadArchives true >>= (fun (ok, checksums) ->
-          begin if ok then Lwt.return checksums else begin
+          begin if ok then begin
+            if not (Prefs.read ignoreArchives) then foundArchives := true;
+            Lwt.return checksums
+          end else begin
             doArchiveCrashRecovery () >>= (fun () ->
             loadArchives false >>= fun (_, checksums) ->
             Lwt.return checksums)

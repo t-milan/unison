@@ -435,6 +435,62 @@ let test_lock_fsync_fpcache () =
     ()
   )
 
+(* ------------------------------------------------------------------------- *)
+(* 7. JSON Codec (RFC 8259)                                                  *)
+(* ------------------------------------------------------------------------- *)
+
+let test_json () =
+  let roundtrip label v =
+    let encoded = Json.to_string v in
+    let decoded = Json.of_string encoded in
+    check ("Json roundtrip: " ^ label) (decoded = v)
+  in
+  roundtrip "null" Json.Null;
+  roundtrip "bool true" (Json.Bool true);
+  roundtrip "bool false" (Json.Bool false);
+  roundtrip "int64 large" (Json.Int 9_007_199_254_740_993L);
+  roundtrip "int64 negative" (Json.Int (-42L));
+  roundtrip "string escapes" (Json.String "line1\nline2\t\"quoted\"\\slash\x01\x1f");
+  roundtrip "utf8 string" (Json.String "café 日本語 rocket");
+  roundtrip "nested object"
+    (Json.Object
+       [
+         ("id", Json.int 7);
+         ("ok", Json.bool true);
+         ("items", Json.Array [Json.Null; Json.string "a"; Json.int64 1234567890123L]);
+       ]);
+
+  (* UTF-16 surrogate pair decoding: \uD83D\uDE00 -> U+1F600 (UTF-8: F0 9F 98 80) *)
+  let emoji = Json.of_string "\"\\uD83D\\uDE00\"" in
+  check "Json decodes UTF-16 surrogate pair"
+    (emoji = Json.String "\xF0\x9F\x98\x80");
+  let bmp = Json.of_string "\"\\u00e9\"" in
+  check "Json decodes BMP \\uXXXX" (bmp = Json.String "\xC3\xA9");
+
+  (* Float formatting preserves decimal/finite semantics *)
+  let f = Json.of_string "1.5e2" in
+  check "Json parses exponent float" (f = Json.Float 150.0);
+  check "Json encodes NaN as null" (Json.to_string (Json.Float Float.nan) = "null");
+
+  (* Strict rejection of malformed inputs *)
+  let expect_parse_err label s =
+    let threw =
+      try ignore (Json.of_string s); false
+      with Json.Parse_error _ -> true
+    in
+    check ("Json rejects " ^ label) threw
+  in
+  expect_parse_err "empty" "";
+  expect_parse_err "trailing garbage" "123 456";
+  expect_parse_err "trailing comma" "[1, 2,]";
+  expect_parse_err "unquoted key" "{a: 1}";
+  expect_parse_err "unescaped newline" "\"a\nb\"";
+  expect_parse_err "unpaired high surrogate" "\"\\uD83D\"";
+  expect_parse_err "unpaired low surrogate" "\"\\uDE00\"";
+  expect_parse_err "leading zero int" "01";
+  let deep = String.make 200 '[' ^ String.make 200 ']' in
+  expect_parse_err "excessive nesting depth" deep
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -442,5 +498,6 @@ let () =
   test_clroot ();
   test_fingerprint_rsync_quotes ();
   test_lock_fsync_fpcache ();
+  test_json ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

@@ -131,27 +131,26 @@ let interface =
   Prefs.create uiPrefName Uicommon.Graphic
     ~category:(`Advanced `General)
     ~cli_only:true
-    "select UI ('text' or 'graphic'); command-line only"
-    ("This preference selects either the graphical or the textual user "
-     ^ "interface.  Legal values are \\verb|graphic| or \\verb|text|.  "
+    "select UI ('text', 'graphic', or 'ipc'); command-line only"
+    ("This preference selects the user interface mode: \\verb|text| (CLI/TUI), "
+     ^ "\\verb|graphic| (GUI), or \\verb|ipc| (line-delimited JSON-RPC over "
+     ^ "stdin/stdout for external frontends).  "
      ^ "\n\nBecause this option is processed specially during Unison's "
      ^ "start-up sequence, it can {\\em only} be used on the command line.  "
-     ^ "In preference files it has no effect."
-     ^ "\n\nIf "
-     ^ "the Unison executable was compiled with only a textual interface, "
-     ^ "this option has "
-     ^ "no effect.  (The pre-compiled binaries are all compiled with both "
-     ^ "interfaces available.)")
+     ^ "In preference files it has no effect.")
     (fun _ -> function
         "text" -> Uicommon.Text
       | "graphic" -> Uicommon.Graphic
+      | "ipc" -> Uicommon.Ipc
       | other ->
           raise (Prefs.IllegalValue ("option ui :\n\
                                       text -> textual user interface\n\
-                                      graphic -> graphic user interface\n"
+                                      graphic -> graphic user interface\n\
+                                      ipc -> JSON-RPC control protocol\n"
                                       ^other^ " is not a legal value")))
     (function Uicommon.Text -> ["text"]
-      | Uicommon.Graphic -> ["graphic"])
+      | Uicommon.Graphic -> ["graphic"]
+      | Uicommon.Ipc -> ["ipc"])
     Uicommon.minterface
 
 let catch_all f =
@@ -284,6 +283,7 @@ module Body = functor (Ui : Uicommon.UI) -> struct
       (match Util.StringMap.find uiPrefName argv with
       | "text"::_    -> verify_stdout (); Uicommon.Text
       | "graphic"::_ -> Uicommon.Graphic
+      | "ipc"::_     -> Uicommon.Ipc
       | _ -> verify_stdout (); Prefs.printUsage Uicommon.usageMsg; exit 1)
     with Not_found -> Ui.defaultUi)
 end

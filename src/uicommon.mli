@@ -5,6 +5,7 @@
 type interface =
    Text
  | Graphic
+ | Ipc
 
 val minterface : interface Umarshal.t
 
@@ -161,4 +162,98 @@ module Stats : sig
   val avgRate1 : t -> float (* Moving average of the rate above, more stable *)
   val avgRate2 : t -> float (* Double moving average, very stable *)
   val eta : t -> ?rate:float -> string -> string (* Defaults to rate2 *)
+end
+
+(* Unified sync-session controller shared by CLI (uitext) and IPC (uiipc) *)
+module Session : sig
+  type direction_change =
+    | DirLeftToRight
+    | DirRightToLeft
+    | DirMerge
+    | DirSkip
+    | DirRevert
+    | DirNewer
+    | DirOlder
+    | DirChanged
+    | DirInvert
+
+  type item_summary = {
+    updates_to_do : int;
+    skipped : int;
+    bytes_to_root1 : Uutil.Filesize.t;
+    bytes_to_root2 : Uutil.Filesize.t;
+    total_bytes : Uutil.Filesize.t;
+  }
+
+  type scan_result = {
+    items : Common.reconItem list;
+    any_equal_updates : bool;
+    dangerous_paths : Path.t list;
+    found_archives : bool;
+  }
+
+  type progress_event = {
+    index : int;
+    path : Path.t;
+    item_bytes_transferred : Uutil.Filesize.t;
+    item_bytes_total : Uutil.Filesize.t;
+    total_items_transferred : int;
+    total_items_to_transfer : int;
+    total_bytes_transferred : Uutil.Filesize.t;
+    total_bytes_to_transfer : Uutil.Filesize.t;
+    percent : float;
+    rate_bytes_per_sec : float;
+    eta : string;
+  }
+
+  type item_outcome =
+    | ItemSucceeded of { index : int; path : Path.t; partial : bool }
+    | ItemFailed of { index : int; path : Path.t; error : string }
+
+  type propagate_result = {
+    transferred : int;
+    skipped : int;
+    failed_paths : (Path.t * string) list;
+    partial_paths : Path.t list;
+    not_started : int;
+    aborted : bool;
+  }
+
+  val summarize : Common.reconItem list -> item_summary
+  val apply_direction : direction_change -> Common.reconItem -> bool
+
+  val with_archive_locks : (unit -> 'a) -> 'a
+  val unlock_archives : unit -> unit
+
+  val open_profile :
+    ?displayWaitMessage:(unit -> unit) ->
+    string ->
+    unit
+
+  val open_roots :
+    ?displayWaitMessage:(unit -> unit) ->
+    ?prefs:string list ->
+    string ->
+    string ->
+    unit
+
+  val close_session : unit -> unit
+
+  val scan :
+    ?wantWatcher:bool ->
+    ?pathsOpt:(Path.t list * Path.t list) option ->
+    ?on_status:(string -> unit) ->
+    displayWaitMessage:(unit -> unit) ->
+    unit ->
+    scan_result
+
+  val propagate :
+    ?on_progress:(progress_event -> unit) ->
+    ?on_item_done:(item_outcome -> unit) ->
+    ?verify_merge:(string -> string -> bool) ->
+    ?wrap_transport:((unit -> unit) -> unit) ->
+    ?abort_requested:(unit -> bool) ->
+    ?commit_archive:bool ->
+    Common.reconItem list ->
+    propagate_result
 end

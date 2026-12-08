@@ -455,34 +455,26 @@ let interact prilist rilist =
     | {replicas = Different {rc1 = rc1; rc2 = rc2}}
       when rc1.status = `Unchanged && rc2.status = `PropsChanged -> true
     | _ -> false
-  and setdirchanged = function
-      {replicas = Different ({rc1 = rc1; rc2 = rc2} as diff)}
-      when rc1.status = `Modified && rc2.status = `PropsChanged ->
-        diff.direction <- Replica1ToReplica2; true
-    | {replicas = Different ({rc1 = rc1; rc2 = rc2} as diff)}
-      when rc1.status = `PropsChanged && rc2.status = `Modified ->
-        diff.direction <- Replica2ToReplica1; true
-    | {replicas = Different _} -> false
-    | _ -> true
-  and setskip = function
-      {replicas = Different ({direction = Conflict _})} -> true
-    | {replicas = Different diff} ->
-        begin diff.direction <- Conflict "skip requested"; true end
-    | _ -> true
-  and setdir dir = function
-      {replicas = Different diff} -> begin diff.direction <- dir; true end
-    | _ -> true
-  and invertdir = function
-      {replicas = Different ({direction = Replica1ToReplica2} as diff)}
-        -> diff.direction <- Replica2ToReplica1; true
-    | {replicas = Different ({direction = Replica2ToReplica1} as diff)}
-        -> diff.direction <- Replica1ToReplica2; true
-    | {replicas = Different _} -> false
-    | _ -> true
-  and setDirectionIfConflict dir = function
-      {replicas = Different ({direction = Conflict _})} as ri ->
-        begin Recon.setDirection ri dir `Force; true end
-    | ri -> begin Recon.setDirection ri dir `Prefer; true end
+  and setdirchanged ri =
+      Uicommon.Session.apply_direction Uicommon.Session.DirChanged ri
+  and setskip ri =
+      Uicommon.Session.apply_direction Uicommon.Session.DirSkip ri
+  and setdir dir ri =
+      let change = match dir with
+        | Replica1ToReplica2 -> Uicommon.Session.DirLeftToRight
+        | Replica2ToReplica1 -> Uicommon.Session.DirRightToLeft
+        | Merge -> Uicommon.Session.DirMerge
+        | Conflict _ -> Uicommon.Session.DirSkip
+      in
+      Uicommon.Session.apply_direction change ri
+  and invertdir ri =
+      Uicommon.Session.apply_direction Uicommon.Session.DirInvert ri
+  and setDirectionIfConflict dir ri =
+      let change = match dir with
+        | `Newer -> Uicommon.Session.DirNewer
+        | `Older -> Uicommon.Session.DirOlder
+      in
+      Uicommon.Session.apply_direction change ri
   in
   let ripred = ref [] in
   let ritest ri = match !ripred with
@@ -836,68 +828,31 @@ let verifyMerge title text =
 let intrcount = ref 0
 let intrRequested () = !intrcount <> 0
 
-type stateItem =
-  { ri : reconItem;
-    mutable bytesTransferred : Uutil.Filesize.t;
-    bytesToTransfer : Uutil.Filesize.t }
-
-let doTransport reconItemList numskip isSkip =
-  let items =
-    Array.map
-      (fun ri ->
-         {ri = ri;
-          bytesTransferred = Uutil.Filesize.zero;
-          bytesToTransfer = Common.riLength ri})
-      (Array.of_list reconItemList)
-  in
-  let totalItemsTransferred = ref 0 in
-  let totalItemsToTransfer = Array.length items - numskip in
-  let totalItemsToTransferStr = string_of_int totalItemsToTransfer in
-  let totalBytesTransferred = ref Uutil.Filesize.zero in
-  let totalBytesToTransfer =
-      (Array.fold_left
-         (fun s item -> Uutil.Filesize.add item.bytesToTransfer s)
-         Uutil.Filesize.zero items)
-  in
-  let totalBytesToTransferStr = Util.bytes2string
-    (Uutil.Filesize.toInt64 totalBytesToTransfer) in
-  let totalToTransfer =
-    Uutil.Filesize.(add totalBytesToTransfer (ofInt totalItemsToTransfer)) in
-  let sta = Uicommon.Stats.init totalBytesToTransfer in
-  let calcProgress i bytes dbg =
-    let i = Uutil.File.toLine i in
-    let item = items.(i) in
-    item.bytesTransferred <- Uutil.Filesize.add item.bytesTransferred bytes;
-    totalBytesTransferred := Uutil.Filesize.add !totalBytesTransferred bytes;
-    let totalTransferred =
-      Uutil.Filesize.(add !totalBytesTransferred (ofInt !totalItemsTransferred)) in
-    Uutil.Filesize.percentageOfTotalSize totalTransferred totalToTransfer
-  in
+let doTransport reconItemList =
   let tlog = ref (Unix.gettimeofday ()) in
   let t = ref 0. in
   let prevItems = ref 0 in
-  let displayProgress v =
+  let on_progress (ev : Uicommon.Session.progress_event) =
     let t1 = Unix.gettimeofday () in
-    let () = Uicommon.Stats.update sta t1 !totalBytesTransferred in
-    if t1 -. !t >= 0.1 || !prevItems <> !totalItemsTransferred then begin
+    if t1 -. !t >= 0.1 || !prevItems <> ev.total_items_transferred then begin
       t := t1;
-      prevItems := !totalItemsTransferred;
+      prevItems := ev.total_items_transferred;
       let remTime =
-        if v <= 0. then "--:--"
-        else if v >= 100. then "00:00:00"
+        if ev.percent <= 0. then "--:--"
+        else if ev.percent >= 100. then "00:00:00"
+        else if Float.is_nan ev.rate_bytes_per_sec then "--:--"
         else
-          let rate = Uicommon.Stats.avgRate1 sta in
-          if Float.is_nan rate then "--:--"
-          else
-            Format.sprintf "%8s/s    %s"
-              (Util.bytes2string (Int64.of_float rate))
-              (Uicommon.Stats.eta sta "--:--")
+          Format.sprintf "%8s/s    %s"
+            (Util.bytes2string (Int64.of_float ev.rate_bytes_per_sec))
+            ev.eta
       in
       let totalBytesTransferredStr = Util.bytes2string
-        (Uutil.Filesize.toInt64 !totalBytesTransferred) in
-      let s = Format.sprintf "%s  %d/%s  (%s of %s)  %s ETA"
-        (Util.percent2string v)
-        !totalItemsTransferred totalItemsToTransferStr
+        (Uutil.Filesize.toInt64 ev.total_bytes_transferred) in
+      let totalBytesToTransferStr = Util.bytes2string
+        (Uutil.Filesize.toInt64 ev.total_bytes_to_transfer) in
+      let s = Format.sprintf "%s  %d/%d  (%s of %s)  %s ETA"
+        (Util.percent2string ev.percent)
+        ev.total_items_transferred ev.total_items_to_transfer
         totalBytesTransferredStr totalBytesToTransferStr remTime in
 
       if not (Prefs.read Trace.terse) && (Prefs.read Trace.debugmods = []) then
@@ -910,12 +865,13 @@ let doTransport reconItemList numskip isSkip =
         end
     end
   in
-  let showProgress i bytes dbg =
-    let v = calcProgress i bytes dbg in
-    displayProgress v
+  let on_item_done = function
+    | Uicommon.Session.ItemSucceeded _ -> ()
+    | Uicommon.Session.ItemFailed { path; error; _ } ->
+        let m = "[" ^ (Path.toString path) ^ "]: " ^ error in
+        Util.set_infos "";
+        alwaysDisplay ("Failed " ^ m ^ "\n")
   in
-  Uutil.setProgressPrinter showProgress;
-
   let sigtermHandler _ =
     if !intrcount >= 3 then raise Sys.Break;
     Abort.all ();
@@ -927,10 +883,6 @@ let doTransport reconItemList numskip isSkip =
       let s = "\n\nUpdate propagation interrupted. It may take a while \
         to stop.\nIf the process doesn't stop soon then wait or press \
         Ctrl-C\n3 more times to force immediate termination.\n\n\n" in
-      (* Don't use [Printf.*printf] or [Format.*printf] (or other functions
-         which use [Stdlib.out_channel]) because this can cause a deadlock
-         with other outputting functions (in this case most likely at
-         [Util.set_infos] called in [showProgress]) before OCaml 4.12. *)
       try Unix.write_substring Unix.stdout s 0 (String.length s) |> ignore
       with Unix.Unix_error _ -> ()
   in
@@ -946,66 +898,29 @@ let doTransport reconItemList numskip isSkip =
     let prevSigInt = signal_noerr Sys.sigint (Signal_handle ctrlCHandler) in
     let prevSigTerm = signal_noerr Sys.sigterm (Signal_handle sigtermHandler) in
     let restoreSig () =
-      (* Set handlers will still raise [Sys.Break]; can ignore errors here. *)
       restore_noerr Sys.sigint prevSigInt;
       restore_noerr Sys.sigterm prevSigTerm
     in
-
     try f (); restoreSig ()
     with e ->
       let origbt = Printexc.get_raw_backtrace () in
       restoreSig ();
       Printexc.raise_with_backtrace e origbt
   in
-
   if not (Prefs.read Trace.terse) && (Prefs.read Trace.debugmods = []) then
     Util.set_infos "Starting...";
-  Uicommon.transportStart ();
-  let fFailedPaths = ref [] in
-  let fPartialPaths = ref [] in
-  let notstarted = ref (Array.length items) in
-  let progressItem i =
-    incr totalItemsTransferred;
-    showProgress (Uutil.File.ofLine i) Uutil.Filesize.zero "itm"
+  let res =
+    Uicommon.Session.propagate
+      ~on_progress
+      ~on_item_done
+      ~verify_merge:verifyMerge
+      ~wrap_transport:stopAtIntr
+      ~abort_requested:intrRequested
+      ~commit_archive:false
+      reconItemList
   in
-  let uiWrapper i item =
-    Lwt.try_bind
-      (fun () -> decr notstarted;
-                 Transport.transportItem item.ri
-                   (Uutil.File.ofLine i) verifyMerge)
-      (fun () ->
-         let notSkip = not (isSkip item.ri) in
-         if partiallyProblematic item.ri && notSkip then
-           fPartialPaths := item.ri.path1 :: !fPartialPaths;
-         if notSkip then progressItem i;
-         Lwt.return ())
-      (fun e ->
-        if not (isSkip item.ri) then progressItem i;
-        match e with
-          Util.Transient s ->
-            let rem =
-              Uutil.Filesize.sub
-                item.bytesToTransfer item.bytesTransferred
-            in
-            if rem <> Uutil.Filesize.zero then
-              showProgress (Uutil.File.ofLine i) rem "done";
-            let m = "[" ^ (Path.toString item.ri.path1)  ^ "]: " ^ s in
-            Util.set_infos "";
-            alwaysDisplay ("Failed " ^ m ^ "\n");
-            fFailedPaths := item.ri.path1 :: !fFailedPaths;
-            return ()
-        | _ ->
-            fail e) in
-  stopAtIntr begin fun () ->
-    Uicommon.transportItems items (fun {ri; _} -> not (Common.isDeletion ri)) uiWrapper;
-    Uicommon.transportItems items (fun {ri; _} -> Common.isDeletion ri) uiWrapper
-  end;
-  Uicommon.transportFinish ();
-
-  Uutil.setProgressPrinter (fun _ _ _ -> ());
   Util.set_infos "";
-
-  (Safelist.rev !fFailedPaths, Safelist.rev !fPartialPaths, !notstarted, !intrcount > 0)
+  (Safelist.map fst res.failed_paths, res.partial_paths, res.not_started, res.aborted)
 
 let setWarnPrinterForInitialization()=
   Util.warnPrinter :=
@@ -1046,20 +961,11 @@ let rec interactAndPropagateChanges prevItemList reconItemList
       : bool * bool * bool * bool * (Path.t list)
         (* anySkipped?, anyPartial?, anyFailures?, anyCancels?, failingPaths *) =
   let (proceed,newReconItemList) = interact prevItemList reconItemList in
-  let isSkip = problematic in
-  let (updatesToDo, skipped, (totalBytesToRoot1, totalBytesToRoot2)) =
-    Safelist.fold_left
-      (fun (howmany, skipped, (bytes1, bytes2)) ri ->
-        if isSkip ri then (howmany, skipped + 1, (bytes1, bytes2))
-        else (howmany + 1, skipped,
-          match ri.replicas with
-          | Problem _ -> (bytes1, bytes2)
-          | Different {direction; _} ->
-              match direction with
-              | Conflict _ | Merge -> (bytes1, bytes2)
-              | Replica1ToReplica2 -> (bytes1, Uutil.Filesize.add (Common.riLength ri) bytes2)
-              | Replica2ToReplica1 -> (Uutil.Filesize.add (Common.riLength ri) bytes1, bytes2)))
-      (0, 0, (Uutil.Filesize.zero, Uutil.Filesize.zero)) newReconItemList in
+  let summary = Uicommon.Session.summarize newReconItemList in
+  let updatesToDo = summary.updates_to_do in
+  let skipped = summary.skipped in
+  let totalBytesToRoot1 = summary.bytes_to_root1 in
+  let totalBytesToRoot2 = summary.bytes_to_root2 in
   if not (Prefs.read Trace.terse) && (updatesToDo > 0 || skipped > 0) then begin
     let root1, root2 =
       match Globals.roots () with
@@ -1079,7 +985,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
   end;
   let doTransp () =
     try
-      doTransport newReconItemList skipped isSkip
+      doTransport newReconItemList
     with e ->
       let origbt = Printexc.get_raw_backtrace () in
       let summary =
@@ -1301,37 +1207,32 @@ let synchronizeOnce ?wantWatcher pathsOpt =
     else
       Util.set_infos (Format.sprintf "%c %s" c (shorten path))
   in
-  Uicommon.connectRoots ~displayWaitMessage ();
-  Trace.status "Looking for changes";
-  if not (Prefs.read Trace.terse) && (Prefs.read Trace.debugmods = []) then
-    Uutil.setUpdateStatusPrinter (Some showStatus);
-
+  let on_status =
+    if not (Prefs.read Trace.terse) && (Prefs.read Trace.debugmods = []) then
+      Some showStatus
+    else
+      None
+  in
   debug (fun() -> Util.msg "temp: Globals.paths = %s\n"
            (String.concat " "
               (Safelist.map Path.toString (Prefs.read Globals.paths))));
-  Fun.protect ~finally:(fun () -> Lwt_unix.run (Update.unlockArchives ())) (fun () ->
-  let updates = Update.findUpdates ?wantWatcher pathsOpt in
-
-  Uutil.setUpdateStatusPrinter None;
+  Uicommon.Session.with_archive_locks (fun () ->
+  let scan =
+    Uicommon.Session.scan ?wantWatcher ~pathsOpt ?on_status ~displayWaitMessage ()
+  in
   Util.set_infos "";
 
-  let (reconItemList, anyEqualUpdates, dangerousPaths) =
-    Recon.reconcileAll ~allowPartial:true updates in
-
-  if not !Update.foundArchives then Update.commitUpdates ();
-  if reconItemList = [] then begin
-    if !Update.foundArchives && Prefs.read Uicommon.repeat = `NoRepeat then
-      Update.commitUpdates ();
-    (if anyEqualUpdates then
+  if scan.items = [] then begin
+    (if scan.any_equal_updates then
       Trace.status ("Nothing to do: replicas have been changed only "
                     ^ "in identical ways since last sync.")
      else
        Trace.status "Nothing to do: replicas have not changed since last sync.");
     (Uicommon.perfectExit, [])
   end else begin
-    checkForDangerousPath dangerousPaths;
+    checkForDangerousPath scan.dangerous_paths;
     let (anySkipped, anyPartial, anyFailures, anyCancel, failedPaths) =
-      interactAndPropagateChanges [] reconItemList in
+      interactAndPropagateChanges [] scan.items in
     let exitStatus = Uicommon.exitCode (anySkipped || anyPartial || anyCancel, anyFailures) in
     (exitStatus, failedPaths)
   end)
@@ -1649,6 +1550,8 @@ let handleException e =
   if not !Trace.sendLogMsgsToStderr then alwaysDisplay ("\n" ^ msg ^ "\n")
 
 let rec start interface =
+  if interface = Uicommon.Ipc then
+    Uiipc.start ();
   if interface <> Uicommon.Text then
     Util.msg "This Unison binary only provides the text GUI...\n";
   begin try
