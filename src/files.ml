@@ -47,7 +47,9 @@ let writeCommitLog commitLogName source target tempname =
          sourcename targetname tempname;
        Printf.fprintf c "Please check the state of these files immediately\n";
        Printf.fprintf c "(and delete this notice when you've done so).\n";
-       close_out c)
+       System.fsync_out_channel c;
+       close_out c;
+       System.fsync_dir (Filename.dirname commitLogName))
 
 let clearCommitLog commitLogName tmpName =
   debug (fun() -> (Util.msg "Deleting commit log\n"));

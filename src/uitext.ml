@@ -1309,6 +1309,7 @@ let synchronizeOnce ?wantWatcher pathsOpt =
   debug (fun() -> Util.msg "temp: Globals.paths = %s\n"
            (String.concat " "
               (Safelist.map Path.toString (Prefs.read Globals.paths))));
+  Fun.protect ~finally:(fun () -> Lwt_unix.run (Update.unlockArchives ())) (fun () ->
   let updates = Update.findUpdates ?wantWatcher pathsOpt in
 
   Uutil.setUpdateStatusPrinter None;
@@ -1333,7 +1334,7 @@ let synchronizeOnce ?wantWatcher pathsOpt =
       interactAndPropagateChanges [] reconItemList in
     let exitStatus = Uicommon.exitCode (anySkipped || anyPartial || anyCancel, anyFailures) in
     (exitStatus, failedPaths)
-  end
+  end)
 
 (* ------------ Safe termination between synchronizations ------------ *)
 

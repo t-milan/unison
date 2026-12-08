@@ -103,6 +103,10 @@ val open_in_gen : open_flag list -> int -> fspath -> in_channel
 val link : fspath -> fspath -> unit
 val chdir : fspath -> unit
 val getcwd : unit -> fspath
+val fsync_fd : Unix.file_descr -> unit
+val fsync_out_channel : out_channel -> unit
+val fsync_dir : fspath -> unit
+val try_lock_fd : Unix.file_descr -> bool
 
 val create_process :
   string -> string array ->

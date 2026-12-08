@@ -59,6 +59,14 @@ let symlink s1 s2 = Unix.symlink s1 s2
 let chdir = Sys.chdir
 let getcwd = Sys.getcwd
 
+external fsync_fd : Unix.file_descr -> unit = "unison_fsync_fd"
+external fsync_dir : string -> unit = "unison_fsync_dir"
+external try_lock_fd : Unix.file_descr -> bool = "unison_try_lock_fd"
+
+let fsync_out_channel oc =
+  flush oc;
+  fsync_fd (Unix.descr_of_out_channel oc)
+
 (****)
 
 let file_exists = Sys.file_exists

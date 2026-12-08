@@ -41,7 +41,9 @@ let mentry = Umarshal.(prod3 int string
 let mentry_list = Umarshal.list mentry
 
 type state_out_channel =
-  | OpenForWriting of out_channel | Closed of (unit -> state_out_channel) | Error
+  | OpenForWriting of out_channel * string * string
+  | Closed of (unit -> state_out_channel)
+  | Error
 
 type state =
   { mutable oc : state_out_channel;
@@ -115,12 +117,30 @@ let read st ic =
   debug (fun () -> Util.msg "read chunk of %d files\n" (List.length q));
   List.iter (fun (l, p, i) -> PathTbl.add tbl (decompress st l p) i) q
 
-let closeOut st =
+let closeOut ?(commit = false) st =
   state := None;
-  try
-    match st.oc with OpenForWriting oc -> close_out oc | _ -> ()
-  with Sys_error error ->
-    debug (fun () -> Util.msg "error in closing cache file: %s\n" error)
+  match st.oc with
+  | OpenForWriting (oc, tmpPath, finalPath) ->
+      if commit then begin
+        try
+          System.fsync_out_channel oc;
+          close_out oc;
+          System.rename tmpPath finalPath;
+          System.fsync_dir (Filename.dirname finalPath)
+        with Sys_error error ->
+          close_out_noerr oc;
+          (try System.unlink tmpPath with Unix.Unix_error _ -> ());
+          debug (fun () -> Util.msg "error in committing cache file: %s\n" error)
+        | Unix.Unix_error (err, fn, _) ->
+          close_out_noerr oc;
+          (try System.unlink tmpPath with Unix.Unix_error _ -> ());
+          debug (fun () -> Util.msg "error in committing cache file (%s): %s\n"
+                             fn (Unix.error_message err))
+      end else begin
+        close_out_noerr oc;
+        (try System.unlink tmpPath with Unix.Unix_error _ -> ())
+      end
+  | _ -> ()
 
 let rec write ?(tries = 1) state =
   begin match state.oc with
@@ -128,8 +148,8 @@ let rec write ?(tries = 1) state =
       state.oc <- tryOpenOc ();
       write ~tries:(tries - 1) state
   | Error | Closed _->
-      closeOut state
-  | OpenForWriting oc ->
+      closeOut ~commit:false state
+  | OpenForWriting (oc, _, _) ->
       debug (fun () -> Util.msg "Writing cache...\n");
       let q = Safelist.rev state.queue in
       let s = Umarshal.to_string mentry_list q in
@@ -140,7 +160,7 @@ let rec write ?(tries = 1) state =
         output_string oc s; flush oc
       with Sys_error error ->
         debug (fun () -> Util.msg "error in writing to cache file: %s\n" error);
-        closeOut state
+        closeOut ~commit:false state
       end
   end;
   state.count <- 0;
@@ -155,7 +175,7 @@ let finish () =
   PathTbl.clear tbl;
   match !state with
     Some st -> if st.queue <> [] then write st;
-               closeOut st
+               closeOut ~commit:true st
   | None    -> ()
 
 let magic = "Unison fingerprint cache format 3"
@@ -191,13 +211,14 @@ let init fastCheck ignorearchives fspath =
     end;
     let open_cache_file () =
       try
-        debug (fun () -> Util.msg "opening cache file %s for output\n"
-                           (System.fspathToDebugString fspath));
+        let tmpPath = fspath ^ ".tmp" in
+        debug (fun () -> Util.msg "opening temp cache file %s for output\n"
+                           (System.fspathToDebugString tmpPath));
         let oc =
           System.open_out_gen
-            [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 fspath in
+            [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 tmpPath in
         output_string oc magic; output_string oc "\n"; flush oc;
-        OpenForWriting oc
+        OpenForWriting (oc, tmpPath, fspath)
       with Sys_error error ->
         debug (fun () -> Util.msg "could not open cache file %s: %s\n"
                            (System.fspathToDebugString fspath) error);
@@ -324,7 +345,7 @@ let fingerprint ?(newfile=false) fastCheck currfspath path info optFp =
         if Prefs.read fastercheckUNSAFE && newfile then begin
           debug (fun()-> Util.msg "skipping initial fingerprint of %s\n"
                             (Fspath.toDebugString (Fspath.concat currfspath path)));
-          (Fileinfo.get ~archProps:info.desc false currfspath path,
+          (Fileinfo.get ~archProps:info.desc true currfspath path,
            Os.pseudoFingerprint path (Props.length info.Fileinfo.desc))
         end else begin
           Os.safeFingerprint currfspath path info optFp

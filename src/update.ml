@@ -445,7 +445,9 @@ let storeArchiveLocal fspath thisRoot archive hash magic properties =
    let properties = Proplist.remove propPathKey properties in
    Umarshal.to_channel mpayload c (archive, hash, magic, properties);
    if not (PathMap.is_empty paths) then Umarshal.to_channel mpaths c paths;
-   close_out c))
+   System.fsync_out_channel c;
+   close_out c;
+   System.fsync_dir (Filename.dirname fspath)))
 
 (* Remove the archive under the root path [fspath] with archiveVersion [v] *)
 let removeArchiveLocal ((fspath: Fspath.t), (v: archiveVersion)): unit Lwt.t =
@@ -455,7 +457,9 @@ let removeArchiveLocal ((fspath: Fspath.t), (v: archiveVersion)): unit Lwt.t =
      debug (fun() ->
        Util.msg "Removing archive %s\n" (System.fspathToDebugString fspath));
      Util.convertUnixErrorsToFatal "removing archive" (fun () ->
-       try System.unlink fspath
+       try
+         System.unlink fspath;
+         System.fsync_dir (Filename.dirname fspath)
        with Unix.Unix_error (Unix.ENOENT, _, _) -> ()))
 
 (* [removeArchiveOnRoot root v] invokes [removeArchive fspath v] on the
@@ -474,7 +478,9 @@ let commitArchiveLocal ((fspath: Fspath.t), ())
      let fto = Util.fileInUnisonDir toname in
      Util.convertUnixErrorsToFatal
        "committing"
-         (fun () -> System.rename ffrom fto))
+         (fun () ->
+           System.rename ffrom fto;
+           System.fsync_dir (Filename.dirname fto)))
 
 (* [commitArchiveOnRoot root v] invokes [commitArchive fspath v] on the
    server, where [fspath] is the path to root on the server *)
@@ -504,31 +510,39 @@ let postCommitArchiveLocal (fspath,())
          (System.fspathToDebugString ffrom)
          (System.fspathToDebugString fto));
      Util.convertUnixErrorsToFatal "copying archive" (fun () ->
+       (* Stage into a temp file while keeping [ffrom] (NewArch) intact,
+          then atomically rename over [fto] (MainArch) so MainArch is never
+          missing or zero-byte even across power loss. *)
+       let ftmp = fto ^ ".install" in
+       begin try System.unlink ftmp with Unix.Unix_error (Unix.ENOENT, _, _) -> () end;
        begin try
-         System.unlink fto
-       with Unix.Unix_error (Unix.ENOENT, _, _) -> () end;
-       begin try
-         System.link ffrom fto
+         System.link ffrom ftmp
        with Unix.Unix_error _ ->
          let outFd =
            System.open_out_gen
-             [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 fto in
+             [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 ftmp in
          let close_on_error f =
-           try f () with e -> close_out_noerr outFd; raise e
+           try f () with e ->
+             close_out_noerr outFd;
+             (try System.unlink ftmp with Unix.Unix_error _ -> ());
+             raise e
          in
          close_on_error (fun () ->
-         begin try
-           System.chmod fto 0o600 (* In case the file already existed *)
-         with Unix.Unix_error _ -> () end;
-         let inFd = System.open_in_bin ffrom in
-         let close_on_error f =
-           try f () with e -> close_in_noerr inFd; raise e
-         in
-         close_on_error (fun () ->
-         Uutil.readWrite inFd outFd (fun _ -> ());
-         close_in inFd;
-         close_out outFd))
+           begin try
+             System.chmod ftmp 0o600
+           with Unix.Unix_error _ -> () end;
+           let inFd = System.open_in_bin ffrom in
+           let close_in_on_error f =
+             try f () with e -> close_in_noerr inFd; raise e
+           in
+           close_in_on_error (fun () ->
+             Uutil.readWrite inFd outFd (fun _ -> ());
+             close_in inFd;
+             System.fsync_out_channel outFd;
+             close_out outFd))
        end;
+       System.rename ftmp fto;
+       System.fsync_dir (Filename.dirname fto);
        let arcFspath = Util.fileInUnisonDir toname in
        Hashtbl.replace archiveInfoCache thisRoot (getArchiveInfo arcFspath)))
 
@@ -868,7 +882,7 @@ let loadArchiveOnRoot: Common.root -> bool -> (int * string) option Lwt.t =
              ||
            let (lockFilename, _) = archiveName fspath Lock in
            let lockFile = Util.fileInUnisonDir lockFilename in
-           Lock.is_locked lockFile
+           not (Lock.is_held_by_self lockFile) && Lock.is_locked lockFile
          then
            Lwt.return None
          else
@@ -1026,7 +1040,9 @@ let () =
     (fun () -> if Hashtbl.length heldLocks = 0 then locked := false)
 
 let lockArchives () =
-  assert (!locked = false);
+  if !locked then
+    Lwt.return ()
+  else
   Globals.allRootsMap
     (fun r -> lockArchiveOnRoot r ()) >>= (fun result ->
   if Safelist.exists (fun x -> x <> None) result
@@ -1041,11 +1057,10 @@ let lockArchives () =
     raise
       (Util.Fatal
          (String.concat "\n"
-            (["Warning: the archives are locked.  ";
-              "If no other instance of " ^ Uutil.myName ^ " is running, \
-               the locks should be removed."]
+            (["Warning: the archives are locked by another running instance of "
+              ^ Uutil.myName ^ "."]
              @ whatToDo @
-              ["Please delete lock files as appropriate and try again."]))))
+              ["Wait for the other instance to finish, or pass -ignorelocks if you are certain no other instance is running."]))))
     end else begin
       locked := true;
       Lwt.return ()
@@ -2519,56 +2534,54 @@ let mergePropsdataOnRoot =
 
 let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
   Lwt_unix.run
-    (loadArchives true >>= (fun (ok, checksums) ->
-     begin if ok then Lwt.return checksums else begin
-       lockArchives () >>= (fun () ->
-       Remote.Thread.unwindProtect
-         (fun () ->
+    (lockArchives () >>= (fun () ->
+     Remote.Thread.unwindProtect
+       (fun () ->
+          loadArchives true >>= (fun (ok, checksums) ->
+          begin if ok then Lwt.return checksums else begin
             doArchiveCrashRecovery () >>= (fun () ->
-            loadArchives false))
-         (fun _ ->
-            unlockArchives ()) >>= (fun (_, checksums) ->
-       unlockArchives () >>= fun () ->
-       Lwt.return checksums))
-     end end >>= (fun checksums ->
-     checkArchiveCaseSensitivity checksums >>= fun () ->
-     begin if Prefs.read dumpArchives then
-       Globals.allRootsIter (fun r -> dumpArchiveOnRoot r ())
-     else
-       Lwt.return ()
-     end >>= fun () ->
-     let t = Trace.startTimer "Collecting changes" in
-     Globals.allRootsMapWithWaitingAction (fun r ->
-       debug (fun() -> Util.msg "findOnRoot %s\n" (root2string r));
-       findOnRoot r (wantWatcher, pathList, subpaths))
-       (fun (host, _) ->
-         begin match host with
-           Remote _ -> Uutil.showUpdateStatus "";
-                       Trace.statusDetail "Waiting for changes from server"
-         | _        -> ()
-         end)
-       >>= (fun updates ->
-     begin Globals.allRootsIter (fun r ->
-       match r with
-       | (Local, _) -> Lwt.return ()
-       | (Remote _, _) when not (Props.Data.enabled ()) -> Lwt.return ()
-       | (Remote _, _) -> begin
-           mergePropsdataOnRoot r (Props.Data.extern `New) >>= fun propsdata ->
-           Props.Data.merge propsdata;
-           Lwt.return ()
-         end)
-     end >>= fun () ->
-     Trace.showTimer t;
-     let result =
-       Safelist.map
-         (fun r ->
+            loadArchives false >>= fun (_, checksums) ->
+            Lwt.return checksums)
+          end end >>= (fun checksums ->
+          checkArchiveCaseSensitivity checksums >>= fun () ->
+          begin if Prefs.read dumpArchives then
+            Globals.allRootsIter (fun r -> dumpArchiveOnRoot r ())
+          else
+            Lwt.return ()
+          end >>= fun () ->
+          let t = Trace.startTimer "Collecting changes" in
+          Globals.allRootsMapWithWaitingAction (fun r ->
+            debug (fun() -> Util.msg "findOnRoot %s\n" (root2string r));
+            findOnRoot r (wantWatcher, pathList, subpaths))
+            (fun (host, _) ->
+              begin match host with
+                Remote _ -> Uutil.showUpdateStatus "";
+                            Trace.statusDetail "Waiting for changes from server"
+              | _        -> ()
+              end)
+            >>= (fun updates ->
+          begin Globals.allRootsIter (fun r ->
             match r with
-              [i1; i2] -> (i1, i2)
-            | _        -> assert false)
-         (Safelist.transpose updates)
-     in
-     Trace.status "";
-     Lwt.return result))))
+            | (Local, _) -> Lwt.return ()
+            | (Remote _, _) when not (Props.Data.enabled ()) -> Lwt.return ()
+            | (Remote _, _) -> begin
+                mergePropsdataOnRoot r (Props.Data.extern `New) >>= fun propsdata ->
+                Props.Data.merge propsdata;
+                Lwt.return ()
+              end)
+          end >>= fun () ->
+          Trace.showTimer t;
+          let result =
+            Safelist.map
+              (fun r ->
+                 match r with
+                   [i1; i2] -> (i1, i2)
+                 | _        -> assert false)
+              (Safelist.transpose updates)
+          in
+          Trace.status "";
+          Lwt.return result))))
+       (fun _ -> unlockArchives ())))
 
 let findUpdates ?wantWatcher subpaths =
   let compareByComponents x y =

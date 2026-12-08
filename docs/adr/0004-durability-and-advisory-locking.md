@@ -1,0 +1,31 @@
+# ADR-0004: Archive Durability (`fsync`) and OS Advisory Replica Locking
+
+- **Status**: Accepted
+- **Date**: 2026-12-08
+
+## Context
+
+The first-principles code review identified three durability and concurrency defects in Unison's persistence and locking layer:
+
+1. **Zero `fsync` in 2PC archive commits & `DANGER` commit logs**: `storeArchiveLocal`, `commitArchiveLocal`, `postCommitArchiveLocal`, and `writeCommitLog` relied solely on OS page cache. Worse, `postCommitArchiveLocal` unlinked `MainArch` (`ar*`) *before* linking/copying `NewArch` (`tm*`), creating a window where power loss could leave `MainArch` missing or zero-byte.
+2. **In-place truncation of `Fpcache`**: `Fpcache.init` opened the existing fingerprint cache with `Open_trunc`, losing all previously cached entries if a scan crashed mid-way.
+3. **Flawed lock-file implementation & unlocked scan/transport window**:
+   - `Lock.acquire` used `System.link` + `st_nlink = 2` on Unix (permanently failing on hardlink-less filesystems like FAT/exFAT/FUSE/CIFS) and `O_EXCL` create on Windows, with no PID/liveness tracking — leaving permanent stale locks after crashes.
+   - `Update.findUpdatesOnPaths` dropped archive locks immediately after loading archives, allowing concurrent Unison runs on the same roots to race on deterministic `.unison.<hash>.tmp` names and clobber each other's archive commits.
+
+## Decision
+
+1. **Crash-consistent archive 2PC & `Fpcache`**:
+   - Add `System.fsync_fd`, `System.fsync_out_channel`, and `System.fsync_dir` (`FlushFileBuffers` on Windows; `fsync` on file + parent directory on POSIX) in `src/os_durability_stubs.c`.
+   - `fsync` every `ScratchArch` (`sc*`) and `DANGER.<hash>.README` before closing, and `fsync_dir` after every archive rename/unlink.
+   - Replace `postCommitArchiveLocal`'s `unlink(MainArch)` + `link` with staging into `MainArch.install` (hardlink or `fsync`'d copy while keeping `NewArch` intact) followed by atomic `System.rename` over `MainArch`.
+   - Write `Fpcache` to `<cache>.tmp`, `fsync`, and atomically `System.rename` over the cache file on `Fpcache.finish ()`.
+2. **Kernel-managed OS advisory locks (`LockFileEx` / `flock`)**:
+   - Replace link/create lock files in `src/lock.ml` with non-blocking exclusive advisory locks (`LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` on Windows; `flock(LOCK_EX | LOCK_NB)` on POSIX) held on open file descriptors for the duration of the lock, writing `pid=<pid> host=<host>` for diagnostics.
+   - Because locks are kernel-managed per handle/open-file-description, they release automatically on process crash/`SIGKILL`, work on all filesystems (NTFS, ReFS, FAT/exFAT, SMB, ext4, ZFS, FUSE), and properly detect contention even across handles in the same process.
+   - Hold archive locks across the full `findUpdates` → reconcile → propagate → `commitUpdates` lifecycle, releasing cleanly via `commitUpdates` and `Fun.protect` in `uitext`.
+
+## Consequences
+
+- **Positive**: Eliminates stale crash locks, eliminates concurrent-run temp-file/archive clobbering, ensures `MainArch` is never missing or zero-byte during commit, and preserves `Fpcache` across crashed scans.
+- **Negative**: `fsync` adds a few milliseconds per archive commit (negligible compared to scanning and file transfer).

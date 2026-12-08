@@ -15,42 +15,77 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 *)
 
+(* Kernel-managed non-blocking OS advisory file locks (LockFileEx on Windows,
+   flock on POSIX). Locks are automatically released by the OS if the holding
+   process crashes or is killed, and work across all filesystem types. *)
 
-let rename oldFile newFile =
-  begin try System.link oldFile newFile with Unix.Unix_error _ -> () end;
-  let res = try (System.stat oldFile).Unix.LargeFile.st_nlink = 2
-            with Unix.Unix_error _ -> false
-  in
-  System.unlink oldFile;
-  res
+let held : (string, Unix.file_descr) Hashtbl.t = Hashtbl.create 8
 
-let flags = [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL]
-let create name mode =
+let is_held_by_self name = Hashtbl.mem held name
+
+let write_lock_metadata fd =
   try
-    Unix.close (System.openfile name flags mode);
-    true
-  with Unix.Unix_error (Unix.EEXIST, _, _) ->
-    false
-
-let rec unique name i mode =
-  let nm = name ^ (string_of_int i) in
-  if create nm mode then nm else
-    (* highly unlikely *)
-    unique name (i + 1) mode
+    let host = try Unix.gethostname () with Unix.Unix_error _ -> "unknown" in
+    let info = Printf.sprintf "pid=%d host=%s\n" (Unix.getpid ()) host in
+    ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+    (try Unix.ftruncate fd 0 with Unix.Unix_error _ -> ());
+    ignore (Unix.write_substring fd info 0 (String.length info))
+  with Unix.Unix_error _ -> ()
 
 let acquire name =
   Util.convertUnixErrorsToTransient
     "Lock.acquire"
     (fun () ->
-       match Sys.unix with
-       | true -> (* O_EXCL is broken under NFS... *)
-           rename (unique name (Unix.getpid ()) 0o600) name
-       | _ ->
-           create name 0o600)
+       if Hashtbl.mem held name then
+         false
+       else
+         let fd =
+           System.openfile name [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600
+         in
+         let locked =
+           try System.try_lock_fd fd
+           with e ->
+             (try Unix.close fd with Unix.Unix_error _ -> ());
+             raise e
+         in
+         if locked then begin
+           write_lock_metadata fd;
+           Hashtbl.replace held name fd;
+           true
+         end else begin
+           (try Unix.close fd with Unix.Unix_error _ -> ());
+           false
+         end)
 
-let release name = try System.unlink name with Unix.Unix_error _ -> ()
+let release name =
+  match Hashtbl.find_opt held name with
+  | None -> ()
+  | Some fd ->
+      Hashtbl.remove held name;
+      (try Unix.close fd with Unix.Unix_error _ -> ());
+      (try System.unlink name with Unix.Unix_error _ -> ())
 
 let is_locked name =
   Util.convertUnixErrorsToTransient
     "Lock.test"
-    (fun () -> System.file_exists name)
+    (fun () ->
+       if Hashtbl.mem held name then
+         true
+       else if not (System.file_exists name) then
+         false
+       else
+         try
+           let fd =
+             System.openfile name [Unix.O_RDWR; Unix.O_CLOEXEC] 0o600
+           in
+           let acquired =
+             try System.try_lock_fd fd
+             with e ->
+               (try Unix.close fd with Unix.Unix_error _ -> ());
+               raise e
+           in
+           (try Unix.close fd with Unix.Unix_error _ -> ());
+           not acquired
+         with
+         | Unix.Unix_error (Unix.ENOENT, _, _) -> false
+         | Unix.Unix_error (Unix.EACCES, _, _) -> true)

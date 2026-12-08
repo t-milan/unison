@@ -339,9 +339,10 @@ let test() =
     | Some err -> fail err in
 
   let assert_n_ris n err () =
-    match Recon.reconcileAll (Update.findUpdates None) with
-    | (ris, _, _) when List.compare_length_with ris n = 0 -> None
-    | (ris, _, _) -> debug (fun () -> displayRis ris); Some err
+    Fun.protect ~finally:(fun () -> Lwt_unix.run (Update.unlockArchives ())) (fun () ->
+      match Recon.reconcileAll (Update.findUpdates None) with
+      | (ris, _, _) when List.compare_length_with ris n = 0 -> None
+      | (ris, _, _) -> debug (fun () -> displayRis ris); Some err)
   in
 
   let assert_eq a b err () = if a = b then None else Some err in
