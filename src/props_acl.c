@@ -502,12 +502,17 @@ CAMLprim value unison_acl_to_text(value path)
 
 static void unsn_acl_fail(const char *fmtmsg)
 {
-  char errmsg[255];
-
+  char buf[255];
+  const char *errmsg;
   int errnum = errno;
-  if (strerror_r(errnum, errmsg, sizeof(errmsg)) != 0) {
-    snprintf(errmsg, sizeof(errmsg), "(error code %d)", errnum);
+#if defined(__GLIBC__) && ((_POSIX_C_SOURCE < 200112L && !_XOPEN_SOURCE) || defined(_GNU_SOURCE))
+  errmsg = strerror_r(errnum, buf, sizeof(buf));
+#else
+  if (strerror_r(errnum, buf, sizeof(buf)) != 0) {
+    snprintf(buf, sizeof(buf), "(error code %d)", errnum);
   }
+  errmsg = buf;
+#endif
 
   caml_failwith_value(caml_alloc_sprintf(fmtmsg, errmsg));
 }
@@ -554,7 +559,11 @@ static void unsn_remove_acl_os(const char *path)
   acl_delete_file_np(path, ACL_TYPE_ACCESS);
   acl_delete_file_np(path, ACL_TYPE_NFS4);
 #elif defined(__APPLE__)
-  acl_set_file(path, unsn_path_acl_type(path), acl_from_text("!#acl 1"));
+  acl_t empty_acl = acl_from_text("!#acl 1");
+  if (empty_acl != NULL) {
+    acl_set_file(path, unsn_path_acl_type(path), empty_acl);
+    acl_free(empty_acl);
+  }
 #endif
 }
 
@@ -694,10 +703,13 @@ static char *postprocess_acl_os(char *s)
 
   return buf;
 #elif defined(__APPLE__)
+  if (s == NULL) {
+    return NULL;
+  }
   /* Remove trailing newline */
-  size_t last = strlen(s) - 1;
-  if (last >= 0 && s[last] == '\n') {
-    s[last] = '\0';
+  size_t len = strlen(s);
+  if (len > 0 && s[len - 1] == '\n') {
+    s[len - 1] = '\0';
   }
 
   return s;
@@ -810,7 +822,11 @@ CAMLprim value unison_acl_to_text(value path)
   }
 
   result = caml_copy_string(acltxt);
+#if defined(__APPLE__)
+  acl_free(acltxt);
+#else
   free(acltxt);
+#endif
 
   CAMLreturn(result);
 }

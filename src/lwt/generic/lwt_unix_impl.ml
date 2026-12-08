@@ -158,7 +158,7 @@ let rec run thread =
                          Unix.Unix_error (Unix.ENOTCONN, _, _) ->
                            ignore (Unix.read fd (Bytes.create 1) 0 1))
              | `Wait res ->
-                  wrap_syscall inputs fd res (fun () -> ())
+                  wrap_syscall outputs fd res (fun () -> ())
            with Not_found ->
              ())
         writers;

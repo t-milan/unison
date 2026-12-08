@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <caml/mlvalues.h>
@@ -277,7 +278,7 @@ CAMLprim value win_has_correct_ctime(value unit)
 }
 
 #define MAKEDWORDLONG(a,b) ((DWORDLONG)(((DWORD)(a))|(((DWORDLONG)((DWORD)(b)))<<32)))
-#define WINTIME_TO_TIME(t) ((((ULONGLONG) t) - 116444736000000000ull) / 10000000ull)
+#define WINTIME_TO_TIME(t) ((((LONGLONG)(t)) - 116444736000000000LL) / 10000000LL)
 #define FILETIME_TO_TIME(ft) WINTIME_TO_TIME((((ULONGLONG) ft.dwHighDateTime) << 32) + ft.dwLowDateTime)
 #define FILETIME_NT_TO_TIME(ft) WINTIME_TO_TIME(ft.QuadPart)
 
@@ -301,7 +302,7 @@ CAMLprim value win_stat(value path, value lstat)
   IO_STATUS_BLOCK io_status;
   FILE_ALL_INFORMATION file_info;
   CAMLparam2(path, lstat);
-  CAMLlocal1 (v);
+  CAMLlocal5 (v, v_size, v_atime, v_mtime, v_ctime);
   char *fname = Bool_val(lstat) ? "lstat" : "stat";
 
   win_init();
@@ -347,8 +348,9 @@ CAMLprim value win_stat(value path, value lstat)
     char buffer[16384];
     DWORD read;
 
-    if (DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, 16384, &read, NULL)) {
-      if (((REPARSE_DATA_BUFFER*)buffer)->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+    if (DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, sizeof(buffer), &read, NULL)) {
+      if (read >= offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer) &&
+          ((REPARSE_DATA_BUFFER*)buffer)->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
         syml = 1;
         size = ((REPARSE_DATA_BUFFER*)buffer)->SymbolicLinkReparseBuffer.SubstituteNameLength / 2;
       }
@@ -361,7 +363,7 @@ CAMLprim value win_stat(value path, value lstat)
     caml_uerror(fname, path);
   }
 
-  if (Bool_val(lstat) && !syml) {
+  if (Bool_val(lstat) && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && !syml) {
     CAMLreturn(win_stat(path, Val_false));
   }
 
@@ -422,19 +424,24 @@ CAMLprim value win_stat(value path, value lstat)
     mode |= 0000111 | 0000444;
   }
 
-  v = caml_alloc (12, 0);
-  Store_field(v, 0, Val_int(dev));
-  Store_field(v, 1, Val_int(ino));
-  Store_field(v, 2, Val_int(kind));
-  Store_field(v, 3, Val_int(mode));
-  Store_field(v, 4, Val_int(nlink));
-  Store_field(v, 5, Val_int(0));
-  Store_field(v, 6, Val_int(0));
-  Store_field(v, 7, Val_int(0));
-  Store_field(v, 8, caml_copy_int64(size));
-  Store_field(v, 9, caml_copy_double(atime));
-  Store_field(v, 10, caml_copy_double(mtime));
-  Store_field(v, 11, caml_copy_double(ctime));
+  v_size = caml_copy_int64(size);
+  v_atime = caml_copy_double(atime);
+  v_mtime = caml_copy_double(mtime);
+  v_ctime = caml_copy_double(ctime);
+
+  v = caml_alloc_small (12, 0);
+  Field(v, 0) = Val_int(dev);
+  Field(v, 1) = Val_int(ino);
+  Field(v, 2) = Val_int(kind);
+  Field(v, 3) = Val_int(mode);
+  Field(v, 4) = Val_int(nlink);
+  Field(v, 5) = Val_int(0);
+  Field(v, 6) = Val_int(0);
+  Field(v, 7) = Val_int(0);
+  Field(v, 8) = v_size;
+  Field(v, 9) = v_atime;
+  Field(v, 10) = v_mtime;
+  Field(v, 11) = v_ctime;
 
   CAMLreturn (v);
 }
@@ -558,18 +565,24 @@ CAMLprim value win_init_console(value unit)
 
     /* Return only handles that are not already redirected by user. */
     if (!GetFileType(in_orig) && (in != in_orig)) {
-      tmp = caml_alloc(1, 0);
-      Store_field(tmp, 0, caml_win32_alloc_handle(in));
+      CAMLlocal1(hval);
+      hval = caml_win32_alloc_handle(in);
+      tmp = caml_alloc_small(1, 0);
+      Field(tmp, 0) = hval;
       Store_field(ret, 0, tmp);
     }
     if (!GetFileType(out_orig) && (out != out_orig)) {
-      tmp = caml_alloc(1, 0);
-      Store_field(tmp, 0, caml_win32_alloc_handle(out));
+      CAMLlocal1(hval);
+      hval = caml_win32_alloc_handle(out);
+      tmp = caml_alloc_small(1, 0);
+      Field(tmp, 0) = hval;
       Store_field(ret, 1, tmp);
     }
     if (!GetFileType(err_orig) && (err != err_orig)) {
-      tmp = caml_alloc(1, 0);
-      Store_field(tmp, 0, caml_win32_alloc_handle(err));
+      CAMLlocal1(hval);
+      hval = caml_win32_alloc_handle(err);
+      tmp = caml_alloc_small(1, 0);
+      Field(tmp, 0) = hval;
       Store_field(ret, 2, tmp);
     }
   }
@@ -646,13 +659,13 @@ CAMLprim value win_vt_capable(value fd)
   DWORD mode;
 
   if (Handle_val(fd) == INVALID_HANDLE_VALUE) {
-    CAMLreturn(Val_int(0));
+    CAMLreturn(Val_false);
   }
 
   if (!GetConsoleMode(Handle_val(fd), &mode)) {
-    CAMLreturn(Val_int(0));
+    CAMLreturn(Val_false);
   }
 
-  CAMLreturn(Val_int(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING));
+  CAMLreturn(Val_bool((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0));
 }
 #endif /* _WIN32 */

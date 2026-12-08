@@ -142,8 +142,11 @@ CAMLprim value win_openpty(value unit)
     caml_uerror("openpty", Nothing);
   }
 
-  if (pCreatePseudoConsole(size, i1, o2, 0, &pty) != S_OK) {
-    caml_win32_maperr(GetLastError());
+  HRESULT hr = pCreatePseudoConsole(size, i1, o2, 0, &pty);
+  if (hr != S_OK) {
+    DWORD win_err = (HRESULT_FACILITY(hr) == FACILITY_WIN32)
+                    ? (DWORD)HRESULT_CODE(hr) : ERROR_GEN_FAILURE;
+    caml_win32_maperr(win_err);
     if (o1 != INVALID_HANDLE_VALUE) CloseHandle(o1);
     if (i1 != INVALID_HANDLE_VALUE) CloseHandle(i1);
     if (o2 != INVALID_HANDLE_VALUE) CloseHandle(o2);
@@ -151,21 +154,29 @@ CAMLprim value win_openpty(value unit)
     caml_uerror("openpty", Nothing);
   }
 
-  tmp1 = caml_alloc_tuple(2);
-  Store_field(tmp1, 0, caml_win32_alloc_handle(i2));
-  Store_field(tmp1, 1, caml_win32_alloc_handle(o1));
+  {
+    CAMLlocal4(h_i2, h_o1, h_i1, h_o2);
+    h_i2 = caml_win32_alloc_handle(i2);
+    h_o1 = caml_win32_alloc_handle(o1);
+    h_i1 = caml_win32_alloc_handle(i1);
+    h_o2 = caml_win32_alloc_handle(o2);
 
-  tmp2 = caml_alloc(1, Abstract_tag);
-  *((HPCON *) Data_abstract_val(tmp2)) = pty;
+    tmp1 = caml_alloc_small(2, 0);
+    Field(tmp1, 0) = h_i2;
+    Field(tmp1, 1) = h_o1;
 
-  tmp3 = caml_alloc_tuple(2);
-  Store_field(tmp3, 0, caml_win32_alloc_handle(i1));
-  Store_field(tmp3, 1, caml_win32_alloc_handle(o2));
+    tmp2 = caml_alloc(1, Abstract_tag);
+    *((HPCON *) Data_abstract_val(tmp2)) = pty;
 
-  tup = caml_alloc_tuple(3);
-  Store_field(tup, 0, tmp1);
-  Store_field(tup, 1, tmp2);
-  Store_field(tup, 2, tmp3);
+    tmp3 = caml_alloc_small(2, 0);
+    Field(tmp3, 0) = h_i1;
+    Field(tmp3, 1) = h_o2;
+
+    tup = caml_alloc_small(3, 0);
+    Field(tup, 0) = tmp1;
+    Field(tup, 1) = tmp2;
+    Field(tup, 2) = tmp3;
+  }
 
   CAMLreturn(tup);
 }
@@ -197,13 +208,17 @@ static void prepareSiWithPty(value prog, STARTUPINFOEX *si, HPCON pty)
 #ifndef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
   caml_unix_error(ENOSYS, "create_process_pty", prog);
 #else
-  SIZE_T size;
+  SIZE_T size = 0;
 
   ZeroMemory(si, sizeof(*si));
   si->StartupInfo.cb = sizeof(STARTUPINFOEX);
 
   /* 2 attributes, as PROC_THREAD_ATTRIBUTE_HANDLE_LIST will be added later. */
   InitializeProcThreadAttributeList(NULL, 2, 0, &size);
+  if (size == 0) {
+    caml_win32_maperr(GetLastError());
+    caml_uerror("create_process_pty", prog);
+  }
   si->lpAttributeList = malloc(size);
   if (!si->lpAttributeList) {
     caml_unix_error(ENOMEM, "create_process_pty", prog);
@@ -248,6 +263,10 @@ CAMLprim value w_create_process_pty
   caml_stat_free(wprog);
   if (res == 0) {
     caml_win32_maperr(GetLastError());
+    caml_uerror("create_process_pty", prog);
+  }
+  if (res >= MAX_PATH) {
+    caml_win32_maperr(ERROR_FILENAME_EXCED_RANGE);
     caml_uerror("create_process_pty", prog);
   }
 
@@ -300,7 +319,6 @@ CAMLprim value w_create_process_pty
   }
 
 clean4:
-clean3:
   CloseHandle(si.StartupInfo.hStdOutput);
 clean2:
   CloseHandle(si.StartupInfo.hStdInput);
@@ -340,9 +358,10 @@ CAMLprim value win_alloc_console(value unit)
   if (_fileno(stderr) < 0) freopen_s(&ign, "CONOUT$", "w", stderr);
 
   if (!GetFileType(stderr_orig)) {
-    some = caml_alloc(1, 0);
-    Store_field(some, 0,
-      caml_win32_alloc_handle((HANDLE) GetStdHandle(STD_ERROR_HANDLE)));
+    CAMLlocal1(hval);
+    hval = caml_win32_alloc_handle((HANDLE) GetStdHandle(STD_ERROR_HANDLE));
+    some = caml_alloc_small(1, 0);
+    Field(some, 0) = hval;
     CAMLreturn(some);
   }
 
@@ -351,14 +370,10 @@ CAMLprim value win_alloc_console(value unit)
 
 #else // not _WIN32
 
-CAMLprim value w_create_process_pty_native
-  (value prog, value args, value pty, value fd1, value fd2, value fd3)
+CAMLprim value w_create_process_pty
+  (value prog, value args, value pty, value fd1, value fd2)
 {
-  caml_unix_error(ENOSYS, "create_process_pty", Nothing);
-}
-
-CAMLprim value w_create_process_pty(value *argv, int argn)
-{
+  (void)prog; (void)args; (void)pty; (void)fd1; (void)fd2;
   caml_unix_error(ENOSYS, "create_process_pty", Nothing);
 }
 

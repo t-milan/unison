@@ -41,7 +41,7 @@ let blit_buffer_to_bytes a i s j l =
   then invalid_arg "Lwt_unix.blit_buffer_to_bytes"
   else unsafe_blit_buffer_to_bytes a i s j l
 
-let buffer_size = 16384
+let buffer_size = 65536
 
 let avail_buffers = ref []
 
@@ -147,6 +147,14 @@ module IntTbl =
   Hashtbl.Make
     (struct type t = int let equal (x : int) y = x = y let hash x = x end)
 
+type file_action =
+    FILE_ACTION_ADDED | FILE_ACTION_REMOVED
+  | FILE_ACTION_MODIFIED | FILE_ACTION_RENAMED_OLD_NAME
+  | FILE_ACTION_RENAMED_NEW_NAME
+
+external parse_directory_changes : buffer -> int -> (string * file_action) list
+  = "win_parse_directory_changes"
+
 let ioInFlight = IntTbl.create 17
 
 let handleCompletionEvent (id, len, errno, name) =
@@ -157,7 +165,8 @@ if !d then Format.eprintf "Handling event %d (len %d)@." id len;
   begin match action with
     `Write         -> ()
   | `Read (s, pos) -> if len > 0 then blit_buffer_to_bytes buf 0 s pos len
-  | `Readdirectorychanges -> ()
+  | `Readdirectorychanges parsed ->
+      if len > 0 then parsed := List.rev (parse_directory_changes buf len)
   end;
   IntTbl.remove ioInFlight id;
   release_id id;
@@ -277,7 +286,13 @@ if !d then Format.eprintf "Start reading@.";
   let len = if len > buffer_size then buffer_size else len in
   let res = Lwt.wait () in
   IntTbl.add ioInFlight id (`Read (s, pos), buf, res);
-  start_read ch buf 0 len id;
+  (try
+     start_read ch buf 0 len id
+   with e ->
+     IntTbl.remove ioInFlight id;
+     release_id id;
+     release_buffer buf;
+     raise e);
 if !d then Format.eprintf "Reading started@.";
   res
 
@@ -286,24 +301,36 @@ if !d then Format.eprintf "Start writing@.";
   let id = acquire_id () in
   let buf = acquire_buffer () in
   let len = if len > buffer_size then buffer_size else len in
-  blit_bytes_to_buffer s pos buf 0 len;
-  let res = Lwt.wait () in
-  IntTbl.add ioInFlight id (`Write, buf, res);
-  start_write ch buf 0 len id;
-if !d then Format.eprintf "Writing started@.";
-  res
+  (try
+     blit_bytes_to_buffer s pos buf 0 len;
+     let res = Lwt.wait () in
+     IntTbl.add ioInFlight id (`Write, buf, res);
+     start_write ch buf 0 len id;
+     if !d then Format.eprintf "Writing started@.";
+     res
+   with e ->
+     IntTbl.remove ioInFlight id;
+     release_id id;
+     release_buffer buf;
+     raise e)
 
 let write_substring ch s pos len =
 if !d then Format.eprintf "Start writing@.";
   let id = acquire_id () in
   let buf = acquire_buffer () in
   let len = if len > buffer_size then buffer_size else len in
-  blit_string_to_buffer s pos buf 0 len;
-  let res = Lwt.wait () in
-  IntTbl.add ioInFlight id (`Write, buf, res);
-  start_write ch buf 0 len id;
-if !d then Format.eprintf "Writing started@.";
-  res
+  (try
+     blit_string_to_buffer s pos buf 0 len;
+     let res = Lwt.wait () in
+     IntTbl.add ioInFlight id (`Write, buf, res);
+     start_write ch buf 0 len id;
+     if !d then Format.eprintf "Writing started@.";
+     res
+   with e ->
+     IntTbl.remove ioInFlight id;
+     release_id id;
+     release_buffer buf;
+     raise e)
 
 external win_pipe_in :
   ?cloexec:bool -> unit -> Unix.file_descr * Unix.file_descr = "win_pipe_in"
@@ -386,27 +413,26 @@ external start_read_dir_changes :
   directory_handle -> buffer -> bool -> notify_filter_flag list -> int -> unit =
   "win_readdirtorychanges"
 
-type file_action =
-    FILE_ACTION_ADDED | FILE_ACTION_REMOVED
-  | FILE_ACTION_MODIFIED | FILE_ACTION_RENAMED_OLD_NAME
-  | FILE_ACTION_RENAMED_NEW_NAME
-
-external parse_directory_changes : buffer -> (string * file_action) list
-  = "win_parse_directory_changes"
-
 let readdirectorychanges ch recursive flags =
 if !d then Format.eprintf "Start reading directory changes@.";
   let id = acquire_id () in
   let buf = acquire_buffer () in
   let res = Lwt.wait () in
-  IntTbl.add ioInFlight id (`Readdirectorychanges, buf, res);
-  start_read_dir_changes ch buf recursive flags id;
+  let parsed = ref [] in
+  IntTbl.add ioInFlight id (`Readdirectorychanges parsed, buf, res);
+  (try
+     start_read_dir_changes ch buf recursive flags id
+   with e ->
+     IntTbl.remove ioInFlight id;
+     release_id id;
+     release_buffer buf;
+     raise e);
 if !d then Format.eprintf "Reading started@.";
   Lwt.bind res (fun len ->
   if len = 0 then
     Lwt.return []
   else
-    Lwt.return (List.rev (parse_directory_changes buf)))
+    Lwt.return !parsed)
 
 let close_dir = Unix.close
 

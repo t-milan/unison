@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 
 #include <caml/mlvalues.h>
@@ -124,8 +125,13 @@ static void completion (long id, long len, long errCode, long action) {
     int n = complQueueSize * 2 + 1;
     D(printf("Resizing queue to %d\n", n));
     queue = (completionInfo *) GlobalAlloc(GPTR, n * sizeof(completionInfo));
-    if (complQueue != NULL)
+    if (queue == NULL) {
+      return;
+    }
+    if (complQueue != NULL) {
       CopyMemory (queue, complQueue, complQueueSize * sizeof(completionInfo));
+      GlobalFree (complQueue);
+    }
     complQueue = queue;
     complQueueSize = n;
   }
@@ -177,6 +183,7 @@ static HANDLE get_helper_thread (value threads, int kind) {
 }
 
 static void kill_thread (HANDLE *h) {
+  if (*h == INVALID_HANDLE_VALUE) return;
   D(printf("Killing thread\n"));
   QueueUserAPC(exit_thread, *h, 0);
   CloseHandle(*h);
@@ -296,6 +303,7 @@ static void overlapped_action(long action, long id,
   if (!res) {
     err = GetLastError ();
     if (err != ERROR_IO_PENDING) {
+      GlobalFree (d);
       caml_win32_maperr(err);
   D(printf("Action %s failed: id %ld -> err %d (errCode %ld)\n",
            action_name[action], id, errno, err));
@@ -367,9 +375,15 @@ CAMLprim value win_register_wait (value socket, value kind) {
 
   D(printf("Register: %lx, kind %ld\n", (long)(Socket_val(socket)), Long_val(kind)));
   h = CreateEvent(NULL, TRUE, FALSE, NULL);
+  if (h == NULL) {
+    caml_win32_maperr(GetLastError());
+    caml_uerror("CreateEvent", Nothing);
+  }
   mask = (Long_val(kind) == 0) ? FD_CONNECT : FD_ACCEPT;
   if (WSAEventSelect(Socket_val(socket), h, mask) == SOCKET_ERROR) {
-    caml_win32_maperr(WSAGetLastError());
+    DWORD wsa_err = WSAGetLastError();
+    CloseHandle(h);
+    caml_win32_maperr(wsa_err);
     caml_uerror("WSAEventSelect", Nothing);
   }
 
@@ -379,16 +393,20 @@ CAMLprim value win_register_wait (value socket, value kind) {
 CAMLprim value win_check_connection (value socket, value kind, value h) {
   CAMLparam3 (socket, kind, h);
   WSANETWORKEVENTS evs;
-  int res, err;
+  int err;
 
   D(printf("Check connection... socket = %lx; h = %lx\n",
               (long)(Socket_val(socket)), Handle_val(h)));
   if (WSAEnumNetworkEvents(Socket_val(socket), NULL, &evs)) {
-    caml_win32_maperr(WSAGetLastError());
+    DWORD wsa_err = WSAGetLastError();
+    CloseHandle(Handle_val(h));
+    caml_win32_maperr(wsa_err);
     caml_uerror("WSAEnumNetworkEvents", Nothing);
   }
   if (WSAEventSelect(Socket_val(socket), NULL, 0) == SOCKET_ERROR) {
-    caml_win32_maperr(WSAGetLastError());
+    DWORD wsa_err = WSAGetLastError();
+    CloseHandle(Handle_val(h));
+    caml_win32_maperr(wsa_err);
     caml_uerror("WSAEventSelect", Nothing);
   }
   if (!CloseHandle(Handle_val(h))) {
@@ -409,11 +427,6 @@ static HANDLE dummyEvent;
 
 CAMLprim value init_lwt (value callb) {
   CAMLparam1 (callb);
-  //  GUID GuidConnectEx = WSAID_CONNECTEX;
-  //  SOCKET s;
-  //  DWORD l;
-  int i;
-
   D(printf("Init...\n"));
   caml_register_global_root(&completionCallback);
   completionCallback = callb;
@@ -442,17 +455,21 @@ CAMLprim value win_wait (value timeout, value event_list) {
   CAMLparam2(timeout, event_list);
   DWORD t, t2;
   DWORD res;
-  long ret, n;
-  t = Long_val(timeout);
-  if (t < 0) t = INFINITE;
+  long tv, ret, n;
+  tv = Long_val(timeout);
+  t = (tv < 0) ? INFINITE : (DWORD)tv;
   t2 = (compN > 0) ? 0 : t;
-  for (n = 0; event_list != Val_emptylist; event_list = Field(event_list, 1))
+  for (n = 0; event_list != Val_emptylist; event_list = Field(event_list, 1)) {
+    if (n >= MAXIMUM_WAIT_OBJECTS) {
+      caml_invalid_argument("win_wait: too many events");
+    }
     events[n++] = Handle_val(Field(event_list, 0));
+  }
   D(printf("Waiting: %ld events, timeout %ldms -> %ldms\n", n, t, t2));
   res =
     (n > 0) ?
-    WaitForMultipleObjectsEx(n, events, FALSE, t, TRUE) :
-    WaitForMultipleObjectsEx(1, &dummyEvent, FALSE, t, TRUE);
+    WaitForMultipleObjectsEx(n, events, FALSE, t2, TRUE) :
+    WaitForMultipleObjectsEx(1, &dummyEvent, FALSE, t2, TRUE);
   D(printf("Done waiting\n"));
   if ((t != t2) && (res == WAIT_TIMEOUT)) res = WAIT_IO_COMPLETION;
   switch (res) {
@@ -497,7 +514,8 @@ value win_pipe(int cloexec, long readMode, long writeMode) {
 
   readh =
     CreateNamedPipeA
-    (name, PIPE_ACCESS_INBOUND | readMode, PIPE_TYPE_BYTE | PIPE_WAIT,
+    (name, PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | readMode,
+     PIPE_TYPE_BYTE | PIPE_WAIT,
      1, UNIX_BUFFER_SIZE, UNIX_BUFFER_SIZE, 0, &attr);
 
   if (readh == INVALID_HANDLE_VALUE) {
@@ -545,7 +563,7 @@ static int socket_type_table[] = {
 };
 
 CAMLprim value win_socket (value cloexec, value domain, value type, value proto) {
-  CAMLparam3(domain, type, proto);
+  CAMLparam4(cloexec, domain, type, proto);
   SOCKET s;
 
   s = WSASocket(socket_domain_table[Int_val(domain)],
@@ -559,7 +577,7 @@ CAMLprim value win_socket (value cloexec, value domain, value type, value proto)
   }
   /* Ignore errors */
   SetHandleInformation((HANDLE) s, HANDLE_FLAG_INHERIT,
-                       unix_cloexec_p(cloexec) ? 0 : HANDLE_FLAG_INHERIT);
+                       caml_unix_cloexec_p(cloexec) ? 0 : HANDLE_FLAG_INHERIT);
   CAMLreturn(caml_win32_alloc_socket(s));
 }
 
@@ -622,7 +640,7 @@ CAMLprim value win_readdirtorychanges
   CAMLparam5(fd_val, buf_val, recursive, flags, id_val);
   long id = Long_val(id_val);
   HANDLE fd = Handle_val(fd_val);
-  char * buf = Array_data(buf_val, 0);
+  char * buf = Array_data(buf_val, Val_long(0));
   long len = Caml_ba_array_val(buf_val)->dim[0];
   long action = READDIRECTORYCHANGES;
   BOOL res;
@@ -645,6 +663,7 @@ CAMLprim value win_readdirtorychanges
   if (!res) {
     err = GetLastError ();
     if (err != ERROR_IO_PENDING) {
+      GlobalFree (d);
       caml_win32_maperr(err);
   D(printf("Action %s failed: id %ld -> err %d (errCode %ld)\n",
            action_name[action], id, errno, err));
@@ -654,28 +673,46 @@ CAMLprim value win_readdirtorychanges
   CAMLreturn (Val_unit);
 }
 
-CAMLprim value win_parse_directory_changes (value buf_val) {
-  CAMLparam1(buf_val);
+CAMLprim value win_parse_directory_changes (value buf_val, value len_val) {
+  CAMLparam2(buf_val, len_val);
   CAMLlocal4(lst, tmp, elt, filename);
-  char * pos = Array_data(buf_val, 0);
+  char * base = Array_data(buf_val, Val_long(0));
+  size_t dim = (size_t)Caml_ba_array_val(buf_val)->dim[0];
+  long raw_len = Long_val(len_val);
+  size_t limit = (raw_len > 0 && (size_t)raw_len <= dim) ? (size_t)raw_len : 0;
+  size_t offset = 0;
+  size_t min_entry = offsetof(FILE_NOTIFY_INFORMATION, FileName);
   FILE_NOTIFY_INFORMATION * entry;
   wchar_t *namebuf;
 
   lst = Val_long(0);
-  while (1) {
-    entry = (FILE_NOTIFY_INFORMATION *)pos;
-    namebuf = calloc(entry->FileNameLength + 2, 1);
-    memmove(namebuf, entry->FileName, entry->FileNameLength);
-    elt = caml_alloc_tuple(2);
-    Store_field (elt, 0, caml_copy_string_of_utf16(namebuf));
-    free(namebuf);
-    Store_field (elt, 1, Val_long(entry->Action - 1));
-    tmp = caml_alloc_tuple(2);
-    Store_field (tmp, 0, elt);
-    Store_field (tmp, 1, lst);
-    lst = tmp;
+  while (offset + min_entry <= limit) {
+    entry = (FILE_NOTIFY_INFORMATION *)(base + offset);
+    if (entry->FileNameLength > limit - offset - min_entry) {
+      break;
+    }
+    if (entry->Action >= 1 && entry->Action <= 5) {
+      size_t nbytes = (size_t)entry->FileNameLength;
+      namebuf = calloc(nbytes + sizeof(wchar_t), 1);
+      if (namebuf == NULL) {
+        caml_raise_out_of_memory();
+      }
+      if (nbytes > 0) {
+        memmove(namebuf, entry->FileName, nbytes);
+      }
+      filename = caml_copy_string_of_utf16(namebuf);
+      free(namebuf);
+      elt = caml_alloc_small(2, 0);
+      Field(elt, 0) = filename;
+      Field(elt, 1) = Val_long(entry->Action - 1);
+      tmp = caml_alloc_small(2, Tag_cons);
+      Field(tmp, 0) = elt;
+      Field(tmp, 1) = lst;
+      lst = tmp;
+    }
     if (entry->NextEntryOffset == 0) break;
-    pos += entry->NextEntryOffset;
+    if (entry->NextEntryOffset > limit - offset) break;
+    offset += entry->NextEntryOffset;
   }
   CAMLreturn(lst);
 }

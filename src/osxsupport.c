@@ -109,6 +109,9 @@ CAMLprim value setFileInfos (value path, value fInfo) {
   attrList.fileattr = 0;    /* file attribute group */
   attrList.forkattr = 0;    /* fork attribute group */
 
+  if (caml_string_length(fInfo) < 32) {
+    caml_invalid_argument("setFileInfos: finderInfo must be at least 32 bytes");
+  }
   memcpy (attrBuf.finderInfo, String_val (fInfo), 32);
 
   retcode = setattrlist(String_val (path), &attrList, attrBuf.finderInfo,

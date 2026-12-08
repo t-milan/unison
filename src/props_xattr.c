@@ -329,6 +329,9 @@ static void unsn_xattr_fail(const char *fmtmsg)
 
 #if defined(_WIN32)
   errmsg = strerror(errno);
+#elif defined(__GLIBC__) && ((_POSIX_C_SOURCE < 200112L && !_XOPEN_SOURCE) || defined(_GNU_SOURCE))
+  int errnum = errno;
+  errmsg = strerror_r(errnum, buf, sizeof(buf));
 #else
   int errnum = errno;
   if (strerror_r(errnum, buf, sizeof(buf)) != 0) {
@@ -545,7 +548,8 @@ CAMLprim value unison_xattr_get(value path, value xattrname)
   const char *name = String_val(path);
   XATTRNAME_VAL(attr, xattrname);
 
-  int len = 0, tries = 0;
+  ssize_t len = 0;
+  int tries = 0;
 
   do {
     if (++tries > 10) {
@@ -564,9 +568,12 @@ CAMLprim value unison_xattr_get(value path, value xattrname)
       v = caml_alloc_string(0);
     } else if (len > 16777211) { // Max OCaml string length on 32 bit platforms
       caml_failwith_value(caml_alloc_sprintf(
-        "Extended attribute value is too big (%d bytes)", len));
+        "Extended attribute value is too big (%lld bytes)", (long long)len));
     } else {
-      char *buf = malloc(len);
+      char *buf = malloc((size_t)len);
+      if (buf == NULL) {
+        caml_raise_out_of_memory();
+      }
 
       len = unsn_get_xattr_os(name, attr, buf, len);
       if (len == -1 && errno == ENOTSUP) {
@@ -735,9 +742,13 @@ CAMLprim value unison_xattrs_list(value path)
       continue; /* Ignore silently */
     }
 
-    p = caml_alloc_tuple(2);
-    Store_field(p, 0, VAL_XATTRNAME(xattrname));
-    Store_field(p, 1, Val_int(len));
+    {
+      CAMLlocal1(vname);
+      vname = VAL_XATTRNAME(xattrname);
+      p = caml_alloc_small(2, 0);
+      Field(p, 0) = vname;
+      Field(p, 1) = Val_int(len);
+    }
 
     l = caml_alloc_small(2, Tag_cons);
     Field(l, 0) = p;

@@ -76,6 +76,11 @@ CAMLprim value unison_clone_path(value src, value dst)
 
   srcn = strdup(String_val(src));
   dstn = strdup(String_val(dst));
+  if (srcn == NULL || dstn == NULL) {
+    free(srcn);
+    free(dstn);
+    CAMLreturn(Val_false);
+  }
   caml_release_runtime_system();
   status = clonefile(srcn, dstn, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY);
   free(srcn);
@@ -383,14 +388,16 @@ CAMLprim value unison_copy_file(value in_fd, value out_fd, value in_offs, value 
 
   /* From MSDN: The source and destination regions must begin and end at
    * a cluster boundary. */
-  if ((dupl.SourceFileOffset.QuadPart % intgrty.ClusterSizeInBytes != 0)
-      || (dupl.TargetFileOffset.QuadPart % intgrty.ClusterSizeInBytes != 0)) {
+  LONGLONG req_len = Long_val(len);
+  DWORD cs = intgrty.ClusterSizeInBytes;
+  if (cs == 0 || req_len <= 0
+      || (dupl.SourceFileOffset.QuadPart % cs != 0)
+      || (dupl.TargetFileOffset.QuadPart % cs != 0)) {
     /* FSCTL_DUPLICATE_EXTENTS_TO_FILE would fail anyway if this didn't hold,
      * but this way we can bail out earlier. */
     caml_unix_error(EINVAL, "copy_file", Nothing);
   }
-  dupl.ByteCount.QuadPart = Long_val(len) +
-    intgrty.ClusterSizeInBytes - (Long_val(len) % intgrty.ClusterSizeInBytes);
+  dupl.ByteCount.QuadPart = ((req_len + cs - 1) / cs) * cs;
 
   /* From MSDN: If the source file is sparse, the destination file must also be
    * sparse. */

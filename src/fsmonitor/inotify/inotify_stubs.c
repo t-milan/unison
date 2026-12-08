@@ -55,7 +55,11 @@ CAMLprim value stub_inotify_init(value unit)
         CAMLparam1(unit);
         int fd;
 
+#ifdef IN_CLOEXEC
+        fd = inotify_init1(IN_CLOEXEC);
+#else
         fd = inotify_init();
+#endif
         if (fd == -1)
                 caml_uerror("inotify_init", Nothing);
         CAMLreturn(Val_int(fd));
@@ -96,18 +100,21 @@ CAMLprim value stub_inotify_rm_watch(value fd, value wd)
         CAMLreturn(Val_unit);
 }
 
-CAMLprim value stub_inotify_struct_size(void)
+CAMLprim value stub_inotify_struct_size(value unit)
 {
-        CAMLparam0();
+        CAMLparam1(unit);
         CAMLreturn(Val_int(sizeof(struct inotify_event)));
 }
 
 CAMLprim value stub_inotify_convert(value buf)
 {
         CAMLparam1(buf);
-        CAMLlocal3(event, l, tmpl);
+        CAMLlocal4(event, l, tmpl, v_cookie);
         struct inotify_event ev;
         int i;
+
+        if (caml_string_length(buf) < sizeof(struct inotify_event))
+                caml_invalid_argument("inotify_convert: buffer too short");
 
         l = Val_emptylist;
         tmpl = Val_emptylist;
@@ -123,11 +130,12 @@ CAMLprim value stub_inotify_convert(value buf)
                 l = tmpl;
         }
 
-        event = caml_alloc_tuple(4);
-        Store_field(event, 0, Val_int(ev.wd));
-        Store_field(event, 1, l);
-        Store_field(event, 2, caml_copy_int32(ev.cookie));
-        Store_field(event, 3, Val_int(ev.len));
+        v_cookie = caml_copy_int32(ev.cookie);
+        event = caml_alloc_small(4, 0);
+        Field(event, 0) = Val_int(ev.wd);
+        Field(event, 1) = l;
+        Field(event, 2) = v_cookie;
+        Field(event, 3) = Val_int(ev.len);
 
         CAMLreturn(event);
 }
