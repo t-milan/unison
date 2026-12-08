@@ -915,6 +915,35 @@ let diffCmd =
 
 let tempName s = Os.tempFilePrefix ^ s
 
+let replaceSubstringsSinglePass s pairs =
+  (* Sort longest key first so e.g. CURRENTARCHOPT matches before CURRENTARCH,
+     NEWARCH/NEW1/NEW2 match before NEW, and substituted text is never re-scanned. *)
+  let pairs =
+    List.sort (fun (k1, _) (k2, _) -> compare (String.length k2) (String.length k1)) pairs
+    |> List.filter (fun (k, _) -> String.length k > 0)
+  in
+  let len = String.length s in
+  let buf = Buffer.create (len + 64) in
+  let rec matchAt i = function
+    | [] -> None
+    | (k, v) :: rest ->
+        let kl = String.length k in
+        if i + kl <= len && String.sub s i kl = k then Some (kl, v)
+        else matchAt i rest
+  in
+  let rec loop i =
+    if i < len then
+      match matchAt i pairs with
+      | Some (kl, v) ->
+          Buffer.add_string buf v;
+          loop (i + kl)
+      | None ->
+          Buffer.add_char buf s.[i];
+          loop (i + 1)
+  in
+  loop 0;
+  Buffer.contents buf
+
 let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
   debug (fun () ->
     Util.msg
@@ -931,7 +960,7 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
         else
           (fspath2, fspath1)
         in
-        Util.replacesubstrings (Prefs.read diffCmd)
+        replaceSubstringsSinglePass (Prefs.read diffCmd)
           ["OLDER", Fspath.quotes older;
            "NEWER", Fspath.quotes newer]
       else if Util.findsubstring "CURRENT1" (Prefs.read diffCmd) = None then
@@ -939,7 +968,7 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
         ^ " " ^ (Fspath.quotes fspath1)
         ^ " " ^ (Fspath.quotes fspath2)
       else
-        Util.replacesubstrings (Prefs.read diffCmd)
+        replaceSubstringsSinglePass (Prefs.read diffCmd)
           ["CURRENT1", Fspath.quotes fspath1;
            "CURRENT2", Fspath.quotes fspath2] in
     let _, diffResult = Lwt_unix.run (External.runExternalProgram cmd) in
@@ -1039,33 +1068,30 @@ let formatMergeCmd p f1 f2 backup out1 out2 outarch batchmode =
       raise (Util.Transient ("'merge' preference does not provide a command "
                              ^ "template for " ^ (Path.toString p)))
   in
-  let cooked = raw in
-  let cooked = Util.replacesubstring cooked "CURRENT1" f1 in
-  let cooked = Util.replacesubstring cooked "CURRENT2" f2 in
-  let cooked =
+  if backup = None &&
+     Util.findsubstring "CURRENTARCH"
+       (Util.replacesubstring raw "CURRENTARCHOPT" "") <> None then
+    raise (Util.Transient
+      ("No archive found, but the 'merge' command "
+       ^ "template expects one.  (Consider enabling "
+       ^ "'backupcurrent' for this file or using CURRENTARCHOPT "
+       ^ "instead of CURRENTARCH.)"));
+  let arch_opt, arch_req =
     match backup with
-      None -> begin
-        let cooked = Util.replacesubstring cooked "CURRENTARCHOPT" "" in
-        match Util.findsubstring "CURRENTARCH" cooked with
-          None -> cooked
-        | Some _ -> raise (Util.Transient
-                      ("No archive found, but the 'merge' command "
-                       ^ "template expects one.  (Consider enabling "
-                       ^ "'backupcurrent' for this file or using CURRENTARCHOPT "
-                       ^ "instead of CURRENTARCH.)"))
-      end
-    | Some(s) ->
-        let cooked = Util.replacesubstring cooked "CURRENTARCHOPT" s in
-        let cooked = Util.replacesubstring cooked "CURRENTARCH"    s in
-        cooked in
-  let cooked = Util.replacesubstring cooked "NEW1"     out1 in
-  let cooked = Util.replacesubstring cooked "NEW2"     out2 in
-  let cooked = Util.replacesubstring cooked "NEWARCH"  outarch in
-  let cooked = Util.replacesubstring cooked "NEW" out1 in
-  let cooked = Util.replacesubstring cooked "BATCHMODE" batchmode in
-  let cooked = Util.replacesubstring cooked "PATH"
-                (Uutil.quotes (Path.toString p)) in
-  cooked
+    | None -> ("", "")
+    | Some s -> (s, s)
+  in
+  replaceSubstringsSinglePass raw
+    [ "CURRENT1", f1;
+      "CURRENT2", f2;
+      "CURRENTARCHOPT", arch_opt;
+      "CURRENTARCH", arch_req;
+      "NEW1", out1;
+      "NEW2", out2;
+      "NEWARCH", outarch;
+      "NEW", out1;
+      "BATCHMODE", batchmode;
+      "PATH", Uutil.quotes (Path.toString p) ]
 
 let copyBack fspathFrom pathFrom rootTo pathTo propsTo uiTo archTo id =
   setupTargetPaths rootTo pathTo

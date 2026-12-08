@@ -769,8 +769,8 @@ let marshalV1 m data rem =
 
 let unmarshalV1 m buf pos =
   try Umarshal.unmarshal_from_bytearray m buf pos
-  with Failure s | Umarshal.Error s -> raise (Util.Fatal (Printf.sprintf
-"Fatal error during unmarshaling (%s)" s))
+  with Failure s | Invalid_argument s | Umarshal.Error s ->
+    raise (Util.Fatal (Printf.sprintf "Fatal error during unmarshaling (%s)" s))
 
 let errRPCVersion conn  =
   raise (Util.Fatal (Printf.sprintf
@@ -876,12 +876,17 @@ packet to invoke a function remotely on the client.  In this case, the
 two switch roles.)
 *)
 
+let maxPacketSize = 64 * 1024 * 1024
+
 let receivePacket conn =
   (* Get the length of the packet *)
   let int_buf = Bytearray.create intSize in
   grab conn.inputBuffer int_buf intSize >>= (fun () ->
   let length = decodeInt int_buf 0 in
-  assert (length >= 0);
+  if length < 0 || length > maxPacketSize then
+    Lwt.fail (Util.Fatal
+      (Printf.sprintf "Protocol error: invalid packet length (%d bytes)" length))
+  else
   (* Get packet *)
   let buf = Bytearray.create length in
   grab conn.inputBuffer buf length >>= (fun () ->
@@ -1015,9 +1020,12 @@ let resetReceivers () =
 let () = at_conn_close resetReceivers
 
 let find_receiver id =
-  let thr = MsgIdMap.find id !receivers in
-  receivers := MsgIdMap.remove id !receivers;
-  thr
+  match MsgIdMap.find_opt id !receivers with
+  | Some thr ->
+      receivers := MsgIdMap.remove id !receivers;
+      thr
+  | None ->
+      raise (Util.Fatal (Printf.sprintf "Protocol error: unexpected message id %d" id))
 
 (* Receiving thread: read a message and dispatch it to the right
    thread or create a new thread to process requests. *)
@@ -1251,12 +1259,17 @@ let commandAvailable =
                      BUILDING CONNECTIONS TO THE SERVER
  ****************************************************************************)
 
+let maxHandshakeLineLength = 8192
+
 let receiveUntilSep ?(space=false) ?(nl=true) ?(includesep=false) conn =
   assert (space || nl);
   let inp = Buffer.create 32
   and buf = Bytearray.create 1 in
   let add () = Buffer.add_char inp buf.{0} in
   let rec aux () =
+    if Buffer.length inp >= maxHandshakeLineLength then
+      Lwt.fail (Util.Fatal "Protocol error: handshake line too long")
+    else
     grab conn.inputBuffer buf 1 >>= fun () ->
     match buf.{0} with
     | ' ' | '\t' when space ->
@@ -1832,16 +1845,18 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
       Prefs.read sshargs
     else
       "") in
-  let preargs =
-    (userArgs @ portArgs @
-       [host]@
-       (if shell="ssh" then ["-e none"] else [])@
-       [shellCmdArgs;remoteCmd]) in
-  (* Split compound arguments at space chars, to make
-     create_process happy *)
-  let args = [shellCmd] @
-    Safelist.concat
-      (Safelist.map (fun s -> Util.splitIntoWords s ' ') preargs) in
+  let extraArgs =
+    if shellCmdArgs = "" then [] else Util.splitIntoWords shellCmdArgs ' '
+  in
+  let args =
+    [shellCmd]
+    @ userArgs
+    @ portArgs
+    @ (if shell = "ssh" then ["-e"; "none"] else [])
+    @ extraArgs
+    @ (if shell = "ssh" then ["--"] else [])
+    @ [host; remoteCmd]
+  in
   let argsarray = Array.of_list args in
   let (i1,o1) = Lwt_unix.pipe_out ~cloexec:true () in
   let (i2,o2) = Lwt_unix.pipe_in ~cloexec:true () in
@@ -2090,16 +2105,18 @@ let openConnectionStart clroot =
               Prefs.read sshargs
             else
               "") in
-          let preargs =
-              ([shellCmd]@userArgs@portArgs@
-               [host]@
-               (if shell="ssh" then ["-e none"] else [])@
-               [shellCmdArgs;remoteCmd]) in
-          (* Split compound arguments at space chars, to make
-             create_process happy *)
+          let extraArgs =
+            if shellCmdArgs = "" then [] else Util.splitIntoWords shellCmdArgs ' '
+          in
           let args =
-            Safelist.concat
-              (Safelist.map (fun s -> Util.splitIntoWords s ' ') preargs) in
+            [shellCmd]
+            @ userArgs
+            @ portArgs
+            @ (if shell = "ssh" then ["-e"; "none"] else [])
+            @ extraArgs
+            @ (if shell = "ssh" then ["--"] else [])
+            @ [host; remoteCmd]
+          in
           let argsarray = Array.of_list args in
           let (i1,o1) = Lwt_unix.pipe_out ~cloexec:true () in
           let (i2,o2) = Lwt_unix.pipe_in ~cloexec:true () in
@@ -2206,13 +2223,20 @@ let commandLoop in_ch out_ch =
   let conn = makeConnection true in_ch out_ch in
   Lwt.catch
     (fun () ->
-       sendStrings conn [connectionHeader; rpcVersionsStr] >>=
-       checkClientVersion conn >>= fun () ->
-       (* From this moment forward, the RPC version has been selected. All
-          communication must now adhere to that version's specification. *)
-       (* Flow control was disabled for RPC version handshake. Enable it
-          for flow control negotiation. *)
-       enableFlowControl conn true >>= (fun () ->
+       let handshake =
+         sendStrings conn [connectionHeader; rpcVersionsStr] >>=
+         checkClientVersion conn >>= fun () ->
+         (* From this moment forward, the RPC version has been selected. All
+            communication must now adhere to that version's specification. *)
+         (* Flow control was disabled for RPC version handshake. Enable it
+            for flow control negotiation. *)
+         enableFlowControl conn true
+       in
+       let handshake_timeout =
+         Lwt_unix.sleep 120. >>= fun () ->
+         Lwt.fail (Util.Fatal "Lost connection with the server")
+       in
+       Lwt.choose [handshake; handshake_timeout] >>= (fun () ->
        (* Set the local warning printer to make an RPC to the client and
           show the warning there; ditto for the message printer *)
        Util.warnPrinter :=
@@ -2286,7 +2310,15 @@ let rec accept_retry l =
 let waitOnPort hosts port =
   Util.convertUnixErrorsToFatal "waiting on port"
     (fun () ->
-       let hosts = match hosts with [] -> [""] | _ -> hosts in
+       let hosts = match hosts with [] -> ["127.0.0.1"] | _ -> hosts in
+       let isLoopback h = h = "127.0.0.1" || h = "::1" || h = "localhost" in
+       let isPort = try ignore (int_of_string port); true with Failure _ -> false in
+       if isPort && List.exists (fun h -> not (isLoopback h)) hosts then
+         Util.msg
+           "WARNING: -socket mode is unauthenticated and unencrypted; \
+            listening on non-loopback address (%s) exposes all files \
+            accessible to this user.\n"
+           (String.concat ", " hosts);
        let listening = Lwt_unix.run (buildListenSocket hosts port) in
        let accepting = Array.make (Safelist.length listening) None in
        let rec accept i l =

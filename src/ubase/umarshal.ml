@@ -49,12 +49,21 @@ let to_string m x =
   Bytes.to_string header ^ Buffer.contents buffer
 
 let from_bytes m buffer offset =
-  let length = Bytes.length buffer in
-  let offset = ref (offset + header_size) in
+  let total_len = Bytes.length buffer in
+  if offset < 0 || total_len - offset < header_size then
+    raise (Error "from_bytes: header too short");
+  let payload_size = data_size buffer offset in
+  let data_start = offset + header_size in
+  if payload_size > total_len - data_start then
+    raise (Error "from_bytes: truncated payload");
+  let end_pos = data_start + payload_size in
+  let pos = ref data_start in
   m.read (fun buffer' offset' n ->
-      let i = !offset in
-      if i + n <= length then (
-        offset := i + n;
+      let i = !pos in
+      if n < 0 || offset' < 0 || n > Bytes.length buffer' - offset' then
+        raise (Error "from_bytes: invalid read bounds");
+      if n <= end_pos - i then (
+        pos := i + n;
         Bytes.blit buffer i buffer' offset' n
       ) else (
         raise (Error "from_bytes: end of input")
@@ -211,14 +220,36 @@ let int =
       );
   }
 
+let max_string_chunk = 65536
+let max_bytearray_len = 256 * 1024 * 1024
+let max_int32bigarray_len = 64 * 1024 * 1024
+let max_list_len = 16 * 1024 * 1024
+
 let string =
   {
     read =
       (fun recv ->
         let length = int.read recv in
-        let buffer = Bytes.create length in
-        recv buffer 0 length;
-        Bytes.to_string buffer
+        if length < 0 || length > Sys.max_string_length then
+          raise (Error "string: invalid length");
+        if length <= max_string_chunk then begin
+          let buffer = Bytes.create length in
+          recv buffer 0 length;
+          Bytes.to_string buffer
+        end else begin
+          let acc = Buffer.create max_string_chunk in
+          let chunk = Bytes.create max_string_chunk in
+          let rec loop rem =
+            if rem > 0 then begin
+              let n = min rem max_string_chunk in
+              recv chunk 0 n;
+              Buffer.add_subbytes acc chunk 0 n;
+              loop (rem - n)
+            end
+          in
+          loop length;
+          Buffer.contents acc
+        end
       );
     write =
       (fun send x ->
@@ -242,18 +273,36 @@ let bytearray =
     read =
       (fun recv ->
         let length = int.read recv in
-        let res = Bigarray.(Array1.create char c_layout length) in
-        let rec loop offset length =
-          if length > 0 then (
-            let sub_length = min length Sys.max_string_length in
-            let buffer = Bytes.create sub_length in
-            recv buffer 0 sub_length;
-            unsafe_blit_from_bytes buffer 0 res offset sub_length;
-            loop (offset + sub_length) (length - sub_length)
-          )
-        in
-        loop 0 length;
-        res
+        if length < 0 || length > max_bytearray_len then
+          raise (Error "bytearray: invalid length");
+        if length <= max_string_chunk then begin
+          let res = Bigarray.(Array1.create char c_layout length) in
+          if length > 0 then begin
+            let buffer = Bytes.create length in
+            recv buffer 0 length;
+            unsafe_blit_from_bytes buffer 0 res 0 length
+          end;
+          res
+        end else begin
+          let rec read_chunks acc rem =
+            if rem = 0 then List.rev acc
+            else begin
+              let n = min rem max_string_chunk in
+              let buf = Bytes.create n in
+              recv buf 0 n;
+              read_chunks (buf :: acc) (rem - n)
+            end
+          in
+          let chunks = read_chunks [] length in
+          let res = Bigarray.(Array1.create char c_layout length) in
+          let ofs = ref 0 in
+          List.iter (fun buf ->
+            let n = Bytes.length buf in
+            unsafe_blit_from_bytes buf 0 res !ofs n;
+            ofs := !ofs + n
+          ) chunks;
+          res
+        end
       );
     write =
       (fun send x ->
@@ -295,12 +344,23 @@ let marshal_to_bytearray m x =
   result
 
 let unmarshal_from_bytearray m x offset =
-  let length = Bigarray.Array1.dim x in
-  let offset = ref (offset + header_size) in
+  let total_len = Bigarray.Array1.dim x in
+  if offset < 0 || total_len - offset < header_size then
+    raise (Error "unmarshal_from_bytearray: header too short");
+  let hdr = Bytes.create header_size in
+  unsafe_blit_to_bytes x offset hdr 0 header_size;
+  let payload_size = data_size hdr 0 in
+  let data_start = offset + header_size in
+  if payload_size > total_len - data_start then
+    raise (Error "unmarshal_from_bytearray: truncated payload");
+  let end_pos = data_start + payload_size in
+  let pos = ref data_start in
   m.read (fun buffer' offset' n ->
-      let i = !offset in
-      if i + n <= length then (
-        offset := i + n;
+      let i = !pos in
+      if n < 0 || offset' < 0 || n > Bytes.length buffer' - offset' then
+        raise (Error "unmarshal_from_bytearray: invalid read bounds");
+      if n <= end_pos - i then (
+        pos := i + n;
         unsafe_blit_to_bytes x i buffer' offset' n
       ) else (
         raise (Error "unmarshal_from_bytearray: end of input")
@@ -315,11 +375,35 @@ let int32bigarray =
     read =
       (fun recv ->
         let length = int.read recv in
-        let res = Bigarray.(Array1.create int32 c_layout length) in
-        for i = 0 to length - 1 do
-          res.{i} <- int32.read recv
-        done;
-        res
+        if length < 0 || length > max_int32bigarray_len then
+          raise (Error "int32bigarray: invalid length");
+        let chunk_elems = 16384 in
+        if length <= chunk_elems then begin
+          let res = Bigarray.(Array1.create int32 c_layout length) in
+          for i = 0 to length - 1 do
+            res.{i} <- int32.read recv
+          done;
+          res
+        end else begin
+          let rec read_chunks acc rem =
+            if rem = 0 then List.rev acc
+            else begin
+              let n = min rem chunk_elems in
+              let arr = Array.init n (fun _ -> int32.read recv) in
+              read_chunks (arr :: acc) (rem - n)
+            end
+          in
+          let chunks = read_chunks [] length in
+          let res = Bigarray.(Array1.create int32 c_layout length) in
+          let ofs = ref 0 in
+          List.iter (fun arr ->
+            for j = 0 to Array.length arr - 1 do
+              res.{!ofs + j} <- arr.(j)
+            done;
+            ofs := !ofs + Array.length arr
+          ) chunks;
+          res
+        end
       );
     write =
       (fun send x ->
@@ -348,6 +432,8 @@ let list m =
     read =
       (fun recv ->
         let length = int.read recv in
+        if length < 0 || length > max_list_len then
+          raise (Error "list: invalid length");
         let result = ref [] in
         for _ = 1 to length do
           result := m.read recv :: !result

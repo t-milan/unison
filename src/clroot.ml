@@ -106,7 +106,7 @@ let getProtocolSlashSlash s =
     | _ -> None
   else None
 
-let userAtRegexp = Str.regexp "[-_a-zA-Z0-9.%@]+@"
+let userAtRegexp = Str.regexp "[_a-zA-Z0-9.%@][-_a-zA-Z0-9.%@]*@"
 let getUser s =
   if Str.string_match userAtRegexp s 0
   then
@@ -119,7 +119,7 @@ let getUser s =
 
 let ipv6Regexp = "[a-f0-9:.]+\\(%[-_a-zA-Z0-9~%.]+\\)?"
 (* Hostname, IP or Unix domain socket path *)
-let hostRegexp = Str.regexp ("[-_a-zA-Z0-9%.]+\\|{[^}]+}\\|\\[\\(" ^ ipv6Regexp ^ "\\)\\]")
+let hostRegexp = Str.regexp ("[_a-zA-Z0-9%.][-_a-zA-Z0-9%.]*\\|{[^}]+}\\|\\[\\(" ^ ipv6Regexp ^ "\\)\\]")
 let getHost s =
   if Str.string_match hostRegexp s 0
   then
@@ -129,7 +129,7 @@ let getHost s =
     (Some host', s')
   else (None,s)
 
-let colonPortRegexp = Str.regexp ":[^/]+"
+let colonPortRegexp = Str.regexp ":[a-zA-Z0-9][a-zA-Z0-9_-]*"
 let getPort s =
   if Str.string_match colonPortRegexp s 0
   then
@@ -267,6 +267,8 @@ let parseRoot string =
         illegal2 "ill-formed (must give a port number with socket)"
     | Socket, _, Some _, Some _ ->
         illegal2 "ill-formed (must not give a port number with Unix domain socket)"
-    | Ssh,_,Some h,_ ->
-        ConnectByShell("ssh",h,user,port,path) in
+    | Ssh,_,Some h,_ when h.[0] <> '{' ->
+        ConnectByShell("ssh",h,user,port,path)
+    | Ssh,_,Some _,_ ->
+        illegal2 "ill-formed (cannot use Unix domain socket syntax with ssh)" in
   clroot

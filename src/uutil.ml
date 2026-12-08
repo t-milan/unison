@@ -167,7 +167,28 @@ let readWriteBounded source target len notify =
    sufficient with Windows as filenames are not allowed to contain
    double quotes. *)
 let quotes s =
-  if Sys.win32 then
-    "\"" ^ s ^ "\""
-  else
+  if Sys.win32 then begin
+    let len = String.length s in
+    let buf = Buffer.create (len + 4) in
+    Buffer.add_char buf '"';
+    let bs = ref 0 in
+    for i = 0 to len - 1 do
+      match s.[i] with
+      | '\\' ->
+          incr bs;
+          Buffer.add_char buf '\\'
+      | '"' ->
+          for _ = 1 to !bs do Buffer.add_char buf '\\' done;
+          bs := 0;
+          Buffer.add_string buf "\\\""
+      | '\r' | '\n' ->
+          bs := 0
+      | c ->
+          bs := 0;
+          Buffer.add_char buf c
+    done;
+    for _ = 1 to !bs do Buffer.add_char buf '\\' done;
+    Buffer.add_char buf '"';
+    Buffer.contents buf
+  end else
     "'" ^ Util.replacesubstring s "'" "'\\''" ^ "'"
