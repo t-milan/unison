@@ -32,6 +32,9 @@ public:
 
     velo::Window& window() { return window_; }
     velo::Widget* addPairButton() const { return pairWidgets_.empty() ? nullptr : pairWidgets_[0].btnPair; }
+    velo::Widget* removePairButton(size_t pairIndex) const {
+        return (pairIndex > 0 && pairIndex < pairWidgets_.size()) ? pairWidgets_[pairIndex].btnPair : nullptr;
+    }
 
     // ISyncView implementation
     void setWindowTitle(const std::string& title) override;

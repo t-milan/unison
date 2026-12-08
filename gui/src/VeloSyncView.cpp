@@ -824,10 +824,20 @@ void VeloSyncView::rebuildFolderPairWidgets() {
         if (i == 0) {
             btnPair->id = "btnAddPair";
             btnPair->setToolTip("Add another folder pair");
-            btnPair->onClick = [this]() { if (onAddFolderPair) onAddFolderPair(); };
+            // Defer via app_.post() so rebuildFolderPairWidgets() never destroys
+            // this button while its handleEvent() / click() is still on the stack.
+            btnPair->onClick = [this]() {
+                app_.post([this]() {
+                    if (onAddFolderPair) onAddFolderPair();
+                });
+            };
         } else {
             btnPair->setToolTip("Remove this folder pair");
-            btnPair->onClick = [this, i]() { if (onRemoveFolderPair) onRemoveFolderPair(i); };
+            btnPair->onClick = [this, i]() {
+                app_.post([this, i]() {
+                    if (onRemoveFolderPair) onRemoveFolderPair(i);
+                });
+            };
         }
         pw.btnPair = btnPair.get();
         rowGrid->addChild(std::move(btnPair));

@@ -217,12 +217,21 @@ int main() {
     fx.app.processEvents();
     check("clicking Synchronize ran engine sync", engine.syncCalls == 1);
 
-    // 9. Add additional folder pair via '+' button
-    if (auto* btnAdd = view.addPairButton()) {
-        sdltest::click(win, btnAdd->bounds.x + btnAdd->bounds.w / 2, btnAdd->bounds.y + btnAdd->bounds.h / 2);
+    // 9. Add & remove multiple folder pairs via '+' and '-' buttons (regression test for deferred rebuild)
+    for (int expected = 2; expected <= 4; ++expected) {
+        if (auto* btnAdd = view.addPairButton()) {
+            sdltest::click(win, btnAdd->bounds.x + btnAdd->bounds.w / 2, btnAdd->bounds.y + btnAdd->bounds.h / 2);
+        }
+        fx.app.processEvents();
+        fx.app.processEvents();
+        check("clicking '+' added folder pair safely", presenter.folderPairs().size() == static_cast<size_t>(expected));
+    }
+    if (auto* btnRem = view.removePairButton(2)) {
+        sdltest::click(win, btnRem->bounds.x + btnRem->bounds.w / 2, btnRem->bounds.y + btnRem->bounds.h / 2);
     }
     fx.app.processEvents();
-    check("clicking '+' added second folder pair", presenter.folderPairs().size() == 2);
+    fx.app.processEvents();
+    check("clicking '-' removed folder pair safely", presenter.folderPairs().size() == 3);
 
     // 10. Settings dialog opens cleanly & theme switching works
     sdltest::clickCenter(win, "btnSettings");
