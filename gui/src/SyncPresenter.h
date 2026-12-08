@@ -3,7 +3,9 @@
 #include "IEngineClient.h"
 #include "ISyncView.h"
 
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace unison {
@@ -16,65 +18,89 @@ public:
     void shutdown();
 
     // Inspection helpers for unit tests
-    const std::vector<ProfileInfo>& profiles() const { return profiles_; }
-    const std::string& activeProfile() const { return activeProfile_; }
+    const std::vector<ProfileInfo>& configurations() const { return configs_; }
+    const std::string& activeConfig() const { return activeConfig_; }
+    const std::vector<FolderPair>& folderPairs() const { return pairs_; }
+    const SyncSettings& settings() const { return settings_; }
     const std::vector<size_t>& visibleItemIndices() const { return visibleToAll_; }
-    const SyncSummary& summary() const { return summary_; }
+    const ViewStats& stats() const { return stats_; }
+    const ViewFilterState& filters() const { return filters_; }
     bool isBusy() const { return state_ != BusyState::Idle; }
 
 private:
-    enum class BusyState { Idle, Opening, Scanning, Syncing };
+    enum class BusyState { Idle, Comparing, Syncing };
 
     void wireEngineCallbacks();
     void wireViewCallbacks();
 
-    void refreshProfiles(const std::string& autoOpenName = {});
-    void openProfile(const std::string& name);
-    void openRoots(const std::string& root1, const std::string& root2);
-    void createProfile(const std::string& name, const std::string& root1, const std::string& root2,
-                       const std::string& label);
-    void deleteCurrentProfile();
-    void runScan();
+    void refreshConfigs(const std::string& selectName = {});
+    void newConfig();
+    void selectConfig(const std::string& name, bool andCompare);
+    void saveCurrentConfig();
+    void saveConfigAs(const std::string& name, const std::string& label);
+    void deleteCurrentConfig();
+
+    void addFolderPair();
+    void removeFolderPair(size_t pairIndex);
+    void setFolderPath(size_t pairIndex, bool isRight, const std::string& path);
+
+    void runCompare();
+    void comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices);
+    void finishCompare(bool anyEqualUpdates);
+
     void runSync();
+    void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum);
+    void finishSync(const SyncResult& res);
     void abortSync();
+
+    void toggleItemCheck(size_t visibleRow);
+    void cycleItemDirection(size_t visibleRow);
     void applyDirection(const std::vector<size_t>& visibleRows, const std::string& direction);
     void applyIgnore(size_t visibleRow, const std::string& mode);
     void requestDiff(size_t visibleRow);
 
+    std::vector<size_t> validPairs() const;
+    std::vector<std::string> buildPrefsList() const;
+
+    void rebuildAll();
+    void rebuildOverviewTree();
     void rebuildVisibleRows();
-    RowViewModel makeRowViewModel(const ReconItem& item) const;
-    std::string formatDetails(const ReconItem& item) const;
+    void computeStats();
+    DualPaneRow makeDualPaneRow(const ReconItem& item) const;
     std::string formatSummaryBanner() const;
     void updateCapabilities();
-    void updateDetailsForSelection();
 
-    static std::string formatActionArrow(const ReconItem& item);
-    static std::string formatItemStatus(const ReconItem& item);
-    static RowVisualKind visualKindFor(const ReconItem& item);
+    static SyncActionIcon actionIconFor(const ReconItem& item);
+    static std::string actionTextFor(const ReconItem& item);
+    static std::string statusTextFor(const ReconItem& item);
+    static void splitRelPath(const std::string& fullPath, std::string& dirOut, std::string& nameOut);
+    static bool itemIsExcluded(const ReconItem& item);
 
     IEngineClient& engine_;
     ISyncView& view_;
 
     std::string engineVersion_;
-    std::vector<ProfileInfo> profiles_;
-    std::string activeProfile_;
-    std::string root1_;
-    std::string root2_;
-    std::string root1Label_ = "Replica 1";
-    std::string root2Label_ = "Replica 2";
-    bool rootsOpen_         = false;
-    bool hasScanned_        = false;
+    std::vector<ProfileInfo> configs_;
+    std::string activeConfig_;
+    std::string activeLabel_;
+    std::vector<FolderPair> pairs_;
+    SyncSettings settings_;
 
-    BusyState state_ = BusyState::Idle;
+    BusyState state_       = BusyState::Idle;
+    bool hasCompared_      = false;
+    int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
+
     std::vector<ReconItem> allItems_;
     std::vector<size_t> visibleToAll_;
     std::vector<size_t> selectedVisibleRows_;
-    SyncSummary summary_;
+    std::map<std::pair<int, std::string>, std::string> prevDirBeforeSkip_;
+    std::map<std::pair<int, std::string>, std::string> multiPairOverrides_;
 
-    std::string filterText_;
-    FilterMode filterMode_ = FilterMode::All;
-    int sortColumn_        = 0;
-    bool sortAscending_    = true;
+    ViewFilterState filters_;
+    ViewStats stats_;
+    int sortPane_       = 0; // 0 = left, 1 = center, 2 = right
+    int sortColumn_     = 0;
+    bool sortAscending_ = true;
 };
 
 } // namespace unison

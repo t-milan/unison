@@ -1,6 +1,4 @@
-// Headless SDL offscreen UI tests for VeloSyncView + SyncPresenter.
-// Uses SDL's "dummy" video driver so real VeloUI windows, layouts, widgets,
-// menus, dialogs, and input events run cleanly in CI without a display.
+// Headless SDL offscreen UI tests for the FreeFileSync-inspired dual-pane VeloSyncView.
 
 #include "SyncPresenter.h"
 #include "VeloSyncView.h"
@@ -32,11 +30,9 @@ public:
     bool running = false;
     std::vector<ProfileInfo> profiles;
     ScanResult scanRes;
-    int syncCalls = 0;
     int scanCalls = 0;
+    int syncCalls = 0;
     std::string lastDir;
-    int lastPromptId   = -1;
-    bool lastPromptAcc = false;
 
     bool start(std::string&) override {
         running = true;
@@ -48,21 +44,28 @@ public:
     void listProfiles(std::function<void(std::vector<ProfileInfo>)> onOk, ErrorFn) override {
         if (onOk) onOk(profiles);
     }
-    void createProfile(const std::string& name, const std::string& r1, const std::string& r2,
-                       const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
-        ProfileInfo p{name, label, "", {r1, r2}};
+    void createProfile(const std::string& name, const std::string& r1, const std::string& r2, const std::string& label,
+                       std::function<void(ProfileInfo)> onOk, ErrorFn) override {
+        ProfileInfo p;
+        p.name  = name;
+        p.label = label;
+        p.pairs = {{r1, r2}};
         profiles.push_back(p);
         if (onOk) onOk(p);
+    }
+    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
+        profiles.push_back(prof);
+        if (onOk) onOk(prof);
     }
     void deleteProfile(const std::string&, std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
     }
     void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
-        if (onOk) onOk(OpenProfileResult{name, "C:/Left", "C:/Right", "Left", "Right", false});
+        if (onOk) onOk(OpenProfileResult{name, "C:/L", "C:/R", "L", "R", false});
     }
-    void openRoots(const std::string& r1, const std::string& r2,
+    void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>&,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
-        if (onOk) onOk(OpenProfileResult{"", r1, r2, "FolderA", "FolderB", false});
+        if (onOk) onOk(OpenProfileResult{"", r1, r2, "L", "R", false});
     }
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
@@ -76,29 +79,31 @@ public:
         lastDir = dir;
         for (int idx : indices) {
             if (idx >= 0 && static_cast<size_t>(idx) < scanRes.items.size()) {
-                scanRes.items[idx].direction  = dir;
-                scanRes.items[idx].isConflict = (dir == "conflict" || dir == "skip");
-                scanRes.items[idx].forced     = true;
+                auto& item = scanRes.items[idx];
+                if (dir == "skip") {
+                    item.direction  = "conflict";
+                    item.isConflict = true;
+                    item.forced     = true;
+                } else {
+                    item.direction  = dir;
+                    item.isConflict = false;
+                    item.forced     = (dir != item.defaultDirection);
+                }
             }
         }
-        scanRes.summary.updatesToDo = static_cast<int>(scanRes.items.size());
-        scanRes.summary.skipped     = 0;
         if (onOk) onOk(DirectionResult{static_cast<int>(indices.size()), scanRes.items, scanRes.summary});
     }
     void ignoreItem(int, const std::string&, std::function<void(IgnoreResult)> onOk, ErrorFn) override {
         if (onOk) onOk(IgnoreResult{"Path {x}", true, scanRes.items, scanRes.summary});
     }
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
-        if (onOk) onOk(DiffResult{"Diff README.md", "-old line\n+new line\n"});
+        if (onOk) onOk(DiffResult{"Diff", "-a\n+b\n"});
     }
     void sync(bool, std::function<void(SyncResult)> onOk, ErrorFn) override {
         ++syncCalls;
-        if (onOk) onOk(SyncResult{1, 0, {}, {}, 0, false, 0});
+        if (onOk) onOk(SyncResult{static_cast<int>(scanRes.items.size()), 0, {}, {}, 0, false, 0});
     }
-    void replyPrompt(int pid, bool accept) override {
-        lastPromptId  = pid;
-        lastPromptAcc = accept;
-    }
+    void replyPrompt(int, bool) override {}
     void abortSync() override {}
 };
 
@@ -111,92 +116,118 @@ int main() {
     SyncPresenter presenter(engine, view);
     velo::Window& win = view.window();
 
-    // Seed fake engine with a profile and two items
-    engine.profiles.push_back(ProfileInfo{"work", "Work Docs", "", {"C:/Left", "C:/Right"}});
-    ReconItem item0;
-    item0.index            = 0;
-    item0.path             = "README.md";
-    item0.displayPath      = "README.md";
-    item0.kind             = "different";
-    item0.direction        = "conflict";
-    item0.defaultDirection = "conflict";
-    item0.isConflict       = true;
-    item0.conflictReason   = "modified on both sides";
-    item0.sizeBytes        = 4096;
-    item0.root1Short       = "changed";
-    item0.root2Short       = "changed";
-    item0.root1            = ReplicaState{"file", "modified", "", 4096, 1, "len=4096", {}};
-    item0.root2            = ReplicaState{"file", "modified", "", 4096, 1, "len=4096", {}};
+    ProfileInfo job;
+    job.name  = "work";
+    job.label = "Work Docs";
+    job.pairs = {{"C:/Left", "C:/Right"}};
+    engine.profiles.push_back(job);
 
-    ReconItem item1;
-    item1.index            = 1;
-    item1.path             = "notes.txt";
-    item1.displayPath      = "notes.txt";
-    item1.kind             = "different";
-    item1.direction        = "left_to_right";
-    item1.defaultDirection = "left_to_right";
-    item1.sizeBytes        = 128;
-    item1.root1Short       = "new file";
-    item1.root2Short       = "";
-
-    engine.scanRes.items   = {item0, item1};
-    engine.scanRes.summary = {1, 1, 0, 128, 128};
+    // Populate 60 items so vertical scrolling can be verified across all 3 panes
+    for (int i = 0; i < 60; ++i) {
+        ReconItem it;
+        it.index            = i;
+        it.path             = (i < 30 ? "docs/file_" : "media/pic_") + std::to_string(i) + ".txt";
+        it.displayPath      = it.path;
+        it.kind             = "different";
+        it.direction        = (i == 0) ? "conflict" : ((i % 2 == 0) ? "left_to_right" : "right_to_left");
+        it.defaultDirection = it.direction;
+        it.isConflict       = (i == 0);
+        it.sizeBytes        = 512 + i * 10;
+        it.root1            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}};
+        it.root2            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}};
+        engine.scanRes.items.push_back(it);
+    }
 
     std::string err;
     check("presenter initialized", presenter.initialize(err));
     engine.onReady(EngineReadyInfo{1, "2.54.0-fork", "C:/tmp"});
     fx.app.processEvents();
 
-    auto* lvItems = win.getById<velo::ListView>("lvItems");
-    auto* btnSync = win.getById<velo::Button>("btnSync");
-    auto* btnLtoR = win.getById<velo::Button>("btnLtoR");
-    auto* lblDet  = win.getById<velo::Label>("lblDetails");
-    auto* txtFilt = win.getById<velo::TextBox>("txtFilter");
-    check("key widgets found in markup", lvItems && btnSync && btnLtoR && lblDet && txtFilt);
+    auto* btnCompare  = win.getById<velo::Button>("btnCompare");
+    auto* btnSync     = win.getById<velo::Button>("btnSync");
+    auto* btnSettings = win.getById<velo::IconButton>("btnSettings");
+    auto* lvConfigs   = win.getById<velo::ListView>("lvConfigs");
+    auto* treeOver    = win.getById<velo::TreeView>("treeOverview");
+    auto* lvLeft      = win.getById<velo::ListView>("lvLeft");
+    auto* lvCenter    = win.getById<velo::ListView>("lvCenter");
+    auto* lvRight     = win.getById<velo::ListView>("lvRight");
+    auto* btnFiltLtoR = win.getById<velo::Button>("btnFilterLtoR");
+    check("all key dual-pane widgets exist",
+          btnCompare && btnSync && btnSettings && lvConfigs && treeOver && lvLeft && lvCenter && lvRight &&
+              btnFiltLtoR);
+    check("Configuration panel lists 1 saved job", lvConfigs->itemCount() == 1);
 
-    // Select profile -> triggers scan -> ListView shows 2 rows
-    view.onProfileSelected("work");
+    // 1. Drag-and-drop folders onto Left and Right panes sets Pair 0 paths and enables Compare
+    if (win.onFileDropped) {
+        win.onFileDropped("C:/DroppedLeft", {lvLeft->bounds.x + 20, lvLeft->bounds.y + 20});
+        win.onFileDropped("C:/DroppedRight", {lvRight->bounds.x + 20, lvRight->bounds.y + 20});
+    }
     fx.app.processEvents();
-    check("ListView populated with 2 rows", lvItems->itemCount() == 2);
-    check("column 1 header updated to Left", lvItems->column(1)->header() == "Left");
-    check("Sync button enabled", btnSync->isEnabled());
+    check("drag-and-drop populated pair 0 paths",
+          presenter.folderPairs()[0].left == "C:/DroppedLeft" &&
+              presenter.folderPairs()[0].right == "C:/DroppedRight");
+    check("Compare button enabled after folder drop", btnCompare->isEnabled());
 
-    // Click row 0 (README.md) in the ListView
-    SDL_Rect row0 = lvItems->rowRect(0);
-    check("row 0 laid out with positive size", row0.w > 0 && row0.h > 0);
-    sdltest::click(win, row0.x + 20, row0.y + row0.h / 2);
+    // 2. Click Compare -> populates all 3 parallel panes & Overview tree
+    sdltest::clickCenter(win, "btnCompare");
     fx.app.processEvents();
-    check("row 0 selected via click", lvItems->selectedCount() == 1 && lvItems->isSelected(0));
-    check("Left -> Right button enabled after selection", btnLtoR->isEnabled());
-    check("details label updated with conflict reason",
-          lblDet->getText().find("modified on both sides") != std::string::npos);
+    check("Compare triggered scan", engine.scanCalls == 1);
+    check("all 3 parallel ListViews show 60 aligned rows",
+          lvLeft->itemCount() == 60 && lvCenter->itemCount() == 60 && lvRight->itemCount() == 60);
+    check("Overview TreeView populated with root + 2 folders", treeOver->rowCount() == 3);
+    check("Synchronize button enabled", btnSync->isEnabled());
 
-    // Click "Left -> Right" button to resolve conflict
-    sdltest::clickCenter(win, "btnLtoR");
+    // 3. Synchronized vertical scrolling across all 3 panes
+    lvRight->scrollTo(0, 180, velo::ScrollViewer::Scroll::Jump);
     fx.app.processEvents();
-    check("clicking btnLtoR sent left_to_right to engine", engine.lastDir == "left_to_right");
+    check("vertical scroll pixel-locked across Left, Center, Right",
+          lvRight->offset().y > 0 && lvLeft->offset().y == lvRight->offset().y &&
+              lvCenter->offset().y == lvRight->offset().y);
+    lvRight->scrollTo(0, 0, velo::ScrollViewer::Scroll::Jump);
+    fx.app.processEvents();
 
-    // Filter rows via TextBox
-    txtFilt->setText("notes");
-    if (txtFilt->onTextChanged) txtFilt->onTextChanged();
+    // 4. Synchronized row selection across all 3 panes
+    SDL_Rect r1 = lvLeft->rowRect(1);
+    sdltest::click(win, r1.x + 20, r1.y + r1.h / 2);
     fx.app.processEvents();
-    check("filter reduced ListView to 1 matching row", lvItems->itemCount() == 1);
-    txtFilt->setText("");
-    if (txtFilt->onTextChanged) txtFilt->onTextChanged();
-    fx.app.processEvents();
-    check("clearing filter restored 2 rows", lvItems->itemCount() == 2);
+    check("selecting row 1 on Left selected row 1 on Center and Right",
+          lvLeft->isSelected(1) && lvCenter->isSelected(1) && lvRight->isSelected(1));
 
-    // Click Sync button on main window
+    // 5. Clicking checkbox half of Center cell toggles exclude (skip)
+    SDL_Rect c1 = lvCenter->cellRect(1, 0);
+    sdltest::click(win, c1.x + 12, c1.y + c1.h / 2);
+    fx.app.processEvents();
+    check("clicking center checkbox toggled skip", engine.lastDir == "skip");
+
+    // 6. Clicking arrow half of Center cell cycles direction
+    sdltest::click(win, c1.x + c1.w - 16, c1.y + c1.h / 2);
+    fx.app.processEvents();
+    check("clicking center arrow cycled direction to left_to_right", engine.lastDir == "left_to_right");
+
+    // 7. Bottom view filter toggle button hides Left->Right rows
+    sdltest::clickCenter(win, "btnFilterLtoR");
+    fx.app.processEvents();
+    check("toggling Left->Right filter reduced visible rows", lvLeft->itemCount() < 60);
+    sdltest::clickCenter(win, "btnFilterLtoR");
+    fx.app.processEvents();
+    check("re-enabling Left->Right filter restored 60 rows", lvLeft->itemCount() == 60);
+
+    // 8. Click Synchronize
     sdltest::clickCenter(win, "btnSync");
     fx.app.processEvents();
-    check("clicking btnSync invoked engine sync", engine.syncCalls == 1);
+    check("clicking Synchronize ran engine sync", engine.syncCalls == 1);
 
-    // Open New Profile modal dialog by clicking btnNewProf
-    sdltest::clickCenter(win, "btnNewProf");
+    // 9. Add additional folder pair via '+' button
+    if (auto* btnAdd = view.addPairButton()) {
+        sdltest::click(win, btnAdd->bounds.x + btnAdd->bounds.w / 2, btnAdd->bounds.y + btnAdd->bounds.h / 2);
+    }
     fx.app.processEvents();
-    check("New Profile modal dialog opened", win.hasDialog());
+    check("clicking '+' added second folder pair", presenter.folderPairs().size() == 2);
 
-    // Theme switching works cleanly headless
+    // 10. Settings dialog opens cleanly & theme switching works
+    sdltest::clickCenter(win, "btnSettings");
+    fx.app.processEvents();
+    check("Settings modal dialog opened", win.hasDialog());
     fx.app.setTheme(velo::Theme::dark());
     fx.app.processEvents();
     check("dark theme applied", win.theme().isDark);
@@ -204,6 +235,6 @@ int main() {
     fx.app.processEvents();
     check("light theme restored", !win.theme().isDark);
 
-    std::printf("Headless VeloSyncView UI tests: %d passed, %d failed\n", gPassed, gFailed);
+    std::printf("Headless dual-pane VeloSyncView UI tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

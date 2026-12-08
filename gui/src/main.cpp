@@ -34,7 +34,7 @@ int main(int argc, char* argv[]) try {
         auto prevReady = engine.onReady;
         engine.onReady = [prevReady, &view, initialProfile](const unison::EngineReadyInfo& info) {
             if (prevReady) prevReady(info);
-            if (view.onProfileSelected) view.onProfileSelected(initialProfile);
+            if (view.onSelectConfig) view.onSelectConfig(initialProfile, true);
         };
     }
 

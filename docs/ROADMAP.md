@@ -67,7 +67,7 @@ Goal: Separate the sync engine cleanly from UI presentation and ship a modern, i
 
 - [x] Extract a single unified sync-session controller into `Uicommon` so `uitext` becomes a thin CLI/TUI view
 - [x] Design and implement a versioned, line-delimited JSON-RPC control protocol (`unison -ui ipc`, [ADR-0005](adr/0005-ipc-json-rpc-protocol.md)) over stdin/stdout pipes (profiles, scan progress, recon item tree, direction overrides, diffs, conflict/merge prompts, live transfer progress, abort/cancel) with automated live integration tests (`test/ipc_tests.ml`)
-- [x] Build the Windows desktop GUI under `gui/` using VeloUI (`gui/external/veloUI` git submodule, C++17 + SDL3, Model–View–Presenter architecture, Windows 11 light/dark themes, high DPI)
+- [x] Build the Windows desktop GUI under `gui/` using VeloUI (`gui/external/veloUI` git submodule, C++17 + SDL3, Model–View–Presenter architecture, FreeFileSync-inspired dual-pane synchronized spreadsheet with central checkbox/directional-arrow column, Configuration + Overview sidebar, multi-pair folder selector with native Browse & drag-and-drop, Settings/Filter dialogs, bottom view-filter/stats toolbar, Windows 11 light/dark themes, high DPI)
 - [x] Add automated Presenter unit tests (`unison_presenter_tests`), C++ JSON tests (`unison_json_tests`), headless SDL offscreen UI tests (`unison_view_tests`), and live C++ ↔ OCaml IPC integration tests (`unison_engine_ipc_tests`) in CTest and CI
 
 ---

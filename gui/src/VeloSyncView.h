@@ -1,20 +1,26 @@
 #pragma once
 
 #include "ISyncView.h"
-#include "ProgressBar.h"
 
 #include <velo/Application.h>
 #include <velo/Border.h>
 #include <velo/ComboBox.h>
 #include <velo/Grid.h>
 #include <velo/GridSplitter.h>
+#include <velo/IconButton.h>
+#include <velo/Image.h>
 #include <velo/ListView.h>
 #include <velo/Menu.h>
 #include <velo/MessageBox.h>
+#include <velo/ProgressBar.h>
 #include <velo/ScrollViewer.h>
 #include <velo/TextBox.h>
+#include <velo/ToggleButton.h>
+#include <velo/TreeView.h>
 #include <velo/Widgets.h>
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,95 +31,131 @@ public:
     explicit VeloSyncView(velo::Application& app);
 
     velo::Window& window() { return window_; }
+    velo::Widget* addPairButton() const { return pairWidgets_.empty() ? nullptr : pairWidgets_[0].btnPair; }
 
     // ISyncView implementation
     void setWindowTitle(const std::string& title) override;
-    void setProfiles(const std::vector<ProfileInfo>& profiles, const std::string& active) override;
-    void setRootHeaders(const std::string& leftLabel, const std::string& rightLabel,
-                        const std::string& rootsBanner) override;
-    void setRows(std::vector<RowViewModel> rows) override;
-    void updateRow(size_t visibleIndex, RowViewModel row) override;
-    void setSortIndicator(int column, bool ascending) override;
-    void setDetailsText(const std::string& text) override;
+    void setConfigurations(const std::vector<ProfileInfo>& configs, const std::string& activeName) override;
+    void setFolderPairs(const std::vector<FolderPair>& pairs) override;
+    void setSettings(const SyncSettings& settings) override;
+    void setOverviewTree(const OverviewNode& root, const std::string& selectedKey) override;
+    void setRows(std::vector<DualPaneRow> rows) override;
+    void updateRow(size_t visibleIndex, DualPaneRow row) override;
+    void setSortIndicator(int pane, int column, bool ascending) override;
+    void setViewFilters(const ViewFilterState& filters, const ViewStats& stats) override;
     void setStatusText(const std::string& text) override;
     void setProgress(double fraction, bool visible) override;
     void setCapabilities(const UiCapabilities& caps) override;
     void showError(const std::string& title, const std::string& message) override;
     void showInfo(const std::string& title, const std::string& message) override;
     void showDiffDialog(const std::string& title, const std::string& diffText) override;
+    void showSaveConfigDialog(const std::string& suggestedName, const std::string& suggestedLabel) override;
     void showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                            const std::string& acceptLabel, const std::string& cancelLabel) override;
 
-    void openNewProfileDialog();
-    void openRootsDialog();
+    void openSettingsDialog();
+    void openFilterDialog();
 
 private:
+    struct PairRowWidgets {
+        velo::Widget* rowContainer = nullptr;
+        velo::TextBox* txtLeft     = nullptr;
+        velo::TextBox* txtRight    = nullptr;
+        velo::Button* btnBrowseL   = nullptr;
+        velo::Button* btnBrowseR   = nullptr;
+        velo::IconButton* btnPair  = nullptr;
+    };
+
     void bindWidgets();
     void wireEvents();
+    void configureDualPanes();
+    void rebuildFolderPairWidgets();
+    void syncScrollFrom(velo::ListView* source);
+    void syncSelectionFrom(velo::ListView* source);
+    void handleFileDrop(const std::string& path, SDL_Point at);
+    void populateOverviewChildren(velo::TreeViewItem& parent, const OverviewNode& node, const std::string& selectedKey,
+                                  velo::TreeViewItem*& outSelected);
+
+    bool renderCenterActionCell(const velo::ListView::CellDraw& draw) const;
+    SDL_Color tintForKind(RowVisualKind kind) const;
+    std::shared_ptr<velo::Image> tryLoadIcon(const char* relativePath) const;
+
     std::vector<size_t> selectedVisibleRows() const;
     std::optional<size_t> primarySelectedRow() const;
-    SDL_Color colorForKind(RowVisualKind kind) const;
 
     velo::Application& app_;
     velo::Window& window_;
 
-    std::vector<ProfileInfo> profiles_;
-    std::vector<RowViewModel> rows_;
-    bool updatingProfileCombo_ = false;
+    std::vector<ProfileInfo> configs_;
+    std::string activeConfig_;
+    std::vector<FolderPair> pairs_;
+    SyncSettings settings_;
+    ViewFilterState filters_;
+    std::vector<DualPaneRow> rows_;
+    std::vector<PairRowWidgets> pairWidgets_;
+    std::map<const velo::TreeViewItem*, std::string> overviewKeys_;
 
-    // Main controls
-    velo::ComboBox* cmbProfile_ = nullptr;
-    velo::Button* btnNewProf_   = nullptr;
-    velo::Button* btnScan_      = nullptr;
-    velo::Button* btnSync_      = nullptr;
-    velo::Button* btnAbort_     = nullptr;
-    velo::TextBox* txtFilter_   = nullptr;
-    velo::ComboBox* cmbFilter_  = nullptr;
+    bool syncingScroll_    = false;
+    bool syncingSelection_ = false;
+    bool updatingPairs_    = false;
+    bool updatingFilters_  = false;
+    bool updatingConfigs_  = false;
+    bool updatingOverview_ = false;
+    bool busy_             = false;
 
-    velo::Label* lblRoots_    = nullptr;
-    velo::Button* btnLtoR_    = nullptr;
-    velo::Button* btnRtoL_    = nullptr;
-    velo::Button* btnMerge_   = nullptr;
-    velo::Button* btnSkip_    = nullptr;
-    velo::Button* btnRevert_  = nullptr;
-    velo::Button* btnDiff_    = nullptr;
-    velo::Button* btnIgnore_  = nullptr;
+    // Top toolbar
+    velo::Button* btnCompare_      = nullptr;
+    velo::IconButton* btnSettings_ = nullptr;
+    velo::IconButton* btnFilter_   = nullptr;
+    velo::TextBox* txtSearch_      = nullptr;
+    velo::Button* btnSync_         = nullptr;
+    velo::Button* btnAbort_        = nullptr;
 
-    velo::ListView* lvItems_   = nullptr;
-    velo::Label* lblDetails_   = nullptr;
-    velo::Label* lblStatus_    = nullptr;
-    ProgressBar* progressBar_  = nullptr;
+    // Left sidebar: Configuration + Overview
+    velo::IconButton* btnCfgNew_    = nullptr;
+    velo::IconButton* btnCfgOpen_   = nullptr;
+    velo::IconButton* btnCfgSave_   = nullptr;
+    velo::IconButton* btnCfgDelete_ = nullptr;
+    velo::ListView* lvConfigs_      = nullptr;
+    velo::TreeView* treeOverview_   = nullptr;
+
+    // Right workspace: Folder pairs + 3-pane spreadsheet
+    velo::StackPanel* pnlPairs_ = nullptr;
+    velo::ListView* lvLeft_     = nullptr;
+    velo::ListView* lvCenter_   = nullptr;
+    velo::ListView* lvRight_    = nullptr;
+
+    // Bottom bar: View filters + stats + progress
+    velo::Button* btnFilterLtoR_     = nullptr;
+    velo::Button* btnFilterRtoL_     = nullptr;
+    velo::Button* btnFilterConflict_ = nullptr;
+    velo::Button* btnFilterDelete_   = nullptr;
+    velo::Button* btnFilterExcluded_ = nullptr;
+    velo::Label* lblStats_           = nullptr;
+    velo::Label* lblStatus_          = nullptr;
+    velo::ProgressBar* progressBar_  = nullptr;
 
     // Menu items
-    velo::MenuItem* mnuNewProf_     = nullptr;
-    velo::MenuItem* mnuOpenRoots_   = nullptr;
-    velo::MenuItem* mnuDelProf_     = nullptr;
-    velo::MenuItem* mnuRefreshProf_ = nullptr;
-    velo::MenuItem* mnuExit_        = nullptr;
-    velo::MenuItem* mnuScan_        = nullptr;
-    velo::MenuItem* mnuSync_        = nullptr;
-    velo::MenuItem* mnuAbort_       = nullptr;
-    velo::MenuItem* mnuLtoR_        = nullptr;
-    velo::MenuItem* mnuRtoL_        = nullptr;
-    velo::MenuItem* mnuMerge_       = nullptr;
-    velo::MenuItem* mnuSkip_        = nullptr;
-    velo::MenuItem* mnuRevert_      = nullptr;
-    velo::MenuItem* mnuDiff_        = nullptr;
-    velo::MenuItem* mnuIgnorePath_  = nullptr;
-    velo::MenuItem* mnuThemeSys_    = nullptr;
-    velo::MenuItem* mnuThemeLight_  = nullptr;
-    velo::MenuItem* mnuThemeDark_   = nullptr;
-
-    // Context menu items
-    velo::MenuItem* ctxLtoR_       = nullptr;
-    velo::MenuItem* ctxRtoL_       = nullptr;
-    velo::MenuItem* ctxMerge_      = nullptr;
-    velo::MenuItem* ctxSkip_       = nullptr;
-    velo::MenuItem* ctxRevert_     = nullptr;
-    velo::MenuItem* ctxDiff_       = nullptr;
-    velo::MenuItem* ctxIgnorePath_ = nullptr;
-    velo::MenuItem* ctxIgnoreName_ = nullptr;
-    velo::MenuItem* ctxIgnoreExt_  = nullptr;
+    velo::MenuItem* mnuNewCfg_     = nullptr;
+    velo::MenuItem* mnuSaveCfg_    = nullptr;
+    velo::MenuItem* mnuSaveCfgAs_  = nullptr;
+    velo::MenuItem* mnuDelCfg_     = nullptr;
+    velo::MenuItem* mnuExit_       = nullptr;
+    velo::MenuItem* mnuCompare_    = nullptr;
+    velo::MenuItem* mnuSync_       = nullptr;
+    velo::MenuItem* mnuAbort_      = nullptr;
+    velo::MenuItem* mnuLtoR_       = nullptr;
+    velo::MenuItem* mnuRtoL_       = nullptr;
+    velo::MenuItem* mnuMerge_      = nullptr;
+    velo::MenuItem* mnuSkip_       = nullptr;
+    velo::MenuItem* mnuRevert_     = nullptr;
+    velo::MenuItem* mnuDiff_       = nullptr;
+    velo::MenuItem* mnuIgnorePath_ = nullptr;
+    velo::MenuItem* mnuSettings_   = nullptr;
+    velo::MenuItem* mnuFilters_    = nullptr;
+    velo::MenuItem* mnuThemeSys_   = nullptr;
+    velo::MenuItem* mnuThemeLight_ = nullptr;
+    velo::MenuItem* mnuThemeDark_  = nullptr;
 };
 
 } // namespace unison

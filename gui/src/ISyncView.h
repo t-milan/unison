@@ -8,44 +8,99 @@
 
 namespace unison {
 
-enum class FilterMode {
-    All = 0,
-    Conflicts,
-    LeftToRight,
-    RightToLeft,
-    Errors,
-};
-
 enum class RowVisualKind {
     Normal,
     LeftToRight,
     RightToLeft,
+    Delete,
     Merge,
     Conflict,
     Error,
     Done,
 };
 
-struct RowViewModel {
+enum class SyncActionIcon {
+    None,
+    CopyRight,
+    UpdateRight,
+    DeleteRight,
+    CopyLeft,
+    UpdateLeft,
+    DeleteLeft,
+    Merge,
+    Conflict,
+    Error,
+    Excluded,
+};
+
+struct DualPaneRow {
     int engineIndex = 0;
-    std::string path;
-    std::string root1Text;
+    int pairIndex   = 0;
+
+    std::string leftRelDir;
+    std::string leftName;
+    std::string leftSize;
+    std::string leftDate;
+    bool leftExists        = false;
+    RowVisualKind leftTint = RowVisualKind::Normal;
+
+    bool checked          = false;
+    bool checkable        = true;
+    bool forced           = false;
+    SyncActionIcon action = SyncActionIcon::None;
     std::string actionText;
-    std::string root2Text;
-    std::string sizeText;
+
+    std::string rightRelDir;
+    std::string rightName;
+    std::string rightSize;
+    std::string rightDate;
+    bool rightExists        = false;
+    RowVisualKind rightTint = RowVisualKind::Normal;
+
     std::string statusText;
     std::string tooltip;
-    RowVisualKind kind = RowVisualKind::Normal;
-    bool dimmed        = false;
+    bool dimmed = false;
+};
+
+struct OverviewNode {
+    std::string key;   // "" for All folders, otherwise relative folder prefix
+    std::string label; // Display label including counts & total size
+    int itemCount      = 0;
+    int64_t totalBytes = 0;
+    std::vector<OverviewNode> children;
+};
+
+struct ViewFilterState {
+    bool showLeftToRight = true;
+    bool showRightToLeft = true;
+    bool showConflicts   = true;
+    bool showDeletes     = true;
+    bool showExcluded    = true;
+    std::string searchText;
+    std::string folderFilter;
+};
+
+struct ViewStats {
+    int countLeftToRight = 0;
+    int countRightToLeft = 0;
+    int countConflicts   = 0;
+    int countDeletes     = 0;
+    int countExcluded    = 0;
+    int totalItems       = 0;
+    int activeItems      = 0;
+    int64_t bytesToRight = 0;
+    int64_t bytesToLeft  = 0;
+    int64_t totalBytes   = 0;
 };
 
 struct UiCapabilities {
-    bool canScan          = false;
+    bool canCompare       = false;
     bool canSync          = false;
     bool canAbort         = false;
     bool canActOnItems    = false;
     bool canDiff          = false;
-    bool canDeleteProfile = false;
+    bool canSaveConfig    = false;
+    bool canDeleteConfig  = false;
     bool busy             = false;
 };
 
@@ -56,39 +111,53 @@ public:
 
     // View updates pushed by Presenter
     virtual void setWindowTitle(const std::string& title)                                       = 0;
-    virtual void setProfiles(const std::vector<ProfileInfo>& profiles, const std::string& active) = 0;
-    virtual void setRootHeaders(const std::string& leftLabel, const std::string& rightLabel,
-                                const std::string& rootsBanner)                                 = 0;
-    virtual void setRows(std::vector<RowViewModel> rows)                                        = 0;
-    virtual void updateRow(size_t visibleIndex, RowViewModel row)                               = 0;
-    virtual void setSortIndicator(int column, bool ascending)                                   = 0;
-    virtual void setDetailsText(const std::string& text)                                        = 0;
+    virtual void setConfigurations(const std::vector<ProfileInfo>& configs,
+                                   const std::string& activeName)                               = 0;
+    virtual void setFolderPairs(const std::vector<FolderPair>& pairs)                           = 0;
+    virtual void setSettings(const SyncSettings& settings)                                      = 0;
+    virtual void setOverviewTree(const OverviewNode& root, const std::string& selectedKey)      = 0;
+    virtual void setRows(std::vector<DualPaneRow> rows)                                         = 0;
+    virtual void updateRow(size_t visibleIndex, DualPaneRow row)                                = 0;
+    virtual void setSortIndicator(int pane, int column, bool ascending)                         = 0;
+    virtual void setViewFilters(const ViewFilterState& filters, const ViewStats& stats)         = 0;
     virtual void setStatusText(const std::string& text)                                         = 0;
     virtual void setProgress(double fraction, bool visible)                                     = 0;
     virtual void setCapabilities(const UiCapabilities& caps)                                    = 0;
     virtual void showError(const std::string& title, const std::string& message)                = 0;
     virtual void showInfo(const std::string& title, const std::string& message)                 = 0;
     virtual void showDiffDialog(const std::string& title, const std::string& diffText)          = 0;
+    virtual void showSaveConfigDialog(const std::string& suggestedName,
+                                      const std::string& suggestedLabel)                        = 0;
     virtual void showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                                    const std::string& acceptLabel, const std::string& cancelLabel) = 0;
 
     // User action callbacks wired by Presenter
-    std::function<void(const std::string& profileName)> onProfileSelected;
-    std::function<void(const std::string& name, const std::string& root1, const std::string& root2,
-                       const std::string& label)>
-        onCreateProfile;
-    std::function<void(const std::string& root1, const std::string& root2)> onOpenRoots;
-    std::function<void()> onDeleteProfile;
-    std::function<void()> onRefreshProfiles;
-    std::function<void()> onScan;
+    std::function<void()> onNewConfig;
+    std::function<void(const std::string& name, bool andCompare)> onSelectConfig;
+    std::function<void()> onSaveConfig;
+    std::function<void(const std::string& name, const std::string& label)> onSaveConfigAs;
+    std::function<void()> onDeleteConfig;
+    std::function<void()> onRefreshConfigs;
+
+    std::function<void()> onAddFolderPair;
+    std::function<void(size_t pairIndex)> onRemoveFolderPair;
+    std::function<void(size_t pairIndex, bool isRight, const std::string& path)> onFolderPathChanged;
+
+    std::function<void(const SyncSettings& settings)> onSettingsChanged;
+    std::function<void(const std::string& folderKey)> onOverviewFolderSelected;
+
+    std::function<void()> onCompare;
     std::function<void()> onSync;
     std::function<void()> onAbort;
+
+    std::function<void(size_t visibleRow)> onToggleItemCheck;
+    std::function<void(size_t visibleRow)> onCycleItemDirection;
     std::function<void(const std::vector<size_t>& visibleRows, const std::string& direction)> onSetDirection;
     std::function<void(size_t visibleRow, const std::string& mode)> onIgnoreItem;
     std::function<void(size_t visibleRow)> onDiffItem;
-    std::function<void(const std::string& text)> onFilterTextChanged;
-    std::function<void(FilterMode mode)> onFilterModeChanged;
-    std::function<void(int column)> onHeaderClicked;
+
+    std::function<void(const ViewFilterState& filters)> onFiltersChanged;
+    std::function<void(int pane, int column)> onHeaderClicked;
     std::function<void(const std::vector<size_t>& visibleRows)> onSelectionChanged;
     std::function<void(int promptId, bool accepted)> onPromptReply;
 };

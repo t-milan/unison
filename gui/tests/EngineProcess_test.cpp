@@ -173,7 +173,7 @@ int main(int argc, char* argv[]) {
     // Open ad-hoc roots
     bool opened = false;
     engine.openRoots(
-        root1.string(), root2.string(),
+        root1.string(), root2.string(), {},
         [&](unison::OpenProfileResult res) {
             opened = !res.root1.empty() && !res.root2.empty();
         },
@@ -193,7 +193,10 @@ int main(int argc, char* argv[]) {
         [&](const std::string& code, const std::string& msg) {
             std::fprintf(stderr, "scan error: %s: %s\n", code.c_str(), msg.c_str());
         });
-    check("scan found 2 items", ui.waitUntil([&] { return scanned; }) && scanRes.items.size() == 2);
+    check("scan found 2 items with valid mtime",
+          ui.waitUntil([&] { return scanned; }) && scanRes.items.size() == 2 &&
+              ((scanRes.items[0].root1 && scanRes.items[0].root1->mtime > 0.0) ||
+               (scanRes.items[0].root2 && scanRes.items[0].root2->mtime > 0.0)));
 
     // Sync
     bool synced = false;

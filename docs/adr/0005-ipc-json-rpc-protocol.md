@@ -47,8 +47,9 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 
 **Methods**:
 - `ping` → `{protocol_version, unison_version, unison_dir, state}`
-- `list_profiles` → `{profiles: [{name, label, key, roots}]}`
+- `list_profiles` → `{profiles: [{name, label, key, roots, pairs, ignore, confirm_big_deletes, confirm_merge, auto}]}`
 - `create_profile` `{name, root1, root2, label?}` → `{name, label, key, roots}`
+- `save_profile` `{name, pairs: [{left, right}], label?, ignore?, confirm_big_deletes?, confirm_merge?, auto?, overwrite?}` → saved profile metadata
 - `delete_profile` `{name}` → `{deleted: true}`
 - `open_profile` `{name}` or `{root1, root2}` → `{profile, root1, root2, root1_label, root2_label, is_remote}`
 - `close_profile` → `{closed: true}` (unlocks archives and disconnects remote root if any)

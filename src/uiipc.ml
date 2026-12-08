@@ -128,6 +128,12 @@ let replica_content_to_json rc errors =
   let status_str, moved_path = status_to_string_and_moved rc.status in
   let item_count, size = rc.size in
   let details = Props.toString (Props.setLength rc.desc size) in
+  let mtime =
+    if rc.typ = `ABSENT then Json.Null
+    else
+      let t = Props.time rc.desc in
+      if t > 0.0 && Float.is_finite t then Json.float t else Json.Null
+  in
   Json.Object
     [
       ("type", Json.string (typ_to_string rc.typ));
@@ -135,6 +141,7 @@ let replica_content_to_json rc errors =
       ("moved_path", Json.opt Json.string moved_path);
       ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 size));
       ("item_count", Json.int item_count);
+      ("mtime", mtime);
       ("details", Json.string details);
       ("errors", Json.Array (Safelist.map Json.string errors));
     ]
@@ -209,13 +216,88 @@ let summary_to_json (s : Uicommon.Session.item_summary) =
       ("total_bytes", Json.int64 (Uutil.Filesize.toInt64 s.total_bytes));
     ]
 
+let parse_extra_profile_metadata name =
+  let filename = Prefs.profilePathname name in
+  let extra_pairs = ref [] in
+  let ignores = ref [] in
+  let confirm_big = ref true in
+  let confirm_merge = ref false in
+  let auto_pref = ref false in
+  (try
+     let ic = System.open_in_bin filename in
+     Fun.protect
+       ~finally:(fun () -> close_in_noerr ic)
+       (fun () ->
+         try
+           while true do
+             let raw = input_line ic in
+             let line = String.trim raw in
+             let pair_prefix = "# unison-gui-pair =" in
+             if Util.startswith line pair_prefix then begin
+               let rest =
+                 String.trim
+                   (String.sub line (String.length pair_prefix)
+                      (String.length line - String.length pair_prefix))
+               in
+               match String.index_opt rest '|' with
+               | Some sep ->
+                   let l = String.trim (String.sub rest 0 sep) in
+                   let r =
+                     String.trim
+                       (String.sub rest (sep + 1) (String.length rest - sep - 1))
+                   in
+                   if l <> "" && r <> "" then
+                     extra_pairs := (l, r) :: !extra_pairs
+               | None -> ()
+             end else if not (Util.startswith line "#") then begin
+               match String.index_opt line '=' with
+               | Some eq ->
+                   let k = String.lowercase_ascii (String.trim (String.sub line 0 eq)) in
+                   let v =
+                     String.trim
+                       (String.sub line (eq + 1) (String.length line - eq - 1))
+                   in
+                   if k = "ignore" && v <> "" then ignores := v :: !ignores
+                   else if k = "confirmbigdel" then
+                     confirm_big := String.lowercase_ascii v <> "false"
+                   else if k = "confirmmerge" then
+                     confirm_merge := String.lowercase_ascii v = "true"
+                   else if k = "auto" then
+                     auto_pref := String.lowercase_ascii v = "true"
+               | None -> ()
+             end
+           done
+         with End_of_file -> ())
+   with _ -> ());
+  (List.rev !extra_pairs, List.rev !ignores, !confirm_big, !confirm_merge, !auto_pref)
+
 let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
+  let extra_pairs, ignores, confirm_big, confirm_merge, auto_pref =
+    parse_extra_profile_metadata name
+  in
+  let primary_pair =
+    match info.roots with
+    | r1 :: r2 :: _ -> [(r1, r2)]
+    | _ -> []
+  in
+  let all_pairs = primary_pair @ extra_pairs in
+  let pairs_json =
+    Safelist.map
+      (fun (l, r) ->
+        Json.Object [("left", Json.string l); ("right", Json.string r)])
+      all_pairs
+  in
   Json.Object
     [
       ("name", Json.string name);
       ("label", Json.opt Json.string info.label);
       ("key", Json.opt Json.string info.key);
       ("roots", Json.Array (Safelist.map Json.string info.roots));
+      ("pairs", Json.Array pairs_json);
+      ("ignore", Json.Array (Safelist.map Json.string ignores));
+      ("confirm_big_deletes", Json.bool confirm_big);
+      ("confirm_merge", Json.bool confirm_merge);
+      ("auto", Json.bool auto_pref);
     ]
 
 (* ---------------- Validation helpers ---------------- *)
@@ -482,6 +564,92 @@ let handle_create_profile params =
       ("label", Json.opt Json.string label);
       ("key", Json.Null);
       ("roots", Json.Array [Json.string root1; Json.string root2]);
+    ]
+
+let handle_save_profile params =
+  let name = req_string params "name" in
+  let label = opt_string params "label" in
+  let overwrite = opt_bool params "overwrite" true in
+  if not (is_safe_profile_name name) then
+    rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+  (match label with
+   | Some l when contains_newline l ->
+       rpc_err "invalid_params" "Label must be a single line"
+   | _ -> ());
+  let pairs =
+    match Json.member "pairs" params |> Option.map Json.as_list with
+    | Some (Some lst) when lst <> [] ->
+        Safelist.map
+          (fun p ->
+            let l = req_string p "left" in
+            let r = req_string p "right" in
+            if l = "" || r = "" || contains_newline l || contains_newline r then
+              rpc_err "invalid_params" "Folder pair paths must be non-empty single lines";
+            (l, r))
+          lst
+    | _ ->
+        let r1 = req_string params "root1" in
+        let r2 = req_string params "root2" in
+        if r1 = "" || r2 = "" || contains_newline r1 || contains_newline r2 then
+          rpc_err "invalid_params" "Roots must be non-empty single-line paths/URIs";
+        [(r1, r2)]
+  in
+  let ignores = Option.value ~default:[] (opt_string_list params "ignore") in
+  Safelist.iter
+    (fun pat ->
+      if contains_newline pat then
+        rpc_err "invalid_params" "Ignore pattern must be a single line")
+    ignores;
+  let confirm_big = opt_bool params "confirm_big_deletes" true in
+  let confirm_merge = opt_bool params "confirm_merge" false in
+  let auto_pref = opt_bool params "auto" false in
+  Os.createUnisonDir ();
+  let filename = Prefs.profilePathname name in
+  if System.file_exists filename && not overwrite then
+    rpc_err "invalid_params" ("Profile already exists: " ^ name);
+  let primary_l, primary_r = List.hd pairs in
+  let extra_pairs = List.tl pairs in
+  let ch =
+    System.open_out_gen [Open_wronly; Open_creat; Open_trunc] 0o600 filename
+  in
+  Fun.protect
+    ~finally:(fun () -> close_out_noerr ch)
+    (fun () ->
+      output_string ch "# Unison preferences file\n";
+      (match label with
+       | Some l when String.trim l <> "" -> Printf.fprintf ch "label = %s\n" l
+       | _ -> ());
+      Printf.fprintf ch "root = %s\n" primary_l;
+      Printf.fprintf ch "root = %s\n" primary_r;
+      Safelist.iter
+        (fun (l, r) -> Printf.fprintf ch "# unison-gui-pair = %s | %s\n" l r)
+        extra_pairs;
+      Safelist.iter
+        (fun pat ->
+          if String.trim pat <> "" then Printf.fprintf ch "ignore = %s\n" pat)
+        ignores;
+      if not confirm_big then output_string ch "confirmbigdel = false\n";
+      if confirm_merge then output_string ch "confirmmerge = true\n";
+      if auto_pref then output_string ch "auto = true\n";
+      flush ch;
+      System.fsync_out_channel ch);
+  let pairs_json =
+    Safelist.map
+      (fun (l, r) ->
+        Json.Object [("left", Json.string l); ("right", Json.string r)])
+      pairs
+  in
+  Json.Object
+    [
+      ("name", Json.string name);
+      ("label", Json.opt Json.string label);
+      ("key", Json.Null);
+      ("roots", Json.Array [Json.string primary_l; Json.string primary_r]);
+      ("pairs", Json.Array pairs_json);
+      ("ignore", Json.Array (Safelist.map Json.string ignores));
+      ("confirm_big_deletes", Json.bool confirm_big);
+      ("confirm_merge", Json.bool confirm_merge);
+      ("auto", Json.bool auto_pref);
     ]
 
 let handle_delete_profile params =
@@ -873,6 +1041,9 @@ let dispatch_request id method_name params =
       true
   | "create_profile" ->
       send_result id (handle_create_profile params);
+      true
+  | "save_profile" ->
+      send_result id (handle_save_profile params);
       true
   | "delete_profile" ->
       send_result id (handle_delete_profile params);

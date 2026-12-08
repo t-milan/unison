@@ -37,6 +37,9 @@ endif()
 add_executable(unison-gui WIN32 src/main.cpp)
 target_link_libraries(unison-gui PRIVATE unison_gui_view)
 velo_copy_runtime_dlls(unison-gui)
+add_custom_command(TARGET unison-gui POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison-gui>/icons)
 
 if(UNISON_GUI_BUILD_TESTS)
     enable_testing()
@@ -61,6 +64,9 @@ if(UNISON_GUI_BUILD_TESTS)
     target_include_directories(unison_view_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/external/veloUI/tests/support)
     velo_copy_runtime_dlls(unison_view_tests)
+    add_custom_command(TARGET unison_view_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison_view_tests>/icons)
     if(MINGW)
         target_compile_options(unison_view_tests PRIVATE -Wall -Wextra)
     endif()

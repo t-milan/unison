@@ -35,9 +35,10 @@ public:
     void listProfiles(std::function<void(std::vector<ProfileInfo>)> onOk, ErrorFn onErr) override;
     void createProfile(const std::string& name, const std::string& root1, const std::string& root2,
                        const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) override;
+    void saveProfile(const ProfileInfo& profile, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) override;
     void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) override;
     void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override;
-    void openRoots(const std::string& root1, const std::string& root2,
+    void openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override;
     void closeProfile(std::function<void()> onOk, ErrorFn onErr) override;
     void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) override;

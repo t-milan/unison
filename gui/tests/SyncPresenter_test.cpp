@@ -28,16 +28,15 @@ public:
     DiffResult nextDiff;
     SyncResult nextSync;
 
-    int listCalls   = 0;
-    int scanCalls   = 0;
-    int syncCalls   = 0;
-    int abortCalls  = 0;
-    int lastPromptId = -1;
+    int listCalls  = 0;
+    int scanCalls  = 0;
+    int syncCalls  = 0;
+    int abortCalls = 0;
+    int saveCalls  = 0;
+    int lastPromptId        = -1;
     bool lastPromptAccepted = false;
     std::string lastDirRequested;
     std::vector<int> lastDirIndices;
-    std::string lastIgnoreMode;
-    int lastIgnoreIdx = -1;
 
     bool deferSync = false;
     std::function<void(SyncResult)> pendingSyncOk;
@@ -60,9 +59,27 @@ public:
 
     void createProfile(const std::string& name, const std::string& root1, const std::string& root2,
                        const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
-        ProfileInfo p{name, label, "", {root1, root2}};
+        ProfileInfo p;
+        p.name  = name;
+        p.label = label;
+        p.roots = {root1, root2};
+        p.pairs = {{root1, root2}};
         profiles.push_back(p);
         if (onOk) onOk(p);
+    }
+
+    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
+        ++saveCalls;
+        bool replaced = false;
+        for (auto& existing : profiles) {
+            if (existing.name == prof.name) {
+                existing = prof;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) profiles.push_back(prof);
+        if (onOk) onOk(prof);
     }
 
     void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn) override {
@@ -75,26 +92,13 @@ public:
         if (onOk) onOk();
     }
 
-    void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override {
-        for (const auto& p : profiles) {
-            if (p.name == name) {
-                OpenProfileResult res;
-                res.profile    = name;
-                res.root1      = p.roots.size() > 0 ? p.roots[0] : "";
-                res.root2      = p.roots.size() > 1 ? p.roots[1] : "";
-                res.root1Label = "left";
-                res.root2Label = "right";
-                if (onOk) onOk(res);
-                return;
-            }
-        }
-        if (onErr) onErr("not_found", "Profile not found");
+    void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
+        if (onOk) onOk(OpenProfileResult{name, "C:/a", "C:/b", "a", "b", false});
     }
 
-    void openRoots(const std::string& r1, const std::string& r2,
+    void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>&,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
-        OpenProfileResult res{"", r1, r2, "folderA", "folderB", false};
-        if (onOk) onOk(res);
+        if (onOk) onOk(OpenProfileResult{"", r1, r2, "left", "right", false});
     }
 
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
@@ -112,32 +116,34 @@ public:
         lastDirRequested = direction;
         for (int idx : indices) {
             if (idx >= 0 && static_cast<size_t>(idx) < nextScan.items.size()) {
-                auto& item      = nextScan.items[idx];
-                item.direction  = direction;
-                item.isConflict = (direction == "conflict" || direction == "skip");
-                item.forced     = true;
+                auto& item = nextScan.items[idx];
+                if (direction == "revert") {
+                    item.direction  = item.defaultDirection;
+                    item.isConflict = (item.defaultDirection == "conflict");
+                    item.forced     = false;
+                } else if (direction == "skip") {
+                    item.direction  = "conflict";
+                    item.isConflict = true;
+                    item.forced     = true;
+                } else {
+                    item.direction  = direction;
+                    item.isConflict = false;
+                    item.forced     = (direction != item.defaultDirection);
+                }
             }
-        }
-        nextScan.summary.updatesToDo = 0;
-        nextScan.summary.skipped     = 0;
-        for (const auto& it : nextScan.items) {
-            if (it.isConflict || it.kind == "problem") ++nextScan.summary.skipped;
-            else ++nextScan.summary.updatesToDo;
         }
         if (onOk) onOk(DirectionResult{static_cast<int>(indices.size()), nextScan.items, nextScan.summary});
     }
 
-    void ignoreItem(int index, const std::string& mode, std::function<void(IgnoreResult)> onOk, ErrorFn) override {
-        lastIgnoreIdx  = index;
-        lastIgnoreMode = mode;
-        std::vector<ReconItem> remaining;
-        int newIdx = 0;
-        for (auto item : nextScan.items) {
-            if (item.index == index) continue;
-            item.index = newIdx++;
-            remaining.push_back(std::move(item));
+    void ignoreItem(int index, const std::string&, std::function<void(IgnoreResult)> onOk, ErrorFn) override {
+        std::vector<ReconItem> rem;
+        int n = 0;
+        for (auto it : nextScan.items) {
+            if (it.index == index) continue;
+            it.index = n++;
+            rem.push_back(std::move(it));
         }
-        nextScan.items = remaining;
+        nextScan.items = rem;
         if (onOk) onOk(IgnoreResult{"Path {ignored}", true, nextScan.items, nextScan.summary});
     }
 
@@ -165,64 +171,61 @@ public:
 class FakeSyncView : public ISyncView {
 public:
     std::string title;
-    std::vector<ProfileInfo> profiles;
-    std::string activeProfile;
-    std::string leftHeader;
-    std::string rightHeader;
-    std::string banner;
-    std::vector<RowViewModel> rows;
-    int sortCol      = -1;
-    bool sortAsc     = true;
-    std::string details;
+    std::vector<ProfileInfo> configs;
+    std::string activeConfig;
+    std::vector<FolderPair> pairs;
+    SyncSettings settings;
+    OverviewNode overview;
+    std::string selectedOverview;
+    std::vector<DualPaneRow> rows;
+    ViewFilterState filters;
+    ViewStats stats;
     std::string status;
     double progress      = 0.0;
     bool progressVisible = false;
     UiCapabilities caps;
-    std::string lastError;
     std::string lastDiffTitle;
-    std::string lastDiffText;
     int lastPromptId = -1;
-    std::string lastPromptTitle;
+    bool askedSaveAs = false;
 
     void setWindowTitle(const std::string& t) override { title = t; }
-    void setProfiles(const std::vector<ProfileInfo>& p, const std::string& a) override {
-        profiles      = p;
-        activeProfile = a;
+    void setConfigurations(const std::vector<ProfileInfo>& c, const std::string& a) override {
+        configs      = c;
+        activeConfig = a;
     }
-    void setRootHeaders(const std::string& l, const std::string& r, const std::string& b) override {
-        leftHeader  = l;
-        rightHeader = r;
-        banner      = b;
+    void setFolderPairs(const std::vector<FolderPair>& p) override { pairs = p; }
+    void setSettings(const SyncSettings& s) override { settings = s; }
+    void setOverviewTree(const OverviewNode& r, const std::string& sel) override {
+        overview         = r;
+        selectedOverview = sel;
     }
-    void setRows(std::vector<RowViewModel> r) override { rows = std::move(r); }
-    void updateRow(size_t idx, RowViewModel r) override {
+    void setRows(std::vector<DualPaneRow> r) override { rows = std::move(r); }
+    void updateRow(size_t idx, DualPaneRow r) override {
         if (idx < rows.size()) rows[idx] = std::move(r);
     }
-    void setSortIndicator(int c, bool a) override {
-        sortCol = c;
-        sortAsc = a;
+    void setSortIndicator(int, int, bool) override {}
+    void setViewFilters(const ViewFilterState& f, const ViewStats& st) override {
+        filters = f;
+        stats   = st;
     }
-    void setDetailsText(const std::string& t) override { details = t; }
     void setStatusText(const std::string& t) override { status = t; }
     void setProgress(double f, bool v) override {
         progress        = f;
         progressVisible = v;
     }
     void setCapabilities(const UiCapabilities& c) override { caps = c; }
-    void showError(const std::string&, const std::string& m) override { lastError = m; }
+    void showError(const std::string&, const std::string&) override {}
     void showInfo(const std::string&, const std::string&) override {}
-    void showDiffDialog(const std::string& t, const std::string& d) override {
-        lastDiffTitle = t;
-        lastDiffText  = d;
-    }
-    void showConfirmPrompt(int id, const std::string& t, const std::string&, const std::string&,
+    void showDiffDialog(const std::string& t, const std::string&) override { lastDiffTitle = t; }
+    void showSaveConfigDialog(const std::string&, const std::string&) override { askedSaveAs = true; }
+    void showConfirmPrompt(int id, const std::string&, const std::string&, const std::string&,
                            const std::string&) override {
-        lastPromptId    = id;
-        lastPromptTitle = t;
+        lastPromptId = id;
     }
 };
 
-ReconItem makeItem(int idx, const std::string& path, const std::string& dir, bool conflict, int64_t size) {
+ReconItem makeItem(int idx, const std::string& path, const std::string& dir, bool conflict, bool del, int64_t size,
+                   bool hasLeft, bool hasRight) {
     ReconItem ri;
     ri.index            = idx;
     ri.path             = path;
@@ -231,11 +234,12 @@ ReconItem makeItem(int idx, const std::string& path, const std::string& dir, boo
     ri.direction        = dir;
     ri.defaultDirection = dir;
     ri.isConflict       = conflict;
+    ri.isDeletion       = del;
     ri.sizeBytes        = size;
-    ri.root1Short       = "changed";
-    ri.root2Short       = conflict ? "changed" : "";
-    ri.root1            = ReplicaState{"file", "modified", "", size, 1, "props", {}};
-    ri.root2            = ReplicaState{"file", conflict ? "modified" : "unchanged", "", size, 1, "props", {}};
+    if (hasLeft) ri.root1 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}};
+    else ri.root1 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}};
+    if (hasRight) ri.root2 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}};
+    else ri.root2 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}};
     if (conflict) ri.conflictReason = "both modified";
     return ri;
 }
@@ -247,97 +251,103 @@ int main() {
     FakeSyncView view;
     SyncPresenter presenter(engine, view);
 
-    // 1. Startup & ready event lists profiles
-    engine.profiles.push_back(ProfileInfo{"docs", "Docs", "", {"C:/a", "C:/b"}});
+    // 1. Startup loads saved configurations
+    ProfileInfo saved;
+    saved.name  = "work";
+    saved.label = "Work Docs";
+    saved.pairs = {{"C:/Left", "C:/Right"}};
+    engine.profiles.push_back(saved);
+
     std::string err;
     check("initialize succeeds", presenter.initialize(err));
     engine.emitReady();
-    check("ready updated window title", view.title == "Unison 2.54.0-fork");
-    check("ready listed profiles", engine.listCalls == 1 && view.profiles.size() == 1);
+    check("ready updated title", view.title == "Unison 2.54.0-fork");
+    check("saved configurations listed", view.configs.size() == 1 && view.configs[0].name == "work");
+    check("compare initially disabled with empty paths", !view.caps.canCompare);
 
-    // 2. Open profile triggers scan and populates rows
+    // 2. Selecting config populates folder pair & enables Compare
+    view.onSelectConfig("work", false);
+    check("selecting config populated folder pair",
+          view.pairs.size() == 1 && view.pairs[0].left == "C:/Left" && view.pairs[0].right == "C:/Right");
+    check("canCompare enabled", view.caps.canCompare);
+
+    // 3. Compare populates dual-pane rows, Overview folder hierarchy, and bottom view stats
     engine.nextScan.items = {
-        makeItem(0, "z_file.txt", "left_to_right", false, 200),
-        makeItem(1, "a_conflict.txt", "conflict", true, 500),
-        makeItem(2, "m_right.txt", "right_to_left", false, 50),
+        makeItem(0, "docs/guide.md", "left_to_right", false, false, 1024, true, false),
+        makeItem(1, "docs/conflict.txt", "conflict", true, false, 2048, true, true),
+        makeItem(2, "images/logo.png", "right_to_left", false, false, 4096, false, true),
     };
-    engine.nextScan.summary = {2, 1, 50, 200, 250};
-    view.onProfileSelected("docs");
-    check("openProfile triggered scan", engine.scanCalls == 1);
-    check("3 rows populated sorted ascending by path",
-          view.rows.size() == 3 && view.rows[0].path == "a_conflict.txt" && view.rows[2].path == "z_file.txt");
-    check("conflict row has Conflict visual kind", view.rows[0].kind == RowVisualKind::Conflict);
-    check("root headers updated", view.leftHeader == "left" && view.rightHeader == "right");
-    check("sync button enabled when updatesToDo > 0", view.caps.canSync);
+    view.onCompare();
+    check("compare ran scan", engine.scanCalls == 1);
+    check("3 dual-pane rows populated", view.rows.size() == 3);
+    check("left-only file absent on right pane",
+          view.rows[1].leftName == "guide.md" && !view.rows[1].rightExists && view.rows[1].checked);
+    check("conflict row unchecked with Conflict icon",
+          view.rows[0].leftName == "conflict.txt" && !view.rows[0].checked &&
+              view.rows[0].action == SyncActionIcon::Conflict);
+    check("overview tree built root + docs + images folders",
+          view.overview.itemCount == 3 && view.overview.children.size() == 2);
+    check("view stats counted 1 L->R, 1 R->L, 1 conflict",
+          view.stats.countLeftToRight == 1 && view.stats.countRightToLeft == 1 && view.stats.countConflicts == 1);
 
-    // 3. Filtering by mode & text
-    view.onFilterModeChanged(FilterMode::Conflicts);
-    check("Conflicts filter shows only 1 row", view.rows.size() == 1 && view.rows[0].path == "a_conflict.txt");
-    view.onFilterModeChanged(FilterMode::All);
-    view.onFilterTextChanged("right");
-    check("text filter matches substring case-insensitively",
-          view.rows.size() == 1 && view.rows[0].path == "m_right.txt");
-    view.onFilterTextChanged("");
+    // 4. Overview folder selection scopes dual-pane rows
+    view.onOverviewFolderSelected("docs");
+    check("selecting 'docs' in Overview filtered to 2 rows", view.rows.size() == 2);
+    view.onOverviewFolderSelected("");
+    check("selecting root in Overview restored 3 rows", view.rows.size() == 3);
 
-    // 4. Sorting by size column (col 4)
-    view.onHeaderClicked(4);
-    check("sort by size ascending", view.sortCol == 4 && view.sortAsc && view.rows[0].path == "m_right.txt");
-    view.onHeaderClicked(4);
-    check("sort by size descending", view.sortCol == 4 && !view.sortAsc && view.rows[0].path == "a_conflict.txt");
+    // 5. Bottom view filter toggles
+    auto f = view.filters;
+    f.showLeftToRight = false;
+    view.onFiltersChanged(f);
+    check("disabling Left->Right filter hid guide.md", view.rows.size() == 2);
+    f.showLeftToRight = true;
+    view.onFiltersChanged(f);
+    check("re-enabling Left->Right filter restored 3 rows", view.rows.size() == 3);
 
-    // 5. Selection updates details and capabilities, direction override updates engine index
-    view.onSelectionChanged({0}); // visible row 0 is a_conflict.txt (engineIndex = 1)
-    check("details show conflict reason", view.details.find("both modified") != std::string::npos);
-    check("diff enabled for single selection", view.caps.canDiff && view.caps.canActOnItems);
+    // 6. Central column checkbox toggle (exclude then restore) & arrow cycle
+    view.onToggleItemCheck(1); // guide.md (L->R) -> exclude
+    check("unchecking guide.md sent skip", engine.lastDirRequested == "skip");
+    check("guide.md now unchecked/excluded", !view.rows[1].checked && view.rows[1].action == SyncActionIcon::Excluded);
+    view.onToggleItemCheck(1); // restore previous L->R
+    check("re-checking guide.md restored left_to_right", engine.lastDirRequested == "left_to_right" && view.rows[1].checked);
 
-    view.onSetDirection({0}, "left_to_right");
-    check("setDirection mapped visible row 0 to engine index 1",
-          engine.lastDirIndices.size() == 1 && engine.lastDirIndices[0] == 1 &&
-              engine.lastDirRequested == "left_to_right");
-    check("overridden row shows forced arrow ====>", view.rows[0].actionText == "====>");
+    view.onCycleItemDirection(0); // conflict.txt -> left_to_right
+    check("cycling conflict arrow set left_to_right", engine.lastDirRequested == "left_to_right");
 
-    // 6. Diff dialog
-    engine.nextDiff = {"Diff a_conflict.txt", "-old\n+new\n"};
-    view.onDiffItem(0);
-    check("diff dialog opened with content",
-          view.lastDiffTitle == "Diff a_conflict.txt" && view.lastDiffText == "-old\n+new\n");
+    // 7. Add & remove extra folder pair + Save configuration
+    view.onAddFolderPair();
+    check("added second folder pair", view.pairs.size() == 2);
+    view.onFolderPathChanged(1, false, "C:/ExtraL");
+    view.onFolderPathChanged(1, true, "C:/ExtraR");
+    view.onSaveConfig();
+    check("saveConfig persisted multi-pair configuration",
+          engine.saveCalls == 1 && engine.profiles[0].pairs.size() == 2);
+    view.onRemoveFolderPair(1);
+    check("removed second folder pair", view.pairs.size() == 1);
 
-    // 7. Sync with deferred completion, live progress, item_done, confirm prompt, and abort
+    // 8. Re-compare single pair, run Sync with progress, prompt, and Abort
+    view.onCompare();
     engine.deferSync = true;
     view.onSync();
-    check("during sync: busy & canAbort true, canSync false",
-          presenter.isBusy() && view.caps.canAbort && !view.caps.canSync);
-
-    TransferProgress tp;
-    tp.itemsDone = 1;
-    tp.itemsTotal = 3;
-    tp.bytesDone = 200;
-    tp.bytesTotal = 750;
-    tp.percent = 33.3;
-    tp.rateBps = 10240.0;
-    tp.eta = "00:00:01";
-    engine.onTransferProgress(tp);
-    check("progress bar updated", view.progressVisible && view.progress > 0.3 && view.progress < 0.35);
-
-    engine.onItemDone(ItemDoneEvent{1, "a_conflict.txt", "ok", ""});
-    check("item_done dimmed completed row", view.rows[0].dimmed && view.rows[0].statusText == "Done");
-
-    engine.onPrompt(PromptEvent{42, "confirm_big_deletes", "", "Root emptied", {""}});
-    check("confirm_big_deletes showed prompt", view.lastPromptId == 42 && view.lastPromptTitle == "Confirm Large Deletion");
-    view.onPromptReply(42, false);
-    check("prompt reply forwarded to engine", engine.lastPromptId == 42 && !engine.lastPromptAccepted);
-
+    check("during sync: busy & canAbort", presenter.isBusy() && view.caps.canAbort && !view.caps.canSync);
+    engine.onTransferProgress(TransferProgress{0, "docs/guide.md", 512, 1024, 1, 2, 512, 5120, 50.0, 10000.0, "00:00:01"});
+    check("progress bar updated to 50%", view.progressVisible && view.progress > 0.49 && view.progress < 0.51);
+    engine.onPrompt(PromptEvent{9, "confirm_big_deletes", "", "Emptied", {""}});
+    check("confirm prompt shown", view.lastPromptId == 9);
+    view.onPromptReply(9, false);
+    check("prompt reply forwarded", engine.lastPromptId == 9 && !engine.lastPromptAccepted);
     view.onAbort();
-    check("abort forwarded to engine", engine.abortCalls == 1);
+    check("abort forwarded", engine.abortCalls == 1);
+    engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
+    check("sync ended cleanly", !presenter.isBusy());
 
-    engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 2, true, 1});
-    check("after sync finishes: idle & canAbort false", !presenter.isBusy() && !view.caps.canAbort);
-
-    // 8. Create & delete profile
-    view.onCreateProfile("newprof", "C:/r1", "C:/r2", "New Label");
-    check("createProfile opened newly created profile", presenter.activeProfile() == "newprof");
-    view.onDeleteProfile();
-    check("deleteProfile cleared active profile", presenter.activeProfile().empty());
+    // 9. New configuration prompts Save As when saving unnamed config
+    view.onNewConfig();
+    view.onFolderPathChanged(0, false, "C:/NewL");
+    view.onFolderPathChanged(0, true, "C:/NewR");
+    view.onSaveConfig();
+    check("saving unnamed config opened Save As dialog", view.askedSaveAs);
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

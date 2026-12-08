@@ -1,17 +1,36 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace unison {
 
+struct FolderPair {
+    std::string left;
+    std::string right;
+
+    bool operator==(const FolderPair& o) const { return left == o.left && right == o.right; }
+    bool operator!=(const FolderPair& o) const { return !(*this == o); }
+};
+
+struct SyncSettings {
+    bool confirmBigDeletes = true;
+    bool confirmMerge      = false;
+    bool autoAccept        = false;
+    std::vector<std::string> ignorePatterns;
+};
+
 struct ProfileInfo {
     std::string name;
     std::string label;
     std::string key;
     std::vector<std::string> roots;
+    std::vector<FolderPair> pairs;
+    SyncSettings settings;
 };
 
 struct OpenProfileResult {
@@ -29,12 +48,14 @@ struct ReplicaState {
     std::string movedPath;
     int64_t sizeBytes = 0;
     int itemCount     = 0;
+    double mtime      = 0.0;
     std::string details;
     std::vector<std::string> errors;
 };
 
 struct ReconItem {
-    int index = 0;
+    int index     = 0;
+    int pairIndex = 0;
     std::string path;
     std::string path2;
     std::string displayPath;
@@ -60,8 +81,8 @@ struct ReconItem {
 };
 
 struct SyncSummary {
-    int updatesToDo     = 0;
-    int skipped         = 0;
+    int updatesToDo      = 0;
+    int skipped          = 0;
     int64_t bytesToRoot1 = 0;
     int64_t bytesToRoot2 = 0;
     int64_t totalBytes   = 0;
@@ -155,6 +176,20 @@ inline std::string formatBytes(int64_t bytes) {
     } else {
         std::snprintf(buf, sizeof(buf), "%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
     }
+    return buf;
+}
+
+inline std::string formatTimestamp(double epochSec) {
+    if (epochSec <= 0.0) return {};
+    std::time_t tt = static_cast<std::time_t>(epochSec);
+    std::tm tmBuf{};
+#ifdef _WIN32
+    if (localtime_s(&tmBuf, &tt) != 0) return {};
+#else
+    if (!localtime_r(&tt, &tmBuf)) return {};
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", &tmBuf);
     return buf;
 }
 

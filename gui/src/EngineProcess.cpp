@@ -32,6 +32,21 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* l = v.get("label")) info.label = l->asString();
     if (auto* k = v.get("key")) info.key = k->asString();
     info.roots = parseStringArray(v.get("roots"));
+    if (auto* pairs = v.get("pairs"); pairs && pairs->isArray()) {
+        for (const auto& el : pairs->asArray()) {
+            FolderPair fp;
+            if (auto* lf = el.get("left")) fp.left = lf->asString();
+            if (auto* rt = el.get("right")) fp.right = rt->asString();
+            if (!fp.left.empty() || !fp.right.empty()) info.pairs.push_back(std::move(fp));
+        }
+    }
+    if (info.pairs.empty() && info.roots.size() >= 2) {
+        info.pairs.push_back(FolderPair{info.roots[0], info.roots[1]});
+    }
+    info.settings.ignorePatterns = parseStringArray(v.get("ignore"));
+    if (auto* b = v.get("confirm_big_deletes")) info.settings.confirmBigDeletes = b->asBool(true);
+    if (auto* b = v.get("confirm_merge")) info.settings.confirmMerge = b->asBool(false);
+    if (auto* b = v.get("auto")) info.settings.autoAccept = b->asBool(false);
     return info;
 }
 
@@ -42,6 +57,7 @@ ReplicaState parseReplicaState(const json::Value& v) {
     if (auto* m = v.get("moved_path")) rs.movedPath = m->asString();
     if (auto* sz = v.get("size_bytes")) rs.sizeBytes = sz->asInt64();
     if (auto* cnt = v.get("item_count")) rs.itemCount = cnt->asInt();
+    if (auto* mt = v.get("mtime"); mt && mt->isNumber()) rs.mtime = mt->asDouble();
     if (auto* d = v.get("details")) rs.details = d->asString();
     rs.errors = parseStringArray(v.get("errors"));
     return rs;
@@ -607,6 +623,36 @@ void EngineProcess::createProfile(const std::string& name, const std::string& ro
         std::move(onErr));
 }
 
+void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["name"]      = profile.name;
+    params["overwrite"] = true;
+    if (!profile.label.empty()) params["label"] = profile.label;
+    json::Array pairsArr;
+    for (const auto& fp : profile.pairs) {
+        if (fp.left.empty() && fp.right.empty()) continue;
+        json::Object p;
+        p["left"]  = fp.left;
+        p["right"] = fp.right;
+        pairsArr.emplace_back(std::move(p));
+    }
+    params["pairs"] = std::move(pairsArr);
+    json::Array ignArr;
+    for (const auto& pat : profile.settings.ignorePatterns) {
+        if (!pat.empty()) ignArr.emplace_back(pat);
+    }
+    params["ignore"]              = std::move(ignArr);
+    params["confirm_big_deletes"] = profile.settings.confirmBigDeletes;
+    params["confirm_merge"]       = profile.settings.confirmMerge;
+    params["auto"]                = profile.settings.autoAccept;
+    sendRequest(
+        "save_profile", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            if (cb) cb(parseProfileInfo(res));
+        },
+        std::move(onErr));
+}
+
 void EngineProcess::deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) {
     json::Object params;
     params["name"] = name;
@@ -636,11 +682,16 @@ void EngineProcess::openProfile(const std::string& name, std::function<void(Open
         std::move(onErr));
 }
 
-void EngineProcess::openRoots(const std::string& root1, const std::string& root2,
+void EngineProcess::openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
                               std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) {
     json::Object params;
     params["root1"] = root1;
     params["root2"] = root2;
+    if (!prefs.empty()) {
+        json::Array arr;
+        for (const auto& s : prefs) arr.emplace_back(s);
+        params["prefs"] = std::move(arr);
+    }
     sendRequest(
         "open_profile", std::move(params),
         [cb = std::move(onOk)](const json::Value& res) {

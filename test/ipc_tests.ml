@@ -279,6 +279,37 @@ let () =
       let conflict_item = List.nth items1 conflict_idx in
       check "conflict.txt detected as conflict"
         (Json.member "is_conflict" conflict_item = Some (Json.Bool true));
+      let r1_obj = Option.value ~default:Json.Null (Json.member "root1" conflict_item) in
+      check "root1 includes numeric mtime"
+        (match Json.member "mtime" r1_obj with Some (Json.Float f) -> f > 0.0 | _ -> false);
+
+      (* Test save_profile with multiple pairs and settings *)
+      let saved_multi =
+        call_with_prompt_handler c "save_profile"
+          (Json.Object
+             [
+               ("name", Json.string "multi");
+               ("label", Json.string "Multi Pair");
+               ( "pairs",
+                 Json.Array
+                   [
+                     Json.Object [("left", Json.string root1); ("right", Json.string root2)];
+                     Json.Object [("left", Json.string root2); ("right", Json.string root1)];
+                   ] );
+               ("ignore", Json.Array [Json.string "Name *.bak"]);
+               ("confirm_big_deletes", Json.bool true);
+             ])
+        |> expect_ok "save_profile multi"
+      in
+      let saved_pairs =
+        Json.member "pairs" saved_multi
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "save_profile preserved 2 pairs" (List.length saved_pairs = 2);
+      ignore
+        (call_with_prompt_handler c "delete_profile"
+           (Json.Object [("name", Json.string "multi")])
+         |> expect_ok "delete_profile multi");
 
       (* 6. Override conflict direction to left_to_right *)
       let set_res =
