@@ -61,14 +61,14 @@ Goal: Make on-disk state crash-consistent under power loss and build a comprehen
 
 ---
 
-## Phase 2 — Engine Decoupling & VeloUI Windows Desktop Frontend
+## Phase 2 — Engine Decoupling & VeloUI Windows Desktop Frontend *(Completed)*
 
 Goal: Separate the sync engine cleanly from UI presentation and ship a modern, instant, Windows 11 native-feeling GUI built on VeloUI.
 
 - [x] Extract a single unified sync-session controller into `Uicommon` so `uitext` becomes a thin CLI/TUI view
 - [x] Design and implement a versioned, line-delimited JSON-RPC control protocol (`unison -ui ipc`, [ADR-0005](adr/0005-ipc-json-rpc-protocol.md)) over stdin/stdout pipes (profiles, scan progress, recon item tree, direction overrides, diffs, conflict/merge prompts, live transfer progress, abort/cancel) with automated live integration tests (`test/ipc_tests.ml`)
-- [ ] Build the Windows desktop GUI under `gui/` using VeloUI (C++17 + SDL3, Model–View–Presenter architecture, Windows 11 light/dark themes, high DPI)
-- [ ] Add automated Presenter unit tests and headless SDL offscreen UI tests in CI
+- [x] Build the Windows desktop GUI under `gui/` using VeloUI (`gui/external/veloUI` git submodule, C++17 + SDL3, Model–View–Presenter architecture, Windows 11 light/dark themes, high DPI)
+- [x] Add automated Presenter unit tests (`unison_presenter_tests`), C++ JSON tests (`unison_json_tests`), headless SDL offscreen UI tests (`unison_view_tests`), and live C++ ↔ OCaml IPC integration tests (`unison_engine_ipc_tests`) in CTest and CI
 
 ---
 

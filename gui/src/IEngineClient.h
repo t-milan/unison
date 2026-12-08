@@ -1,0 +1,52 @@
+#pragma once
+
+#include "SyncTypes.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace unison {
+
+// Abstract async interface to the Unison IPC engine (ADR-0005).
+// All callbacks are invoked on the UI thread.
+class IEngineClient {
+public:
+    virtual ~IEngineClient() = default;
+
+    // Lifecycle & event hooks
+    std::function<void(const EngineReadyInfo&)> onReady;
+    std::function<void(const std::string&)> onStatus;
+    std::function<void(const std::string&)> onWarning;
+    std::function<void(const std::string&)> onScanProgress;
+    std::function<void(const TransferProgress&)> onTransferProgress;
+    std::function<void(const ItemDoneEvent&)> onItemDone;
+    std::function<void(const PromptEvent&)> onPrompt;
+    std::function<void(const std::string&)> onDisconnected;
+
+    virtual bool start(std::string& errorOut) = 0;
+    virtual void stop()                       = 0;
+    virtual bool isRunning() const            = 0;
+
+    using ErrorFn = std::function<void(const std::string& code, const std::string& message)>;
+
+    virtual void listProfiles(std::function<void(std::vector<ProfileInfo>)> onOk, ErrorFn onErr) = 0;
+    virtual void createProfile(const std::string& name, const std::string& root1, const std::string& root2,
+                               const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) = 0;
+    virtual void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) = 0;
+    virtual void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) = 0;
+    virtual void openRoots(const std::string& root1, const std::string& root2,
+                           std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) = 0;
+    virtual void closeProfile(std::function<void()> onOk, ErrorFn onErr) = 0;
+    virtual void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) = 0;
+    virtual void setDirection(const std::vector<int>& indices, const std::string& direction,
+                              std::function<void(DirectionResult)> onOk, ErrorFn onErr) = 0;
+    virtual void ignoreItem(int index, const std::string& mode, std::function<void(IgnoreResult)> onOk,
+                            ErrorFn onErr) = 0;
+    virtual void diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) = 0;
+    virtual void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) = 0;
+    virtual void replyPrompt(int promptId, bool accept) = 0;
+    virtual void abortSync()                            = 0;
+};
+
+} // namespace unison

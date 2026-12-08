@@ -1,0 +1,769 @@
+#include "EngineProcess.h"
+
+#include <filesystem>
+#include <utility>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace unison {
+
+namespace {
+
+std::vector<std::string> parseStringArray(const json::Value* v) {
+    std::vector<std::string> out;
+    if (!v || !v->isArray()) return out;
+    for (const auto& el : v->asArray()) {
+        if (el.isString()) out.push_back(el.asString());
+    }
+    return out;
+}
+
+ProfileInfo parseProfileInfo(const json::Value& v) {
+    ProfileInfo info;
+    if (auto* n = v.get("name")) info.name = n->asString();
+    if (auto* l = v.get("label")) info.label = l->asString();
+    if (auto* k = v.get("key")) info.key = k->asString();
+    info.roots = parseStringArray(v.get("roots"));
+    return info;
+}
+
+ReplicaState parseReplicaState(const json::Value& v) {
+    ReplicaState rs;
+    if (auto* t = v.get("type")) rs.type = t->asString();
+    if (auto* s = v.get("status")) rs.status = s->asString();
+    if (auto* m = v.get("moved_path")) rs.movedPath = m->asString();
+    if (auto* sz = v.get("size_bytes")) rs.sizeBytes = sz->asInt64();
+    if (auto* cnt = v.get("item_count")) rs.itemCount = cnt->asInt();
+    if (auto* d = v.get("details")) rs.details = d->asString();
+    rs.errors = parseStringArray(v.get("errors"));
+    return rs;
+}
+
+ReconItem parseReconItem(const json::Value& v) {
+    ReconItem ri;
+    if (auto* x = v.get("index")) ri.index = x->asInt();
+    if (auto* x = v.get("path")) ri.path = x->asString();
+    if (auto* x = v.get("path2")) ri.path2 = x->asString();
+    if (auto* x = v.get("display_path")) ri.displayPath = x->asString();
+    if (ri.displayPath.empty()) ri.displayPath = ri.path;
+    if (auto* x = v.get("kind")) ri.kind = x->asString();
+    if (auto* x = v.get("problem")) ri.problem = x->asString();
+    if (auto* x = v.get("direction")) ri.direction = x->asString();
+    if (auto* x = v.get("default_direction")) ri.defaultDirection = x->asString();
+    if (auto* x = v.get("conflict_reason")) ri.conflictReason = x->asString();
+    if (auto* x = v.get("is_conflict")) ri.isConflict = x->asBool();
+    if (auto* x = v.get("is_deletion")) ri.isDeletion = x->asBool();
+    if (auto* x = v.get("forced")) ri.forced = x->asBool();
+    if (auto* x = v.get("partial")) ri.partial = x->asBool();
+    if (auto* x = v.get("size_bytes")) ri.sizeBytes = x->asInt64();
+    if (auto* x = v.get("file_type")) ri.fileType = x->asString();
+    if (auto* x = v.get("root1_short")) ri.root1Short = x->asString();
+    if (auto* x = v.get("root2_short")) ri.root2Short = x->asString();
+    if (auto* x = v.get("root1"); x && x->isObject()) ri.root1 = parseReplicaState(*x);
+    if (auto* x = v.get("root2"); x && x->isObject()) ri.root2 = parseReplicaState(*x);
+    return ri;
+}
+
+std::vector<ReconItem> parseReconItems(const json::Value* v) {
+    std::vector<ReconItem> out;
+    if (!v || !v->isArray()) return out;
+    out.reserve(v->asArray().size());
+    for (const auto& el : v->asArray()) {
+        out.push_back(parseReconItem(el));
+    }
+    return out;
+}
+
+SyncSummary parseSummary(const json::Value* v) {
+    SyncSummary s;
+    if (!v || !v->isObject()) return s;
+    if (auto* x = v->get("updates_to_do")) s.updatesToDo = x->asInt();
+    if (auto* x = v->get("skipped")) s.skipped = x->asInt();
+    if (auto* x = v->get("bytes_to_root1")) s.bytesToRoot1 = x->asInt64();
+    if (auto* x = v->get("bytes_to_root2")) s.bytesToRoot2 = x->asInt64();
+    if (auto* x = v->get("total_bytes")) s.totalBytes = x->asInt64();
+    return s;
+}
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), needed);
+    return w;
+}
+
+std::wstring quoteWinArg(const std::wstring& arg) {
+    if (arg.find_first_of(L" \t\"") == std::wstring::npos && !arg.empty()) return arg;
+    std::wstring out = L"\"";
+    size_t backslashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') {
+            ++backslashes;
+        } else if (c == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            backslashes = 0;
+            out.push_back(c);
+        }
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+#endif
+
+} // namespace
+
+#ifdef _WIN32
+struct EngineProcess::SyncPrimitives {
+    CRITICAL_SECTION writeCs{};
+    CRITICAL_SECTION pendingCs{};
+    SyncPrimitives() {
+        InitializeCriticalSection(&writeCs);
+        InitializeCriticalSection(&pendingCs);
+    }
+    ~SyncPrimitives() {
+        DeleteCriticalSection(&writeCs);
+        DeleteCriticalSection(&pendingCs);
+    }
+};
+
+struct ScopedLock {
+    CRITICAL_SECTION* cs;
+    explicit ScopedLock(CRITICAL_SECTION& c) : cs(&c) { EnterCriticalSection(cs); }
+    ~ScopedLock() { LeaveCriticalSection(cs); }
+};
+
+unsigned long __stdcall EngineProcess::winReaderEntry(void* param) {
+    static_cast<EngineProcess*>(param)->readerLoop();
+    return 0;
+}
+#else
+struct EngineProcess::SyncPrimitives {
+    std::mutex writeMu;
+    std::mutex pendingMu;
+    std::thread reader;
+};
+#endif
+
+EngineProcess::EngineProcess(std::string executablePath, Dispatcher postToUi)
+    : exePath_(std::move(executablePath)), post_(std::move(postToUi)), sync_(std::make_unique<SyncPrimitives>()) {}
+
+EngineProcess::~EngineProcess() { stop(); }
+
+std::string EngineProcess::findDefaultExecutable(const char* argv0) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path exeDir;
+    if (argv0 && argv0[0] != '\0') {
+        exeDir = fs::absolute(fs::path(argv0), ec).parent_path();
+    }
+#ifdef _WIN32
+    const char* exeName = "unison.exe";
+#else
+    const char* exeName = "unison";
+#endif
+    if (!exeDir.empty()) {
+        fs::path sibling = exeDir / exeName;
+        if (fs::exists(sibling, ec)) return sibling.string();
+        // Developer build tree convenience: gui/build/bin -> repo/_build/default/src/linktext.exe
+        fs::path dev1 = exeDir / ".." / ".." / ".." / "_build" / "default" / "src" / "linktext.exe";
+        if (fs::exists(dev1, ec)) return fs::weakly_canonical(dev1, ec).string();
+        fs::path dev2 = exeDir / ".." / ".." / "_build" / "default" / "src" / "linktext.exe";
+        if (fs::exists(dev2, ec)) return fs::weakly_canonical(dev2, ec).string();
+    }
+    fs::path cwdDev = fs::path("_build") / "default" / "src" / "linktext.exe";
+    if (fs::exists(cwdDev, ec)) return fs::absolute(cwdDev, ec).string();
+    return exeName;
+}
+
+bool EngineProcess::start(std::string& errorOut) {
+    if (running_.load()) return true;
+    stopping_.store(false);
+
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE childStdinR = nullptr, childStdinW = nullptr;
+    HANDLE childStdoutR = nullptr, childStdoutW = nullptr;
+    if (!CreatePipe(&childStdinR, &childStdinW, &sa, 0)) {
+        errorOut = "CreatePipe(stdin) failed";
+        return false;
+    }
+    if (!CreatePipe(&childStdoutR, &childStdoutW, &sa, 0)) {
+        CloseHandle(childStdinR);
+        CloseHandle(childStdinW);
+        errorOut = "CreatePipe(stdout) failed";
+        return false;
+    }
+    SetHandleInformation(childStdinW, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(childStdoutR, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb         = sizeof(si);
+    si.dwFlags    = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput  = childStdinR;
+    si.hStdOutput = childStdoutW;
+    si.hStdError  = GetStdHandle(STD_ERROR_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = quoteWinArg(utf8ToWide(exePath_)) + L" -ui ipc";
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+
+    CloseHandle(childStdinR);
+    CloseHandle(childStdoutW);
+
+    if (!ok) {
+        DWORD err = GetLastError();
+        CloseHandle(childStdinW);
+        CloseHandle(childStdoutR);
+        errorOut = "Failed to start Unison engine ('" + exePath_ + "', Win32 error " + std::to_string(err) + ")";
+        return false;
+    }
+
+    CloseHandle(pi.hThread);
+    processHandle_ = pi.hProcess;
+    stdinWrite_    = childStdinW;
+    stdoutRead_    = childStdoutR;
+#else
+    int inPipe[2], outPipe[2];
+    if (pipe(inPipe) != 0 || pipe(outPipe) != 0) {
+        errorOut = "pipe() failed";
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        errorOut = "fork() failed";
+        return false;
+    }
+    if (pid == 0) {
+        dup2(inPipe[0], STDIN_FILENO);
+        dup2(outPipe[1], STDOUT_FILENO);
+        close(inPipe[0]);
+        close(inPipe[1]);
+        close(outPipe[0]);
+        close(outPipe[1]);
+        execlp(exePath_.c_str(), exePath_.c_str(), "-ui", "ipc", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    close(inPipe[0]);
+    close(outPipe[1]);
+    childPid_   = pid;
+    stdinWrite_ = inPipe[1];
+    stdoutRead_ = outPipe[0];
+#endif
+
+    running_.store(true);
+#ifdef _WIN32
+    readerThread_ = CreateThread(nullptr, 0, &EngineProcess::winReaderEntry, this, 0, nullptr);
+    if (!readerThread_) {
+        running_.store(false);
+        closeHandles();
+        errorOut = "CreateThread failed";
+        return false;
+    }
+#else
+    sync_->reader = std::thread(&EngineProcess::readerLoop, this);
+#endif
+    return true;
+}
+
+void EngineProcess::stop() {
+    if (stopping_.exchange(true)) return;
+    if (running_.load()) {
+        // Attempt graceful quit first
+        json::Object req;
+        req["id"]     = nextId_.fetch_add(1);
+        req["method"] = "quit";
+        req["params"] = json::Object{};
+        writeLine(json::stringify(json::Value(std::move(req))));
+    }
+    closeHandles();
+#ifdef _WIN32
+    if (readerThread_) {
+        HANDLE ht = static_cast<HANDLE>(readerThread_);
+        WaitForSingleObject(ht, 2000);
+        CloseHandle(ht);
+        readerThread_ = nullptr;
+    }
+#else
+    if (sync_->reader.joinable()) {
+        sync_->reader.join();
+    }
+#endif
+    running_.store(false);
+#ifdef _WIN32
+    ScopedLock lk(sync_->pendingCs);
+#else
+    std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+    pending_.clear();
+}
+
+void EngineProcess::closeHandles() {
+#ifdef _WIN32
+    {
+        ScopedLock lk(sync_->writeCs);
+        if (stdinWrite_) {
+            CloseHandle(static_cast<HANDLE>(stdinWrite_));
+            stdinWrite_ = nullptr;
+        }
+    }
+    if (processHandle_) {
+        HANDLE hp = static_cast<HANDLE>(processHandle_);
+        if (WaitForSingleObject(hp, 500) == WAIT_TIMEOUT) {
+            TerminateProcess(hp, 0);
+            WaitForSingleObject(hp, 500);
+        }
+        CloseHandle(hp);
+        processHandle_ = nullptr;
+    }
+    if (stdoutRead_) {
+        CloseHandle(static_cast<HANDLE>(stdoutRead_));
+        stdoutRead_ = nullptr;
+    }
+#else
+    {
+        std::lock_guard<std::mutex> lk(sync_->writeMu);
+        if (stdinWrite_ >= 0) {
+            close(stdinWrite_);
+            stdinWrite_ = -1;
+        }
+    }
+    if (childPid_ > 0) {
+        int status = 0;
+        if (waitpid(childPid_, &status, WNOHANG) == 0) {
+            kill(childPid_, SIGTERM);
+            waitpid(childPid_, &status, 0);
+        }
+        childPid_ = -1;
+    }
+    if (stdoutRead_ >= 0) {
+        close(stdoutRead_);
+        stdoutRead_ = -1;
+    }
+#endif
+}
+
+bool EngineProcess::writeLine(const std::string& line) {
+    std::string payload = line + "\n";
+#ifdef _WIN32
+    ScopedLock lk(sync_->writeCs);
+    if (!stdinWrite_) return false;
+    DWORD written = 0;
+    const char* p = payload.data();
+    size_t rem    = payload.size();
+    while (rem > 0) {
+        if (!WriteFile(static_cast<HANDLE>(stdinWrite_), p, static_cast<DWORD>(rem), &written, nullptr)) {
+            return false;
+        }
+        p += written;
+        rem -= written;
+    }
+    return true;
+#else
+    std::lock_guard<std::mutex> lk(sync_->writeMu);
+    if (stdinWrite_ < 0) return false;
+    const char* p = payload.data();
+    size_t rem    = payload.size();
+    while (rem > 0) {
+        ssize_t n = write(stdinWrite_, p, rem);
+        if (n <= 0) return false;
+        p += n;
+        rem -= static_cast<size_t>(n);
+    }
+    return true;
+#endif
+}
+
+void EngineProcess::sendRequest(const std::string& method, json::Object params,
+                                std::function<void(const json::Value&)> onResult, ErrorFn onErr) {
+    int64_t id = nextId_.fetch_add(1);
+    {
+#ifdef _WIN32
+        ScopedLock lk(sync_->pendingCs);
+#else
+        std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+        pending_[id] = PendingCall{std::move(onResult), std::move(onErr)};
+    }
+    json::Object req;
+    req["id"]     = id;
+    req["method"] = method;
+    req["params"] = json::Value(std::move(params));
+    if (!writeLine(json::stringify(json::Value(std::move(req))))) {
+        PendingCall call;
+        {
+#ifdef _WIN32
+            ScopedLock lk(sync_->pendingCs);
+#else
+            std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+            auto it = pending_.find(id);
+            if (it != pending_.end()) {
+                call = std::move(it->second);
+                pending_.erase(it);
+            }
+        }
+        if (call.onError) {
+            post_([err = std::move(call.onError)] { err("io_error", "Failed to write to Unison engine stdin"); });
+        }
+    }
+}
+
+void EngineProcess::readerLoop() {
+    std::string buf;
+    char chunk[4096];
+    while (true) {
+#ifdef _WIN32
+        DWORD n = 0;
+        if (!stdoutRead_ || !ReadFile(static_cast<HANDLE>(stdoutRead_), chunk, sizeof(chunk), &n, nullptr) ||
+            n == 0) {
+            break;
+        }
+        buf.append(chunk, n);
+#else
+        if (stdoutRead_ < 0) break;
+        ssize_t n = read(stdoutRead_, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        buf.append(chunk, static_cast<size_t>(n));
+#endif
+        size_t nl = std::string::npos;
+        while ((nl = buf.find('\n')) != std::string::npos) {
+            std::string line = buf.substr(0, nl);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            buf.erase(0, nl + 1);
+            if (!line.empty()) handleLine(line);
+        }
+    }
+    running_.store(false);
+
+    // Fail any in-flight requests if the engine died unexpectedly
+    std::map<int64_t, PendingCall> leftover;
+    {
+#ifdef _WIN32
+        ScopedLock lk(sync_->pendingCs);
+#else
+        std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+        leftover.swap(pending_);
+    }
+    if (!stopping_.load()) {
+        post_([this, leftover = std::move(leftover)]() mutable {
+            for (auto& [id, call] : leftover) {
+                (void)id;
+                if (call.onError) call.onError("disconnected", "Unison engine process exited unexpectedly");
+            }
+            if (onDisconnected) onDisconnected("Unison engine process exited");
+        });
+    }
+}
+
+void EngineProcess::handleLine(const std::string& line) {
+    json::Value msg;
+    try {
+        msg = json::parse(line);
+    } catch (const std::exception&) {
+        return;
+    }
+    if (!msg.isObject()) return;
+
+    if (auto* ev = msg.get("event"); ev && ev->isString()) {
+        const json::Value* data = msg.get("data");
+        json::Value dataCopy    = data ? *data : json::Value(nullptr);
+        std::string evName      = ev->asString();
+        post_([this, evName = std::move(evName), dataCopy = std::move(dataCopy)] {
+            dispatchEvent(evName, dataCopy);
+        });
+        return;
+    }
+
+    if (auto* idVal = msg.get("id"); idVal && idVal->isInt()) {
+        int64_t id = idVal->asInt64();
+        PendingCall call;
+        {
+#ifdef _WIN32
+            ScopedLock lk(sync_->pendingCs);
+#else
+            std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+            auto it = pending_.find(id);
+            if (it == pending_.end()) return;
+            call = std::move(it->second);
+            pending_.erase(it);
+        }
+        if (auto* err = msg.get("error"); err && err->isObject()) {
+            std::string code    = err->get("code") ? err->get("code")->asString() : "error";
+            std::string message = err->get("message") ? err->get("message")->asString() : "Unknown error";
+            if (call.onError) {
+                post_([cb = std::move(call.onError), code = std::move(code), message = std::move(message)] {
+                    cb(code, message);
+                });
+            }
+        } else if (auto* res = msg.get("result")) {
+            json::Value resCopy = *res;
+            if (call.onResult) {
+                post_([cb = std::move(call.onResult), resCopy = std::move(resCopy)] { cb(resCopy); });
+            }
+        }
+    }
+}
+
+void EngineProcess::dispatchEvent(const std::string& name, const json::Value& data) {
+    if (name == "ready") {
+        if (onReady) {
+            EngineReadyInfo info;
+            if (auto* x = data.get("protocol_version")) info.protocolVersion = x->asInt(1);
+            if (auto* x = data.get("unison_version")) info.unisonVersion = x->asString();
+            if (auto* x = data.get("unison_dir")) info.unisonDir = x->asString();
+            onReady(info);
+        }
+    } else if (name == "status") {
+        if (onStatus && data.get("message")) onStatus(data.get("message")->asString());
+    } else if (name == "warning") {
+        if (onWarning && data.get("message")) onWarning(data.get("message")->asString());
+    } else if (name == "scan_progress") {
+        if (onScanProgress && data.get("path")) onScanProgress(data.get("path")->asString());
+    } else if (name == "transfer_progress") {
+        if (onTransferProgress) {
+            TransferProgress p;
+            if (auto* x = data.get("index")) p.index = x->asInt();
+            if (auto* x = data.get("path")) p.path = x->asString();
+            if (auto* x = data.get("item_bytes")) p.itemBytes = x->asInt64();
+            if (auto* x = data.get("item_total")) p.itemTotal = x->asInt64();
+            if (auto* x = data.get("items_done")) p.itemsDone = x->asInt();
+            if (auto* x = data.get("items_total")) p.itemsTotal = x->asInt();
+            if (auto* x = data.get("bytes_done")) p.bytesDone = x->asInt64();
+            if (auto* x = data.get("bytes_total")) p.bytesTotal = x->asInt64();
+            if (auto* x = data.get("percent")) p.percent = x->asDouble();
+            if (auto* x = data.get("rate_bps")) p.rateBps = x->asDouble();
+            if (auto* x = data.get("eta")) p.eta = x->asString();
+            onTransferProgress(p);
+        }
+    } else if (name == "item_done") {
+        if (onItemDone) {
+            ItemDoneEvent ev;
+            if (auto* x = data.get("index")) ev.index = x->asInt();
+            if (auto* x = data.get("path")) ev.path = x->asString();
+            if (auto* x = data.get("status")) ev.status = x->asString();
+            if (auto* x = data.get("error")) ev.error = x->asString();
+            onItemDone(ev);
+        }
+    } else if (name == "prompt") {
+        if (onPrompt) {
+            PromptEvent ev;
+            if (auto* x = data.get("prompt_id")) ev.promptId = x->asInt();
+            if (auto* x = data.get("kind")) ev.kind = x->asString();
+            if (auto* x = data.get("title")) ev.title = x->asString();
+            if (auto* x = data.get("message")) ev.message = x->asString();
+            else if (auto* t = data.get("text")) ev.message = t->asString();
+            ev.paths = parseStringArray(data.get("paths"));
+            onPrompt(ev);
+        }
+    }
+}
+
+void EngineProcess::listProfiles(std::function<void(std::vector<ProfileInfo>)> onOk, ErrorFn onErr) {
+    sendRequest(
+        "list_profiles", {},
+        [cb = std::move(onOk)](const json::Value& res) {
+            std::vector<ProfileInfo> list;
+            if (auto* p = res.get("profiles"); p && p->isArray()) {
+                for (const auto& item : p->asArray()) list.push_back(parseProfileInfo(item));
+            }
+            if (cb) cb(std::move(list));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::createProfile(const std::string& name, const std::string& root1, const std::string& root2,
+                                  const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["name"]  = name;
+    params["root1"] = root1;
+    params["root2"] = root2;
+    if (!label.empty()) params["label"] = label;
+    sendRequest(
+        "create_profile", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            if (cb) cb(parseProfileInfo(res));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["name"] = name;
+    sendRequest(
+        "delete_profile", std::move(params),
+        [cb = std::move(onOk)](const json::Value&) {
+            if (cb) cb();
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["name"] = name;
+    sendRequest(
+        "open_profile", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            OpenProfileResult out;
+            if (auto* x = res.get("profile")) out.profile = x->asString();
+            if (auto* x = res.get("root1")) out.root1 = x->asString();
+            if (auto* x = res.get("root2")) out.root2 = x->asString();
+            if (auto* x = res.get("root1_label")) out.root1Label = x->asString();
+            if (auto* x = res.get("root2_label")) out.root2Label = x->asString();
+            if (auto* x = res.get("is_remote")) out.isRemote = x->asBool();
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::openRoots(const std::string& root1, const std::string& root2,
+                              std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["root1"] = root1;
+    params["root2"] = root2;
+    sendRequest(
+        "open_profile", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            OpenProfileResult out;
+            if (auto* x = res.get("profile")) out.profile = x->asString();
+            if (auto* x = res.get("root1")) out.root1 = x->asString();
+            if (auto* x = res.get("root2")) out.root2 = x->asString();
+            if (auto* x = res.get("root1_label")) out.root1Label = x->asString();
+            if (auto* x = res.get("root2_label")) out.root2Label = x->asString();
+            if (auto* x = res.get("is_remote")) out.isRemote = x->asBool();
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::closeProfile(std::function<void()> onOk, ErrorFn onErr) {
+    sendRequest(
+        "close_profile", {},
+        [cb = std::move(onOk)](const json::Value&) {
+            if (cb) cb();
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) {
+    sendRequest(
+        "scan", {},
+        [cb = std::move(onOk)](const json::Value& res) {
+            ScanResult out;
+            out.items          = parseReconItems(res.get("items"));
+            out.summary        = parseSummary(res.get("summary"));
+            out.dangerousPaths = parseStringArray(res.get("dangerous_paths"));
+            if (auto* x = res.get("any_equal_updates")) out.anyEqualUpdates = x->asBool();
+            if (auto* x = res.get("found_archives")) out.foundArchives = x->asBool(true);
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::setDirection(const std::vector<int>& indices, const std::string& direction,
+                                 std::function<void(DirectionResult)> onOk, ErrorFn onErr) {
+    json::Array arr;
+    for (int idx : indices) arr.emplace_back(idx);
+    json::Object params;
+    params["indices"]   = std::move(arr);
+    params["direction"] = direction;
+    sendRequest(
+        "set_direction", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            DirectionResult out;
+            if (auto* x = res.get("changed")) out.changed = x->asInt();
+            out.items   = parseReconItems(res.get("items"));
+            out.summary = parseSummary(res.get("summary"));
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::ignoreItem(int index, const std::string& mode, std::function<void(IgnoreResult)> onOk,
+                               ErrorFn onErr) {
+    json::Object params;
+    params["index"] = index;
+    params["mode"]  = mode;
+    sendRequest(
+        "ignore", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            IgnoreResult out;
+            if (auto* x = res.get("pattern")) out.pattern = x->asString();
+            if (auto* x = res.get("persisted")) out.persisted = x->asBool();
+            out.items   = parseReconItems(res.get("items"));
+            out.summary = parseSummary(res.get("summary"));
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["index"] = index;
+    sendRequest(
+        "diff", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            DiffResult out;
+            if (auto* x = res.get("title")) out.title = x->asString();
+            if (auto* x = res.get("text")) out.text = x->asString();
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["confirm_big_deletes"] = confirmBigDeletes;
+    sendRequest(
+        "sync", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            SyncResult out;
+            if (auto* x = res.get("transferred")) out.transferred = x->asInt();
+            if (auto* x = res.get("skipped")) out.skipped = x->asInt();
+            if (auto* x = res.get("not_started")) out.notStarted = x->asInt();
+            if (auto* x = res.get("aborted")) out.aborted = x->asBool();
+            if (auto* x = res.get("exit_code")) out.exitCode = x->asInt();
+            if (auto* f = res.get("failed"); f && f->isArray()) {
+                for (const auto& el : f->asArray()) {
+                    FailedItem fi;
+                    if (auto* p = el.get("path")) fi.path = p->asString();
+                    if (auto* e = el.get("error")) fi.error = e->asString();
+                    out.failed.push_back(std::move(fi));
+                }
+            }
+            out.partial = parseStringArray(res.get("partial"));
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::replyPrompt(int promptId, bool accept) {
+    json::Object params;
+    params["prompt_id"] = promptId;
+    params["accept"]    = accept;
+    sendRequest("prompt_reply", std::move(params), nullptr, nullptr);
+}
+
+void EngineProcess::abortSync() { sendRequest("abort", {}, nullptr, nullptr); }
+
+} // namespace unison

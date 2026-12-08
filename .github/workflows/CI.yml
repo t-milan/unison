@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
+        with:
+          submodules: recursive
 
       - name: Use OCaml ${{ matrix.job.ocaml-version }}
         uses: ocaml/setup-ocaml@v3
@@ -53,3 +55,11 @@ jobs:
             echo "ERROR: production binary unexpectedly ran selftest"
             exit 1
           fi
+
+      - name: Build and test VeloUI Windows desktop GUI
+        if: startsWith(matrix.job.os, 'windows')
+        shell: pwsh
+        run: |
+          cmake -S gui -B gui/build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
+          cmake --build gui/build -j
+          ctest --test-dir gui/build --output-on-failure -V

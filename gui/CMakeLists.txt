@@ -1,0 +1,75 @@
+cmake_minimum_required(VERSION 3.21)
+project(UnisonGUI LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+option(UNISON_GUI_BUILD_TESTS "Build Unison GUI unit and headless UI tests" ON)
+
+# VeloUI submodule (builds only velo::velo library when added via add_subdirectory)
+add_subdirectory(external/veloUI)
+
+# Core UI logic library (zero VeloUI / SDL dependencies for fast headless Presenter tests)
+add_library(unison_gui_core STATIC
+    src/EngineProcess.cpp
+    src/SyncPresenter.cpp
+)
+target_include_directories(unison_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MINGW)
+    target_compile_options(unison_gui_core PRIVATE -Wall -Wextra)
+    target_link_options(unison_gui_core PUBLIC -static-libgcc -static-libstdc++)
+endif()
+
+# VeloUI view library (shared between unison-gui executable and offscreen UI tests)
+add_library(unison_gui_view STATIC
+    src/VeloSyncView.cpp
+)
+target_include_directories(unison_gui_view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(unison_gui_view PUBLIC unison_gui_core velo::velo)
+if(MINGW)
+    target_compile_options(unison_gui_view PRIVATE -Wall -Wextra)
+endif()
+
+# Desktop GUI executable
+add_executable(unison-gui WIN32 src/main.cpp)
+target_link_libraries(unison-gui PRIVATE unison_gui_view)
+velo_copy_runtime_dlls(unison-gui)
+
+if(UNISON_GUI_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(unison_json_tests tests/Json_test.cpp)
+    target_include_directories(unison_json_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MINGW)
+        target_compile_options(unison_json_tests PRIVATE -Wall -Wextra)
+        target_link_options(unison_json_tests PRIVATE -static-libgcc -static-libstdc++)
+    endif()
+    add_test(NAME unison_json_tests COMMAND unison_json_tests)
+
+    add_executable(unison_presenter_tests tests/SyncPresenter_test.cpp)
+    target_link_libraries(unison_presenter_tests PRIVATE unison_gui_core)
+    if(MINGW)
+        target_compile_options(unison_presenter_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME unison_presenter_tests COMMAND unison_presenter_tests)
+
+    add_executable(unison_view_tests tests/VeloSyncView_test.cpp)
+    target_link_libraries(unison_view_tests PRIVATE unison_gui_view)
+    target_include_directories(unison_view_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/external/veloUI/tests/support)
+    velo_copy_runtime_dlls(unison_view_tests)
+    if(MINGW)
+        target_compile_options(unison_view_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME unison_view_tests COMMAND unison_view_tests)
+
+    add_executable(unison_engine_ipc_tests tests/EngineProcess_test.cpp)
+    target_link_libraries(unison_engine_ipc_tests PRIVATE unison_gui_core)
+    if(MINGW)
+        target_compile_options(unison_engine_ipc_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME unison_engine_ipc_tests COMMAND unison_engine_ipc_tests)
+endif()
