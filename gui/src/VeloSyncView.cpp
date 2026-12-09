@@ -114,7 +114,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
 
                 <!-- Parallel Spreadsheet Panes + Central Checkbox/Arrow Column -->
                 <Border row="1" background="card" borderbrush="card" cornerradius="6" padding="1">
-                    <Grid columns="*,108,*" columnspacing="0">
+                    <Grid columns="*,2,108,2,*" columnspacing="0">
                         <ListView id="lvLeft" column="0" compact="true" gridlines="true" vscroll="hidden"
                                   hscroll="auto">
                             <ListViewColumn header="Relative Path" width="145" minwidth="60" />
@@ -123,13 +123,17 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                             <ListViewColumn header="Modified" width="118" minwidth="70" />
                         </ListView>
 
-                        <ListView id="lvCenter" column="1" compact="true" gridlines="true" vscroll="hidden"
+                        <PaneDivider column="1" />
+
+                        <ListView id="lvCenter" column="2" compact="true" gridlines="true" vscroll="hidden"
                                   hscroll="disabled">
                             <ListViewColumn header="Action" width="108" minwidth="96" align="center"
                                             resizable="false" />
                         </ListView>
 
-                        <ListView id="lvRight" column="2" compact="true" gridlines="true" vscroll="auto"
+                        <PaneDivider column="3" />
+
+                        <ListView id="lvRight" column="4" compact="true" gridlines="true" vscroll="auto"
                                   hscroll="auto">
                             <ListViewColumn header="Relative Path" width="145" minwidth="60" />
                             <ListViewColumn header="Right Name" width="165" minwidth="70" />
@@ -271,10 +275,35 @@ void drawArrowSymbol(SDL_Renderer* r, const SDL_Rect& box, bool right, bool doub
     }
 }
 
+// Crisp vertical structural separator between the 3 main panes (Left | Action | Right)
+class PaneDivider : public velo::Widget {
+public:
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const SDL_Color& col = ctx.theme.menuBarLine;
+        SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ctx.renderer, col.r, col.g, col.b, col.a);
+        velo::fillRect(ctx.renderer, bounds);
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        return {velo::scaled(2, ctx.scale), 0};
+    }
+};
+
+void registerPaneDivider() {
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
+    velo::UIFactory::registerElement(
+        "PaneDivider", [] { return std::make_unique<PaneDivider>(); }, velo::ElementContent::None);
+}
+
 } // namespace
 
 VeloSyncView::VeloSyncView(velo::Application& app)
-    : app_(app), window_(app.createWindow(kMainWindowMarkup)) {
+    : app_(app), window_((registerPaneDivider(), app.createWindow(kMainWindowMarkup))) {
     bindWidgets();
     wireEvents();
     configureDualPanes();
