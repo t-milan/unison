@@ -51,23 +51,25 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
     <Grid rows="auto,*,auto" padding="10" rowspacing="8">
         <!-- Row 0: Prominent FreeFileSync-style Top Toolbar -->
         <Border row="0" background="card" borderbrush="card" cornerradius="6" padding="10,8">
-            <Grid columns="auto,auto,auto,*,auto,auto,auto" columnspacing="8">
-                <Button id="btnCompare" column="0" text="Compare" width="144" height="38" enabled="false"
+            <Grid columns="auto,auto,auto,auto,*,auto,auto,auto" columnspacing="8">
+                <Button id="btnCompare" column="0" text="Compare" width="138" height="38" enabled="false"
                         valign="center" tooltip="Compare all configured folder pairs (F5)" />
                 <IconButton id="btnSettings" column="1" iconsize="18" monochrome="true" valign="center"
-                            tooltip="Synchronization settings (F8)" />
+                            tooltip="Synchronization settings and mode (F8)" />
                 <IconButton id="btnFilter" column="2" iconsize="18" monochrome="true" valign="center"
                             tooltip="Exclude and include filter rules (F7)" />
-                <TextBox id="txtSearch" column="4" width="210" placeholder="Filter visible paths..." valign="center" />
-                <Button id="btnSync" column="5" text="Synchronize" width="160" height="38" default="true"
+                <Label id="lblModeBadge" column="3" text="Two-way" style="captionstrong" color="secondary"
+                       valign="center" />
+                <TextBox id="txtSearch" column="5" width="210" placeholder="Filter visible paths..." valign="center" />
+                <Button id="btnSync" column="6" text="Synchronize" width="160" height="38" default="true"
                         enabled="false" valign="center" tooltip="Start synchronization (F9)" />
-                <Button id="btnAbort" column="6" text="Abort" width="88" height="38" enabled="false"
+                <Button id="btnAbort" column="7" text="Abort" width="88" height="38" enabled="false"
                         valign="center" tooltip="Cancel active synchronization" />
             </Grid>
         </Border>
 
         <!-- Row 1: Left Sidebar (Configuration + Overview) | Resizable Splitter | Right Dual-Pane Workspace -->
-        <Grid row="1" columns="245,auto,*" columnspacing="0">
+        <Grid row="1" columns="268,auto,*" columnspacing="0">
             <!-- Left Sidebar -->
             <Grid column="0" rows="*,auto,*" rowspacing="0">
                 <!-- Configuration Panel -->
@@ -85,61 +87,76 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                                         enabled="false" tooltip="Delete selected configuration" />
                         </Grid>
                         <ListView id="lvConfigs" row="1" compact="true" singleselect="true" hscroll="disabled">
-                            <ListViewColumn header="Saved Jobs" width="205" minwidth="100" />
+                            <ListViewColumn header="Saved Jobs" width="230" minwidth="100" />
                         </ListView>
                     </Grid>
                 </Border>
 
                 <GridSplitter row="1" resizedirection="rows" minsize="110" maxsize="440" />
 
-                <!-- Overview Panel -->
+                <!-- Multi-Column Overview Panel (% | Folder | Items | Size) -->
                 <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="8">
                     <Grid rows="auto,*" rowspacing="6">
                         <Label row="0" text="Overview" style="captionstrong" valign="center" />
-                        <ScrollViewer row="1" vscroll="auto" hscroll="auto">
-                            <TreeView id="treeOverview" compact="true" />
-                        </ScrollViewer>
+                        <ListView id="lvOverview" row="1" compact="true" singleselect="true" hscroll="auto">
+                            <ListViewColumn header="%" width="46" minwidth="38" align="center" />
+                            <ListViewColumn header="Folder" width="98" minwidth="56" />
+                            <ListViewColumn header="Items" width="40" minwidth="32" align="right" />
+                            <ListViewColumn header="Size" width="58" minwidth="44" align="right" />
+                        </ListView>
                     </Grid>
                 </Border>
             </Grid>
 
-            <GridSplitter column="1" resizedirection="columns" minsize="170" maxsize="420" />
+            <GridSplitter column="1" resizedirection="columns" minsize="200" maxsize="440" />
 
-            <!-- Main Workspace: Folder Pairs + Parallel Dual-Pane File Lists -->
+            <!-- Main Workspace: Folder Pairs + Parallel Dual-Pane File Lists + Per-Side Summary Footer -->
             <Grid column="2" rows="auto,*" rowspacing="8">
                 <!-- Folder Selection Pairs -->
                 <Border row="0" background="card" borderbrush="card" cornerradius="6" padding="8,6">
                     <StackPanel id="pnlPairs" orientation="vertical" padding="0" spacing="6" />
                 </Border>
 
-                <!-- Parallel Spreadsheet Panes + Central Checkbox/Arrow Column -->
+                <!-- Parallel Spreadsheet Panes + Central Checkbox/Reason/Arrow Column + Footer Summary -->
                 <Border row="1" background="card" borderbrush="card" cornerradius="6" padding="1">
-                    <Grid columns="*,2,108,2,*" columnspacing="0">
-                        <ListView id="lvLeft" column="0" compact="true" gridlines="true" vscroll="hidden"
-                                  hscroll="auto">
-                            <ListViewColumn header="Relative Path" width="145" minwidth="60" />
-                            <ListViewColumn header="Left Name" width="165" minwidth="70" />
-                            <ListViewColumn header="Size" width="76" minwidth="50" align="right" />
-                            <ListViewColumn header="Modified" width="118" minwidth="70" />
-                        </ListView>
+                    <Grid rows="*,auto" rowspacing="0">
+                        <Grid row="0" columns="*,2,116,2,*" columnspacing="0">
+                            <ListView id="lvLeft" column="0" compact="true" gridlines="true" vscroll="hidden"
+                                      hscroll="auto">
+                                <ListViewColumn header="Relative Path" width="242" minwidth="90" />
+                                <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
+                                <ListViewColumn header="Modified" width="106" minwidth="68" />
+                            </ListView>
 
-                        <PaneDivider column="1" />
+                            <PaneDivider column="1" />
 
-                        <ListView id="lvCenter" column="2" compact="true" gridlines="true" vscroll="hidden"
-                                  hscroll="disabled">
-                            <ListViewColumn header="Action" width="108" minwidth="96" align="center"
-                                            resizable="false" />
-                        </ListView>
+                            <ListView id="lvCenter" column="2" compact="true" gridlines="true" vscroll="hidden"
+                                      hscroll="disabled">
+                                <ListViewColumn header="Action" width="116" minwidth="104" align="center"
+                                                resizable="false" />
+                            </ListView>
 
-                        <PaneDivider column="3" />
+                            <PaneDivider column="3" />
 
-                        <ListView id="lvRight" column="4" compact="true" gridlines="true" vscroll="auto"
-                                  hscroll="auto">
-                            <ListViewColumn header="Relative Path" width="145" minwidth="60" />
-                            <ListViewColumn header="Right Name" width="165" minwidth="70" />
-                            <ListViewColumn header="Size" width="76" minwidth="50" align="right" />
-                            <ListViewColumn header="Modified" width="118" minwidth="70" />
-                        </ListView>
+                            <ListView id="lvRight" column="4" compact="true" gridlines="true" vscroll="auto"
+                                      hscroll="auto">
+                                <ListViewColumn header="Relative Path" width="242" minwidth="90" />
+                                <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
+                                <ListViewColumn header="Modified" width="106" minwidth="68" />
+                            </ListView>
+                        </Grid>
+
+                        <!-- FreeFileSync-style per-side folder/file/size summary bar -->
+                        <Border row="1" background="card" borderbrush="card" padding="10,4">
+                            <Grid columns="*,auto,*" columnspacing="12">
+                                <Label id="lblFooterLeft" column="0" text="" style="caption" color="secondary"
+                                       halign="center" valign="center" />
+                                <Label id="lblFooterCenter" column="1" text="" style="captionstrong" color="secondary"
+                                       halign="center" valign="center" />
+                                <Label id="lblFooterRight" column="2" text="" style="caption" color="secondary"
+                                       halign="center" valign="center" />
+                            </Grid>
+                        </Border>
                     </Grid>
                 </Border>
             </Grid>
@@ -190,13 +207,18 @@ constexpr std::string_view kSaveConfigDialogMarkup = R"xaml(
 )xaml";
 
 constexpr std::string_view kSettingsDialogMarkup = R"xaml(
-<Window title="Synchronization Settings" width="440" height="280" resizable="false">
-    <Grid rows="auto,auto,auto,auto,*,auto" padding="20" rowspacing="10">
-        <Label row="0" text="Safety and Reconciliation" style="bodystrong" />
-        <CheckBox id="chkBigDel" row="1" text="Confirm before large deletions (root emptied)" checked="true" />
-        <CheckBox id="chkConfirmMerge" row="2" text="Confirm merge results before committing" checked="false" />
-        <CheckBox id="chkAutoAccept" row="3" text="Auto-accept non-conflicting actions" checked="false" />
-        <StackPanel row="5" orientation="horizontal" halign="right" padding="0" spacing="8">
+<Window title="Synchronization Settings" width="480" height="400" resizable="false">
+    <Grid rows="auto,auto,auto,auto,auto,auto,auto,auto,*,auto" padding="20" rowspacing="9">
+        <Label row="0" text="Synchronization Mode" style="bodystrong" />
+        <ComboBox id="cmbSyncMode" row="1" placeholder="Select synchronization mode" />
+        <Label row="2" text="Compare and Archive" style="bodystrong" />
+        <CheckBox id="chkSyncTimes" row="3" text="Synchronize file modification times (times = true)" checked="false" />
+        <CheckBox id="chkIgnoreArchives" row="4" text="Ignore saved Unison archive (treat as first-time sync)" checked="false" />
+        <Label row="5" text="Safety and Reconciliation" style="bodystrong" />
+        <CheckBox id="chkBigDel" row="6" text="Confirm before large deletions (root emptied)" checked="true" />
+        <CheckBox id="chkConfirmMerge" row="7" text="Confirm merge results before committing" checked="false" />
+        <CheckBox id="chkAutoAccept" row="8" text="Auto-accept non-conflicting actions" checked="false" />
+        <StackPanel row="9" orientation="horizontal" halign="right" padding="0" spacing="8">
             <Button id="dlgSetCancel" text="Cancel" width="90" height="32" cancel="true" />
             <Button id="dlgSetOk" text="Apply" width="96" height="32" default="true" />
         </StackPanel>
@@ -242,37 +264,144 @@ constexpr std::string_view kDiffDialogMarkup = R"xaml(
 </Window>
 )xaml";
 
-// Draw a crisp directional arrow inside rect
-void drawThickLine(SDL_Renderer* r, int x1, int y1, int x2, int y2, int thickness) {
-    for (int d = -(thickness / 2); d <= thickness / 2; ++d) {
-        if (std::abs(x2 - x1) >= std::abs(y2 - y1)) {
-            velo::drawLine(r, x1, y1 + d, x2, y2 + d);
-        } else {
-            velo::drawLine(r, x1 + d, y1, x2 + d, y2);
+void drawClippedText(const velo::RenderContext& ctx, TTF_Font* font, std::string_view text, SDL_Color color,
+                     const SDL_Rect& rect, bool centerHoriz = false) {
+    if (!font || text.empty() || rect.w <= 2 || rect.h <= 2) return;
+    auto* eng = ctx.activeTextEngine();
+    if (!eng) return;
+
+    int tw = 0, th = 0;
+    if (!eng->prepareScratch(font, font, text, color, tw, th)) return;
+
+    const bool hadClip = SDL_RenderClipEnabled(ctx.renderer);
+    SDL_Rect prevClip{};
+    if (hadClip) SDL_GetRenderClipRect(ctx.renderer, &prevClip);
+
+    SDL_Rect clip = rect;
+    if (hadClip) {
+        if (!SDL_GetRectIntersection(&prevClip, &rect, &clip)) return;
+    }
+    SDL_SetRenderClipRect(ctx.renderer, &clip);
+
+    const int tx = centerHoriz ? (rect.x + (rect.w - tw) / 2) : rect.x;
+    const int ty = rect.y + (rect.h - th) / 2;
+    eng->drawScratch(font, font, text, color, tx, ty);
+
+    SDL_SetRenderClipRect(ctx.renderer, hadClip ? &prevClip : nullptr);
+}
+
+void drawFilledArrow(SDL_Renderer* r, const SDL_Rect& box, bool right, SDL_Color color, float scale) {
+    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a);
+    const int cy   = box.y + box.h / 2;
+    const int head = std::max(3, velo::scaled(4, scale));
+    const int shH  = std::max(2, velo::scaled(3, scale));
+    const int xL   = box.x;
+    const int xR   = box.x + box.w;
+    if (xR <= xL + head + 1) return;
+
+    if (right) {
+        velo::fillRect(r, {xL, cy - shH / 2, (xR - head) - xL + 1, shH});
+        for (int i = 0; i <= head; ++i) {
+            int halfH = head - i;
+            velo::fillRect(r, {xR - head + i, cy - halfH, 1, halfH * 2 + 1});
+        }
+    } else {
+        velo::fillRect(r, {xL + head, cy - shH / 2, xR - (xL + head), shH});
+        for (int i = 0; i <= head; ++i) {
+            int halfH = i;
+            velo::fillRect(r, {xL + i, cy - halfH, 1, halfH * 2 + 1});
         }
     }
 }
 
-void drawArrowSymbol(SDL_Renderer* r, const SDL_Rect& box, bool right, bool doubleHead, SDL_Color color, float scale) {
+void drawPlusBadge(SDL_Renderer* r, int cx, int cy, int arm, int th, SDL_Color color) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a);
-    const int cy   = box.y + box.h / 2;
-    const int padX = velo::scaled(5, scale);
-    const int head = velo::scaled(4, scale);
-    const int xL   = box.x + padX;
-    const int xR   = box.x + box.w - padX;
-    const int th   = std::max(1, velo::scaled(2, scale));
-    if (xR <= xL + head) return;
+    velo::fillRect(r, {cx - arm, cy - th / 2, arm * 2 + 1, th});
+    velo::fillRect(r, {cx - th / 2, cy - arm, th, arm * 2 + 1});
+}
 
-    drawThickLine(r, xL, cy, xR, cy, th);
-    if (right || doubleHead) {
-        drawThickLine(r, xR - head, cy - head, xR, cy, th);
-        drawThickLine(r, xR - head, cy + head, xR, cy, th);
+void drawCompareReasonIcon(SDL_Renderer* r, const SDL_Rect& box, CompareReason reason, bool dark, float scale) {
+    const int w   = std::max(4, velo::scaled(6, scale));
+    const int h   = std::max(7, velo::scaled(9, scale));
+    const int gap = std::max(2, velo::scaled(3, scale));
+    const int cx  = box.x + box.w / 2;
+    const int cy  = box.y + box.h / 2;
+    const SDL_Rect rL{cx - gap / 2 - w, cy - h / 2, w, h};
+    const SDL_Rect rR{cx + (gap + 1) / 2, cy - h / 2, w, h};
+
+    const SDL_Color mutedFill   = dark ? SDL_Color{160, 165, 175, 130} : SDL_Color{120, 130, 145, 160};
+    const SDL_Color ghostBorder = dark ? SDL_Color{120, 125, 135, 100} : SDL_Color{170, 175, 185, 160};
+    const SDL_Color green       = dark ? SDL_Color{108, 203, 95, 255} : SDL_Color{16, 124, 16, 255};
+    const SDL_Color blue        = dark ? SDL_Color{96, 205, 255, 255} : SDL_Color{0, 103, 192, 255};
+    const SDL_Color red         = dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255};
+    const SDL_Color amber       = dark ? SDL_Color{252, 210, 40, 255} : SDL_Color{196, 110, 0, 255};
+
+    auto drawDoc = [&](const SDL_Rect& rc, SDL_Color fill, bool hollow) {
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        if (hollow) {
+            SDL_SetRenderDrawColor(r, ghostBorder.r, ghostBorder.g, ghostBorder.b, ghostBorder.a);
+            velo::drawRect(r, rc);
+        } else {
+            SDL_SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a);
+            velo::fillRect(r, rc);
+        }
+    };
+
+    switch (reason) {
+    case CompareReason::LeftOnly:
+        drawDoc(rL, green, false);
+        drawDoc(rR, ghostBorder, true);
+        break;
+    case CompareReason::RightOnly:
+        drawDoc(rL, ghostBorder, true);
+        drawDoc(rR, blue, false);
+        break;
+    case CompareReason::DeletedLeft:
+        velo::drawGlyph(r, velo::Glyph::Cross, rL, red);
+        drawDoc(rR, mutedFill, false);
+        break;
+    case CompareReason::DeletedRight:
+        drawDoc(rL, mutedFill, false);
+        velo::drawGlyph(r, velo::Glyph::Cross, rR, red);
+        break;
+    case CompareReason::ModifiedLeft:
+        drawDoc(rL, green, false);
+        drawDoc(rR, mutedFill, false);
+        break;
+    case CompareReason::ModifiedRight:
+        drawDoc(rL, mutedFill, false);
+        drawDoc(rR, blue, false);
+        break;
+    case CompareReason::Conflict:
+        drawDoc(rL, amber, false);
+        drawDoc(rR, amber, false);
+        break;
+    case CompareReason::Error:
+        velo::drawGlyph(r, velo::Glyph::Cross, rL, red);
+        velo::drawGlyph(r, velo::Glyph::Cross, rR, red);
+        break;
+    case CompareReason::Unknown:
+    default:
+        break;
     }
-    if (!right || doubleHead) {
-        drawThickLine(r, xL + head, cy - head, xL, cy, th);
-        drawThickLine(r, xL + head, cy + head, xL, cy, th);
+}
+
+std::string formatSideFooter(int dirs, int files, int64_t bytes) {
+    if (dirs == 0 && files == 0) return "0 items";
+    std::ostringstream oss;
+    if (dirs > 0) {
+        oss << dirs << (dirs == 1 ? " folder" : " folders");
+        if (files > 0) oss << ", ";
     }
+    if (files > 0) {
+        oss << files << (files == 1 ? " file" : " files");
+    }
+    if (bytes > 0) {
+        oss << " (" << formatBytes(bytes) << ")";
+    }
+    return oss.str();
 }
 
 // Crisp vertical structural separator between the 3 main panes (Left | Action | Right)
@@ -307,6 +436,8 @@ VeloSyncView::VeloSyncView(velo::Application& app)
     bindWidgets();
     wireEvents();
     configureDualPanes();
+    configureOverviewList();
+    updateModeIndicators();
 }
 
 std::shared_ptr<velo::Image> VeloSyncView::tryLoadIcon(const char* relativePath) const {
@@ -318,24 +449,28 @@ std::shared_ptr<velo::Image> VeloSyncView::tryLoadIcon(const char* relativePath)
 }
 
 void VeloSyncView::bindWidgets() {
-    btnCompare_  = window_.getById<velo::Button>("btnCompare");
-    btnSettings_ = window_.getById<velo::IconButton>("btnSettings");
-    btnFilter_   = window_.getById<velo::IconButton>("btnFilter");
-    txtSearch_   = window_.getById<velo::TextBox>("txtSearch");
-    btnSync_     = window_.getById<velo::Button>("btnSync");
-    btnAbort_    = window_.getById<velo::Button>("btnAbort");
+    btnCompare_   = window_.getById<velo::Button>("btnCompare");
+    btnSettings_  = window_.getById<velo::IconButton>("btnSettings");
+    btnFilter_    = window_.getById<velo::IconButton>("btnFilter");
+    lblModeBadge_ = window_.getById<velo::Label>("lblModeBadge");
+    txtSearch_    = window_.getById<velo::TextBox>("txtSearch");
+    btnSync_      = window_.getById<velo::Button>("btnSync");
+    btnAbort_     = window_.getById<velo::Button>("btnAbort");
 
     btnCfgNew_    = window_.getById<velo::IconButton>("btnCfgNew");
     btnCfgOpen_   = window_.getById<velo::IconButton>("btnCfgOpen");
     btnCfgSave_   = window_.getById<velo::IconButton>("btnCfgSave");
     btnCfgDelete_ = window_.getById<velo::IconButton>("btnCfgDelete");
     lvConfigs_    = window_.getById<velo::ListView>("lvConfigs");
-    treeOverview_ = window_.getById<velo::TreeView>("treeOverview");
+    lvOverview_   = window_.getById<velo::ListView>("lvOverview");
 
-    pnlPairs_ = window_.getById<velo::StackPanel>("pnlPairs");
-    lvLeft_   = window_.getById<velo::ListView>("lvLeft");
-    lvCenter_ = window_.getById<velo::ListView>("lvCenter");
-    lvRight_  = window_.getById<velo::ListView>("lvRight");
+    pnlPairs_        = window_.getById<velo::StackPanel>("pnlPairs");
+    lvLeft_          = window_.getById<velo::ListView>("lvLeft");
+    lvCenter_        = window_.getById<velo::ListView>("lvCenter");
+    lvRight_         = window_.getById<velo::ListView>("lvRight");
+    lblFooterLeft_   = window_.getById<velo::Label>("lblFooterLeft");
+    lblFooterCenter_ = window_.getById<velo::Label>("lblFooterCenter");
+    lblFooterRight_  = window_.getById<velo::Label>("lblFooterRight");
 
     btnFilterLtoR_     = window_.getById<velo::Button>("btnFilterLtoR");
     btnFilterRtoL_     = window_.getById<velo::Button>("btnFilterRtoL");
@@ -477,16 +612,7 @@ void VeloSyncView::wireEvents() {
         };
     }
 
-    // Overview folder tree
-    if (treeOverview_) {
-        treeOverview_->onSelectionChanged = [this]() {
-            if (updatingOverview_ || !onOverviewFolderSelected) return;
-            auto* sel = treeOverview_->selectedItem();
-            if (!sel) return;
-            auto it = overviewKeys_.find(sel);
-            if (it != overviewKeys_.end()) onOverviewFolderSelected(it->second);
-        };
-    }
+    // Overview folder selection handled in configureOverviewList()
 
     // Search + bottom view filter toggle buttons
     auto emitFilters = [this]() {
@@ -550,25 +676,31 @@ void VeloSyncView::configureDualPanes() {
     attachContextMenu(lvCenter_);
     attachContextMenu(lvRight_);
 
-    // Left spreadsheet pane
+    // Left spreadsheet pane (Col 0 = grouped Relative Path w/ icon, Col 1 = Size, Col 2 = Modified)
     if (lvLeft_) {
         lvLeft_->cellText = [this](size_t row, int col) -> std::string_view {
             if (row >= rows_.size() || !rows_[row].leftExists) return {};
             const auto& r = rows_[row];
             switch (col) {
-            case 0: return r.leftRelDir;
-            case 1: return r.leftName;
-            case 2: return r.leftSize;
-            case 3: return r.leftDate;
+            case 0: return r.leftName;
+            case 1: return r.leftSize;
+            case 2: return r.leftDate;
             default: return {};
             }
+        };
+        lvLeft_->cellRender = [this](const velo::ListView::CellDraw& draw) {
+            if (draw.column == 0) return renderPathCell(draw, true);
+            return false;
         };
         lvLeft_->cellStyle = [this](size_t row, int) {
             velo::ListView::CellStyle st;
             if (row < rows_.size()) {
                 const auto& r = rows_[row];
                 st.dimmed     = r.dimmed || !r.leftExists;
-                if (r.leftExists && r.leftTint != RowVisualKind::Normal) {
+                if (r.isFolderHeader) {
+                    const bool dark = window_.theme().isDark;
+                    st.background   = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 12};
+                } else if (r.leftExists && r.leftTint != RowVisualKind::Normal) {
                     st.background = tintForKind(r.leftTint);
                 }
             }
@@ -583,10 +715,18 @@ void VeloSyncView::configureDualPanes() {
         lvLeft_->onItemInvoked      = [this](size_t row) { if (onDiffItem) onDiffItem(row); };
     }
 
-    // Center interactive Checkbox + Colored Directional Arrow pane
+    // Center interactive Checkbox + Comparison Reason + Colored Directional Arrow pane
     if (lvCenter_) {
         lvCenter_->cellRender = [this](const velo::ListView::CellDraw& draw) {
             return renderCenterActionCell(draw);
+        };
+        lvCenter_->cellStyle = [this](size_t row, int) {
+            velo::ListView::CellStyle st;
+            if (row < rows_.size() && rows_[row].isFolderHeader) {
+                const bool dark = window_.theme().isDark;
+                st.background   = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 12};
+            }
+            return st;
         };
         lvCenter_->rowToolTip = [this](size_t row) -> std::string_view {
             return row < rows_.size() ? std::string_view(rows_[row].tooltip) : std::string_view{};
@@ -594,7 +734,7 @@ void VeloSyncView::configureDualPanes() {
         lvCenter_->onItemPressed = [this](const velo::ListView::ItemPress& press) {
             if (press.row >= rows_.size()) return false;
             SDL_Rect cell = lvCenter_->cellRect(press.row, 0);
-            int splitX    = cell.x + (cell.w * 36) / 100;
+            int splitX    = cell.x + (cell.w * 28) / 100;
             if (press.at.x < splitX) {
                 if (onToggleItemCheck) onToggleItemCheck(press.row);
             } else {
@@ -613,19 +753,25 @@ void VeloSyncView::configureDualPanes() {
             if (row >= rows_.size() || !rows_[row].rightExists) return {};
             const auto& r = rows_[row];
             switch (col) {
-            case 0: return r.rightRelDir;
-            case 1: return r.rightName;
-            case 2: return r.rightSize;
-            case 3: return r.rightDate;
+            case 0: return r.rightName;
+            case 1: return r.rightSize;
+            case 2: return r.rightDate;
             default: return {};
             }
+        };
+        lvRight_->cellRender = [this](const velo::ListView::CellDraw& draw) {
+            if (draw.column == 0) return renderPathCell(draw, false);
+            return false;
         };
         lvRight_->cellStyle = [this](size_t row, int) {
             velo::ListView::CellStyle st;
             if (row < rows_.size()) {
                 const auto& r = rows_[row];
                 st.dimmed     = r.dimmed || !r.rightExists;
-                if (r.rightExists && r.rightTint != RowVisualKind::Normal) {
+                if (r.isFolderHeader) {
+                    const bool dark = window_.theme().isDark;
+                    st.background   = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 12};
+                } else if (r.rightExists && r.rightTint != RowVisualKind::Normal) {
                     st.background = tintForKind(r.rightTint);
                 }
             }
@@ -638,6 +784,49 @@ void VeloSyncView::configureDualPanes() {
         lvRight_->onSelectionChanged = [this]() { syncSelectionFrom(lvRight_); };
         lvRight_->onHeaderClicked    = [this](int col) { if (onHeaderClicked) onHeaderClicked(2, col); };
         lvRight_->onItemInvoked      = [this](size_t row) { if (onDiffItem) onDiffItem(row); };
+    }
+}
+
+void VeloSyncView::configureOverviewList() {
+    if (!lvOverview_) return;
+    lvOverview_->cellText = [this](size_t row, int col) -> std::string_view {
+        if (row >= overviewRows_.size()) return {};
+        const auto& o = overviewRows_[row];
+        switch (col) {
+        case 0: return o.pctText;
+        case 1: return o.name;
+        case 2: return o.itemsText;
+        case 3: return o.sizeText;
+        default: return {};
+        }
+    };
+    lvOverview_->cellRender = [this](const velo::ListView::CellDraw& draw) {
+        if (draw.column == 0 || draw.column == 1) return renderOverviewCell(draw);
+        return false;
+    };
+    lvOverview_->rowToolTip = [this](size_t row) -> std::string_view {
+        if (row >= overviewRows_.size()) return {};
+        return overviewRows_[row].name;
+    };
+    lvOverview_->onSelectionChanged = [this]() {
+        if (updatingOverview_ || !onOverviewFolderSelected) return;
+        const auto& ranges = lvOverview_->selectedRanges();
+        if (!ranges.empty() && ranges.front().first < overviewRows_.size()) {
+            onOverviewFolderSelected(overviewRows_[ranges.front().first].key);
+        }
+    };
+}
+
+void VeloSyncView::updateModeIndicators() {
+    if (lblModeBadge_) {
+        std::string txt = syncModeLabel(settings_.syncMode);
+        if (settings_.syncTimes) txt += "  |  Times";
+        if (settings_.ignoreArchives) txt += "  |  No archive";
+        lblModeBadge_->setText(txt);
+    }
+    if (btnSync_) {
+        std::string tip = std::string("Start synchronization (F9) — ") + syncModeLabel(settings_.syncMode);
+        btnSync_->setToolTip(tip);
     }
 }
 
@@ -667,6 +856,101 @@ void VeloSyncView::syncSelectionFrom(velo::ListView* source) {
     if (onSelectionChanged) onSelectionChanged(selectedVisibleRows());
 }
 
+bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const {
+    if (draw.row >= rows_.size()) return false;
+    const DualPaneRow& r = rows_[draw.row];
+    const float sc       = draw.ctx.scale;
+    const int iconPx     = velo::scaled(15, sc);
+    const int indentPx   = velo::scaled(6 + r.indentDepth * 18, sc);
+    const int cy         = draw.rect.y + draw.rect.h / 2;
+
+    const bool exists            = isLeft ? r.leftExists : r.rightExists;
+    const bool otherExists       = isLeft ? r.rightExists : r.leftExists;
+    const std::string& name      = isLeft ? r.leftName : r.rightName;
+    const std::string& type      = isLeft ? r.leftType : r.rightType;
+    const std::string& otherName = isLeft ? r.rightName : r.leftName;
+    const std::string& otherType = isLeft ? r.rightType : r.leftType;
+
+    // Draw crisp native file/folder icon (or faint ghost icon on empty target side like FreeFileSync)
+    const int iconX = draw.rect.x + indentPx;
+    const SDL_Rect iconRect{iconX, cy - iconPx / 2, iconPx, iconPx};
+
+    if (exists) {
+        if (auto img = shellIcons_.iconFor(type, name)) {
+            img->draw(draw.ctx.renderer, iconRect, r.dimmed ? 120 : 255);
+        }
+        TTF_Font* font = nullptr;
+        if (r.isFolderHeader && draw.ctx.styleFonts) {
+            font = draw.ctx.styleFonts(velo::TextStyle::CaptionStrong);
+        }
+        if (!font) font = draw.ctx.captionFont ? draw.ctx.captionFont : draw.ctx.font;
+
+        SDL_Color textColor = (r.dimmed || !draw.enabled) ? draw.ctx.theme.textDisabled : draw.ctx.theme.textPrimary;
+        const int textX     = iconX + iconPx + velo::scaled(5, sc);
+        const int textW     = (draw.rect.x + draw.rect.w - velo::scaled(4, sc)) - textX;
+        if (textW > 4) {
+            drawClippedText(draw.ctx, font, name, textColor, {textX, draw.rect.y, textW, draw.rect.h}, false);
+        }
+    } else if (otherExists) {
+        // Faint ghost placeholder icon aligned horizontally with the opposite side
+        if (auto img = shellIcons_.iconFor(otherType, otherName)) {
+            img->draw(draw.ctx.renderer, iconRect, 68);
+        }
+    }
+    return true;
+}
+
+bool VeloSyncView::renderOverviewCell(const velo::ListView::CellDraw& draw) const {
+    if (draw.row >= overviewRows_.size()) return false;
+    const OverviewRow& o = overviewRows_[draw.row];
+    const float sc       = draw.ctx.scale;
+    const auto& theme    = draw.ctx.theme;
+    const bool dark      = theme.isDark;
+    TTF_Font* font       = draw.ctx.captionFont ? draw.ctx.captionFont : draw.ctx.font;
+
+    if (draw.column == 0) {
+        // FreeFileSync-style inline percentage bar
+        const int padX = velo::scaled(3, sc);
+        const int padY = velo::scaled(2, sc);
+        const SDL_Rect bar{draw.rect.x + padX, draw.rect.y + padY, std::max(4, draw.rect.w - padX * 2),
+                           std::max(4, draw.rect.h - padY * 2)};
+        SDL_SetRenderDrawBlendMode(draw.ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_Color trackBg  = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 10};
+        SDL_Color trackBdr = dark ? SDL_Color{255, 255, 255, 40} : SDL_Color{0, 0, 0, 32};
+        velo::fillRoundedRectWithBorder(draw.ctx.renderer, bar, velo::scaled(2, sc), trackBg, trackBdr, 1);
+
+        int fillW = static_cast<int>(std::round(static_cast<double>(bar.w - 2) * std::clamp(o.sizePercent / 100.0, 0.0, 1.0)));
+        if (fillW > 0) {
+            SDL_Color fillCol = dark ? SDL_Color{96, 165, 250, 130} : SDL_Color{146, 168, 240, 185};
+            SDL_SetRenderDrawColor(draw.ctx.renderer, fillCol.r, fillCol.g, fillCol.b, fillCol.a);
+            velo::fillRect(draw.ctx.renderer, {bar.x + 1, bar.y + 1, fillW, std::max(1, bar.h - 2)});
+        }
+        drawClippedText(draw.ctx, font, o.pctText, theme.textPrimary, bar, true);
+        return true;
+    }
+
+    if (draw.column == 1) {
+        // Indented folder/file icon + name
+        const int iconPx   = velo::scaled(14, sc);
+        const int indentPx = velo::scaled(4 + o.depth * 10, sc);
+        const int cy       = draw.rect.y + draw.rect.h / 2;
+        const int iconX    = draw.rect.x + indentPx;
+        auto img           = o.isFilesGroup ? shellIcons_.genericFileIcon() : shellIcons_.folderIcon();
+        if (img) img->draw(draw.ctx.renderer, {iconX, cy - iconPx / 2, iconPx, iconPx}, 255);
+
+        TTF_Font* nameFont = font;
+        if (o.isRoot && draw.ctx.styleFonts) nameFont = draw.ctx.styleFonts(velo::TextStyle::CaptionStrong);
+        const int textX = iconX + iconPx + velo::scaled(4, sc);
+        const int textW = (draw.rect.x + draw.rect.w - velo::scaled(2, sc)) - textX;
+        if (textW > 4) {
+            drawClippedText(draw.ctx, nameFont, o.name, theme.textPrimary, {textX, draw.rect.y, textW, draw.rect.h},
+                            false);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) const {
     if (draw.row >= rows_.size()) return false;
     const DualPaneRow& r   = rows_[draw.row];
@@ -676,9 +960,9 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     const bool dark        = theme.isDark;
     const int cy           = draw.rect.y + draw.rect.h / 2;
 
-    // 1. Left third: interactive Checkbox
+    // 1. Left slot: interactive Checkbox
     const int cbSize = velo::scaled(13, sc);
-    const SDL_Rect cb{draw.rect.x + velo::scaled(8, sc), cy - cbSize / 2, cbSize, cbSize};
+    const SDL_Rect cb{draw.rect.x + velo::scaled(7, sc), cy - cbSize / 2, cbSize, cbSize};
     if (r.checkable) {
         const int cbRad = velo::scaled(3, sc);
         if (r.checked) {
@@ -693,10 +977,18 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
         }
     }
 
-    // 2. Right two-thirds: colored directional arrow pill
-    const int pillX = cb.x + cb.w + velo::scaled(8, sc);
-    const int pillW = std::max(velo::scaled(24, sc), (draw.rect.x + draw.rect.w - velo::scaled(6, sc)) - pillX);
-    const int pillH = std::max(velo::scaled(14, sc), draw.rect.h - velo::scaled(4, sc));
+    // Synthetic folder group headers only show the group toggle checkbox
+    if (r.isSyntheticGroup) return true;
+
+    // 2. Middle slot: Comparison Reason micro-icon (shows WHY the item differs)
+    const int reasonX = cb.x + cb.w + velo::scaled(5, sc);
+    const int reasonW = velo::scaled(22, sc);
+    drawCompareReasonIcon(renderer, {reasonX, draw.rect.y, reasonW, draw.rect.h}, r.reason, dark, sc);
+
+    // 3. Right slot: Chunky FreeFileSync-style Sync Action pill
+    const int pillX   = reasonX + reasonW + velo::scaled(5, sc);
+    const int pillW   = std::max(velo::scaled(32, sc), (draw.rect.x + draw.rect.w - velo::scaled(6, sc)) - pillX);
+    const int pillH   = std::max(velo::scaled(14, sc), draw.rect.h - velo::scaled(4, sc));
     const SDL_Rect pill{pillX, cy - pillH / 2, pillW, pillH};
     const int pillRad = velo::scaled(3, sc);
 
@@ -706,26 +998,26 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     case SyncActionIcon::CopyRight:
     case SyncActionIcon::UpdateRight:
         fg = dark ? SDL_Color{108, 203, 95, 255} : SDL_Color{16, 124, 16, 255};
-        bg = dark ? SDL_Color{108, 203, 95, 36} : SDL_Color{16, 124, 16, 28};
+        bg = dark ? SDL_Color{108, 203, 95, 42} : SDL_Color{16, 124, 16, 30};
         break;
     case SyncActionIcon::CopyLeft:
     case SyncActionIcon::UpdateLeft:
         fg = dark ? SDL_Color{96, 205, 255, 255} : SDL_Color{0, 95, 184, 255};
-        bg = dark ? SDL_Color{96, 205, 255, 36} : SDL_Color{0, 95, 184, 28};
+        bg = dark ? SDL_Color{96, 205, 255, 42} : SDL_Color{0, 95, 184, 30};
         break;
     case SyncActionIcon::DeleteRight:
     case SyncActionIcon::DeleteLeft:
     case SyncActionIcon::Error:
         fg = dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255};
-        bg = dark ? SDL_Color{255, 120, 130, 38} : SDL_Color{196, 43, 28, 28};
+        bg = dark ? SDL_Color{255, 120, 130, 44} : SDL_Color{196, 43, 28, 30};
         break;
     case SyncActionIcon::Merge:
         fg = dark ? SDL_Color{76, 194, 176, 255} : SDL_Color{0, 130, 114, 255};
-        bg = dark ? SDL_Color{76, 194, 176, 36} : SDL_Color{0, 130, 114, 28};
+        bg = dark ? SDL_Color{76, 194, 176, 42} : SDL_Color{0, 130, 114, 30};
         break;
     case SyncActionIcon::Conflict:
         fg = dark ? SDL_Color{252, 210, 40, 255} : SDL_Color{184, 96, 0, 255};
-        bg = dark ? SDL_Color{252, 210, 40, 38} : SDL_Color{184, 96, 0, 32};
+        bg = dark ? SDL_Color{252, 210, 40, 44} : SDL_Color{184, 96, 0, 34};
         break;
     case SyncActionIcon::Excluded:
     case SyncActionIcon::None:
@@ -741,36 +1033,54 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     }
     if (bg.a > 0) velo::fillRoundedRect(renderer, pill, pillRad, bg);
 
+    const int padX = velo::scaled(6, sc);
+    const int plusArm = std::max(2, velo::scaled(3, sc));
+    const int plusTh  = std::max(1, velo::scaled(2, sc));
     switch (r.action) {
     case SyncActionIcon::CopyRight:
+        drawPlusBadge(renderer, pill.x + padX + plusArm, cy, plusArm, plusTh, fg);
+        drawFilledArrow(renderer,
+                        {pill.x + padX + plusArm * 2 + velo::scaled(4, sc), pill.y,
+                         pill.w - padX * 2 - plusArm * 2 - velo::scaled(4, sc), pill.h},
+                        true, fg, sc);
+        break;
     case SyncActionIcon::UpdateRight:
-        drawArrowSymbol(renderer, pill, true, false, fg, sc);
+        drawFilledArrow(renderer, {pill.x + padX, pill.y, pill.w - padX * 2, pill.h}, true, fg, sc);
         break;
     case SyncActionIcon::CopyLeft:
+        drawFilledArrow(renderer,
+                        {pill.x + padX, pill.y, pill.w - padX * 2 - plusArm * 2 - velo::scaled(4, sc), pill.h}, false,
+                        fg, sc);
+        drawPlusBadge(renderer, pill.x + pill.w - padX - plusArm, cy, plusArm, plusTh, fg);
+        break;
     case SyncActionIcon::UpdateLeft:
-        drawArrowSymbol(renderer, pill, false, false, fg, sc);
+        drawFilledArrow(renderer, {pill.x + padX, pill.y, pill.w - padX * 2, pill.h}, false, fg, sc);
         break;
     case SyncActionIcon::DeleteRight: {
-        SDL_Rect xBox{pill.x + velo::scaled(4, sc), cy - velo::scaled(4, sc), velo::scaled(8, sc), velo::scaled(8, sc)};
+        SDL_Rect xBox{pill.x + padX, cy - velo::scaled(4, sc), velo::scaled(8, sc), velo::scaled(8, sc)};
         velo::drawGlyph(renderer, velo::Glyph::Cross, xBox, fg);
-        SDL_Rect arrBox{pill.x + velo::scaled(13, sc), pill.y, pill.w - velo::scaled(13, sc), pill.h};
-        drawArrowSymbol(renderer, arrBox, true, false, fg, sc);
+        drawFilledArrow(renderer,
+                        {pill.x + padX + velo::scaled(11, sc), pill.y, pill.w - padX * 2 - velo::scaled(11, sc),
+                         pill.h},
+                        true, fg, sc);
         break;
     }
     case SyncActionIcon::DeleteLeft: {
-        SDL_Rect arrBox{pill.x, pill.y, pill.w - velo::scaled(13, sc), pill.h};
-        drawArrowSymbol(renderer, arrBox, false, false, fg, sc);
-        SDL_Rect xBox{pill.x + pill.w - velo::scaled(12, sc), cy - velo::scaled(4, sc), velo::scaled(8, sc),
+        drawFilledArrow(renderer,
+                        {pill.x + padX, pill.y, pill.w - padX * 2 - velo::scaled(11, sc), pill.h}, false, fg, sc);
+        SDL_Rect xBox{pill.x + pill.w - padX - velo::scaled(8, sc), cy - velo::scaled(4, sc), velo::scaled(8, sc),
                       velo::scaled(8, sc)};
         velo::drawGlyph(renderer, velo::Glyph::Cross, xBox, fg);
         break;
     }
-    case SyncActionIcon::Merge:
-        drawArrowSymbol(renderer, pill, true, true, fg, sc);
+    case SyncActionIcon::Merge: {
+        int halfW = (pill.w - padX * 2) / 2;
+        drawFilledArrow(renderer, {pill.x + padX, pill.y, halfW, pill.h}, false, fg, sc);
+        drawFilledArrow(renderer, {pill.x + padX + halfW, pill.y, halfW, pill.h}, true, fg, sc);
         break;
+    }
     case SyncActionIcon::Conflict:
     case SyncActionIcon::Error: {
-        // Draw crisp centered '!' or '?' indicator bar + dot
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, fg.a);
         const int cx = pill.x + pill.w / 2;
@@ -784,7 +1094,7 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     default: {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, fg.a);
-        const int pad = velo::scaled(10, sc);
+        const int pad = velo::scaled(14, sc);
         const int off = velo::scaled(2, sc);
         if (pill.w > pad * 2) {
             velo::drawLine(renderer, pill.x + pad, cy - off, pill.x + pill.w - pad, cy - off);
@@ -1028,31 +1338,48 @@ void VeloSyncView::setFolderPairs(const std::vector<FolderPair>& pairs) {
     rebuildFolderPairWidgets();
 }
 
-void VeloSyncView::setSettings(const SyncSettings& settings) { settings_ = settings; }
+void VeloSyncView::setSettings(const SyncSettings& settings) {
+    settings_ = settings;
+    updateModeIndicators();
+}
 
-void VeloSyncView::populateOverviewChildren(velo::TreeViewItem& parent, const OverviewNode& node,
-                                            const std::string& selectedKey, velo::TreeViewItem*& outSelected) {
+void VeloSyncView::flattenOverviewNode(const OverviewNode& node, int depth) {
+    OverviewRow row;
+    row.key          = node.key;
+    row.name         = node.name.empty() ? node.label : node.name;
+    row.itemsText    = std::to_string(node.itemCount);
+    row.sizeText     = node.totalBytes > 0 ? formatBytes(node.totalBytes) : "0 B";
+    row.depth        = depth;
+    row.sizePercent  = node.sizePercent;
+    row.isFilesGroup = node.isFilesGroup;
+    row.isRoot       = (depth == 0);
+    if (node.sizePercent <= 0.0) {
+        row.pctText = "0%";
+    } else if (node.sizePercent < 1.0) {
+        row.pctText = "<1%";
+    } else {
+        row.pctText = std::to_string(static_cast<int>(std::round(node.sizePercent))) + "%";
+    }
+    overviewRows_.push_back(std::move(row));
+
     for (const auto& child : node.children) {
-        velo::TreeViewItem& item = parent.addItem(child.label);
-        item.setExpanded(true);
-        overviewKeys_[&item] = child.key;
-        if (child.key == selectedKey) outSelected = &item;
-        populateOverviewChildren(item, child, selectedKey, outSelected);
+        flattenOverviewNode(child, depth + 1);
     }
 }
 
 void VeloSyncView::setOverviewTree(const OverviewNode& root, const std::string& selectedKey) {
-    if (!treeOverview_) return;
+    if (!lvOverview_) return;
     updatingOverview_ = true;
-    overviewKeys_.clear();
-    treeOverview_->clearItems();
-    velo::TreeViewItem& rootItem = treeOverview_->addItem(root.label);
-    rootItem.setBold(true);
-    rootItem.setExpanded(true);
-    overviewKeys_[&rootItem]    = root.key;
-    velo::TreeViewItem* toSelect = (root.key == selectedKey) ? &rootItem : nullptr;
-    populateOverviewChildren(rootItem, root, selectedKey, toSelect);
-    if (toSelect) treeOverview_->setSelectedItem(toSelect);
+    overviewRows_.clear();
+    flattenOverviewNode(root, 0);
+    lvOverview_->setItemCount(overviewRows_.size());
+    lvOverview_->clearSelection();
+    for (size_t i = 0; i < overviewRows_.size(); ++i) {
+        if (overviewRows_[i].key == selectedKey) {
+            lvOverview_->selectRow(i);
+            break;
+        }
+    }
     updatingOverview_ = false;
 }
 
@@ -1107,6 +1434,24 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
         oss << stats.activeItems << " / " << stats.totalItems << " items  |  Transfer: "
             << formatBytes(stats.totalBytes);
         lblStats_->setText(oss.str());
+    }
+    if (lblFooterLeft_) {
+        lblFooterLeft_->setText(stats.hasCompared ? formatSideFooter(stats.leftDirs, stats.leftFiles, stats.leftBytes)
+                                                  : "");
+    }
+    if (lblFooterCenter_) {
+        if (stats.hasCompared) {
+            std::ostringstream mid;
+            mid << "Showing " << stats.visibleRows << (stats.visibleRows == 1 ? " row" : " rows")
+                << (stats.foundArchives ? "  |  Archive active" : "  |  First sync");
+            lblFooterCenter_->setText(mid.str());
+        } else {
+            lblFooterCenter_->setText("");
+        }
+    }
+    if (lblFooterRight_) {
+        lblFooterRight_->setText(
+            stats.hasCompared ? formatSideFooter(stats.rightDirs, stats.rightFiles, stats.rightBytes) : "");
     }
     updatingFilters_ = false;
 }
@@ -1208,23 +1553,58 @@ void VeloSyncView::showSaveConfigDialog(const std::string& suggestedName, const 
 }
 
 void VeloSyncView::openSettingsDialog() {
-    velo::Window& dlg = window_.openDialog(kSettingsDialogMarkup);
-    auto* chkBigDel   = dlg.getById<velo::CheckBox>("chkBigDel");
-    auto* chkMerge    = dlg.getById<velo::CheckBox>("chkConfirmMerge");
-    auto* chkAuto     = dlg.getById<velo::CheckBox>("chkAutoAccept");
-    auto* btnOk       = dlg.getById<velo::Button>("dlgSetOk");
-    auto* btnCancel   = dlg.getById<velo::Button>("dlgSetCancel");
+    velo::Window& dlg      = window_.openDialog(kSettingsDialogMarkup);
+    auto* cmbSyncMode      = dlg.getById<velo::ComboBox>("cmbSyncMode");
+    auto* chkSyncTimes     = dlg.getById<velo::CheckBox>("chkSyncTimes");
+    auto* chkIgnoreArch    = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
+    auto* chkBigDel        = dlg.getById<velo::CheckBox>("chkBigDel");
+    auto* chkMerge         = dlg.getById<velo::CheckBox>("chkConfirmMerge");
+    auto* chkAuto          = dlg.getById<velo::CheckBox>("chkAutoAccept");
+    auto* btnOk            = dlg.getById<velo::Button>("dlgSetOk");
+    auto* btnCancel        = dlg.getById<velo::Button>("dlgSetCancel");
 
+    if (cmbSyncMode) {
+        cmbSyncMode->setItems({
+            "Two-way (Unison stateful archive)",
+            "Mirror (Left -> Right, exact copy)",
+            "Mirror (Right -> Left, exact copy)",
+            "Update (Left -> Right, no deletions)",
+            "Update (Right -> Left, no deletions)",
+        });
+        int modeIdx = 0;
+        switch (settings_.syncMode) {
+        case SyncMode::MirrorLeft:  modeIdx = 1; break;
+        case SyncMode::MirrorRight: modeIdx = 2; break;
+        case SyncMode::UpdateLeft:  modeIdx = 3; break;
+        case SyncMode::UpdateRight: modeIdx = 4; break;
+        case SyncMode::TwoWay:
+        default:                    modeIdx = 0; break;
+        }
+        cmbSyncMode->setSelectedIndex(modeIdx);
+    }
+    if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
+    if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
     if (chkMerge) chkMerge->setChecked(settings_.confirmMerge);
     if (chkAuto) chkAuto->setChecked(settings_.autoAccept);
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
-        btnOk->onClick = [this, &dlg, chkBigDel, chkMerge, chkAuto]() {
-            SyncSettings next       = settings_;
-            next.confirmBigDeletes  = chkBigDel ? chkBigDel->isChecked() : true;
-            next.confirmMerge       = chkMerge ? chkMerge->isChecked() : false;
-            next.autoAccept         = chkAuto ? chkAuto->isChecked() : false;
+        btnOk->onClick = [this, &dlg, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkBigDel, chkMerge, chkAuto]() {
+            SyncSettings next = settings_;
+            if (cmbSyncMode) {
+                switch (cmbSyncMode->selectedIndex()) {
+                case 1:  next.syncMode = SyncMode::MirrorLeft; break;
+                case 2:  next.syncMode = SyncMode::MirrorRight; break;
+                case 3:  next.syncMode = SyncMode::UpdateLeft; break;
+                case 4:  next.syncMode = SyncMode::UpdateRight; break;
+                default: next.syncMode = SyncMode::TwoWay; break;
+                }
+            }
+            next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : false;
+            next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
+            next.confirmBigDeletes = chkBigDel ? chkBigDel->isChecked() : true;
+            next.confirmMerge      = chkMerge ? chkMerge->isChecked() : false;
+            next.autoAccept        = chkAuto ? chkAuto->isChecked() : false;
             dlg.close();
             if (onSettingsChanged) onSettingsChanged(next);
         };

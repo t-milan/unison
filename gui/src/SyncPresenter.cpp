@@ -22,39 +22,104 @@ bool containsInsensitive(std::string_view haystack, std::string_view needle) {
     return toLowerAscii(haystack).find(toLowerAscii(needle)) != std::string::npos;
 }
 
-bool startsWithFolder(const std::string& path, const std::string& prefix) {
-    if (prefix.empty()) return true;
-    if (path == prefix) return true;
-    if (path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 && path[prefix.size()] == '/') {
+bool isDirItem(const ReconItem& item) {
+    if (item.root1 && item.root1->type == "dir") return true;
+    if (item.root2 && item.root2->type == "dir") return true;
+    return item.fileType == "dir";
+}
+
+bool matchesFolderFilter(const ReconItem& item, const std::string& filter) {
+    if (filter.empty()) return true;
+    if (filter == "::files") {
+        return item.path.find('/') == std::string::npos && !isDirItem(item);
+    }
+    if (item.path == filter) return true;
+    if (item.path.size() > filter.size() && item.path.compare(0, filter.size(), filter) == 0 &&
+        item.path[filter.size()] == '/') {
         return true;
     }
     return false;
 }
 
+bool searchMatchesChildren(const std::vector<DirChild>& kids, const std::string& needle) {
+    for (const auto& c : kids) {
+        if (containsInsensitive(c.name, needle)) return true;
+        if (!c.children.empty() && searchMatchesChildren(c.children, needle)) return true;
+    }
+    return false;
+}
+
+void countDirChildrenRecursive(const std::vector<DirChild>& kids, int& dirsOut, int& filesOut, int64_t& bytesOut) {
+    for (const auto& c : kids) {
+        if (c.type == "dir") {
+            ++dirsOut;
+            countDirChildrenRecursive(c.children, dirsOut, filesOut, bytesOut);
+        } else {
+            ++filesOut;
+            bytesOut += c.sizeBytes;
+        }
+    }
+}
+
 struct TreeBuilder {
     std::string name;
     std::string key;
+    bool isFilesGroup  = false;
     int itemCount      = 0;
     int64_t totalBytes = 0;
     std::map<std::string, TreeBuilder> children;
 
-    OverviewNode build() const {
+    OverviewNode build(int64_t rootTotalBytes) const {
         OverviewNode node;
-        node.key        = key;
-        node.itemCount  = itemCount;
-        node.totalBytes = totalBytes;
+        node.key          = key;
+        node.name         = name;
+        node.isFilesGroup = isFilesGroup;
+        node.itemCount    = itemCount;
+        node.totalBytes   = totalBytes;
+        node.sizePercent  = (rootTotalBytes > 0)
+                                ? (100.0 * static_cast<double>(totalBytes) / static_cast<double>(rootTotalBytes))
+                                : 0.0;
         std::ostringstream oss;
         oss << name << "  (" << itemCount << (itemCount == 1 ? " item" : " items");
         if (totalBytes > 0) oss << ", " << formatBytes(totalBytes);
         oss << ")";
         node.label = oss.str();
+
+        std::vector<const TreeBuilder*> sortedKids;
+        sortedKids.reserve(children.size());
         for (const auto& [k, child] : children) {
             (void)k;
-            node.children.push_back(child.build());
+            sortedKids.push_back(&child);
+        }
+        std::sort(sortedKids.begin(), sortedKids.end(), [](const TreeBuilder* a, const TreeBuilder* b) {
+            if (a->totalBytes != b->totalBytes) return a->totalBytes > b->totalBytes;
+            return a->name < b->name;
+        });
+        for (const TreeBuilder* child : sortedKids) {
+            node.children.push_back(child->build(rootTotalBytes));
         }
         return node;
     }
 };
+
+void addDirChildrenToTree(TreeBuilder& folderNode, const std::string& folderKey, const std::vector<DirChild>& kids) {
+    for (const auto& c : kids) {
+        if (c.type == "dir") {
+            std::string subKey = folderKey.empty() ? c.name : (folderKey + "/" + c.name);
+            auto& sub          = folderNode.children[c.name];
+            if (sub.name.empty()) {
+                sub.name = c.name;
+                sub.key  = subKey;
+            }
+            int d = 0, f = 0;
+            int64_t b = 0;
+            countDirChildrenRecursive(c.children, d, f, b);
+            sub.itemCount += 1 + d + f;
+            sub.totalBytes += (b > 0 ? b : c.sizeBytes);
+            addDirChildrenToTree(sub, subKey, c.children);
+        }
+    }
+}
 
 } // namespace
 
@@ -66,7 +131,7 @@ SyncPresenter::SyncPresenter(IEngineClient& engine, ISyncView& view) : engine_(e
     view_.setWindowTitle("Unison");
     view_.setFolderPairs(pairs_);
     view_.setSettings(settings_);
-    view_.setOverviewTree(OverviewNode{"", "All folders  (0 items)", 0, 0, {}}, "");
+    view_.setOverviewTree(OverviewNode{"", "All folders", "All folders  (0 items)", false, 0, 0, 0.0, {}}, "");
     view_.setViewFilters(filters_, stats_);
     view_.setStatusText("Starting Unison engine...");
     view_.setProgress(0.0, false);
@@ -125,12 +190,15 @@ void SyncPresenter::wireEngineCallbacks() {
             if (allItems_[i].pairIndex == activeEnginePair_ && allItems_[i].index == ev.index) {
                 allItems_[i].syncStatus = ev.status;
                 allItems_[i].syncError  = ev.error;
-                for (size_t vis = 0; vis < visibleToAll_.size(); ++vis) {
-                    if (visibleToAll_[vis] == i) {
-                        view_.updateRow(vis, makeDualPaneRow(allItems_[i]));
+                // Rebuild visible rows if expanded sub-items exist, or update single row directly
+                bool anyUpdated = false;
+                for (size_t vis = 0; vis < visibleRowRefs_.size(); ++vis) {
+                    if (visibleRowRefs_[vis].allIdx && *visibleRowRefs_[vis].allIdx == i) {
+                        anyUpdated = true;
                         break;
                     }
                 }
+                if (anyUpdated) rebuildVisibleRows();
                 break;
             }
         }
@@ -249,11 +317,13 @@ void SyncPresenter::newConfig() {
     settings_ = SyncSettings{};
     allItems_.clear();
     visibleToAll_.clear();
+    visibleRowRefs_.clear();
     selectedVisibleRows_.clear();
     prevDirBeforeSkip_.clear();
     multiPairOverrides_.clear();
     filters_.folderFilter.clear();
     hasCompared_      = false;
+    foundArchives_    = false;
     activeEnginePair_ = -1;
 
     view_.setConfigurations(configs_, "");
@@ -279,11 +349,13 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             settings_ = cfg.settings;
             allItems_.clear();
             visibleToAll_.clear();
+            visibleRowRefs_.clear();
             selectedVisibleRows_.clear();
             prevDirBeforeSkip_.clear();
             multiPairOverrides_.clear();
             filters_.folderFilter.clear();
             hasCompared_      = false;
+            foundArchives_    = false;
             activeEnginePair_ = -1;
 
             view_.setConfigurations(configs_, activeConfig_);
@@ -395,7 +467,7 @@ std::vector<size_t> SyncPresenter::validPairs() const {
     return out;
 }
 
-std::vector<std::string> SyncPresenter::buildPrefsList() const {
+std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) const {
     std::vector<std::string> prefs;
     for (const auto& pat : settings_.ignorePatterns) {
         if (!pat.empty()) prefs.push_back("ignore = " + pat);
@@ -403,6 +475,29 @@ std::vector<std::string> SyncPresenter::buildPrefsList() const {
     prefs.push_back(settings_.confirmBigDeletes ? "confirmbigdel = true" : "confirmbigdel = false");
     prefs.push_back(settings_.confirmMerge ? "confirmmerge = true" : "confirmmerge = false");
     prefs.push_back(settings_.autoAccept ? "auto = true" : "auto = false");
+    prefs.push_back(settings_.syncTimes ? "times = true" : "times = false");
+    if (settings_.ignoreArchives) {
+        prefs.push_back("ignorearchives = true");
+    }
+    switch (settings_.syncMode) {
+    case SyncMode::MirrorLeft:
+        if (!pair.left.empty()) prefs.push_back("force = " + pair.left);
+        break;
+    case SyncMode::MirrorRight:
+        if (!pair.right.empty()) prefs.push_back("force = " + pair.right);
+        break;
+    case SyncMode::UpdateLeft:
+        if (!pair.left.empty()) prefs.push_back("force = " + pair.left);
+        if (!pair.right.empty()) prefs.push_back("nodeletion = " + pair.right);
+        break;
+    case SyncMode::UpdateRight:
+        if (!pair.right.empty()) prefs.push_back("force = " + pair.right);
+        if (!pair.left.empty()) prefs.push_back("nodeletion = " + pair.left);
+        break;
+    case SyncMode::TwoWay:
+    default:
+        break;
+    }
     return prefs;
 }
 
@@ -416,9 +511,11 @@ void SyncPresenter::runCompare() {
 
     state_            = BusyState::Comparing;
     hasCompared_      = false;
+    foundArchives_    = false;
     activeEnginePair_ = -1;
     allItems_.clear();
     visibleToAll_.clear();
+    visibleRowRefs_.clear();
     selectedVisibleRows_.clear();
     prevDirBeforeSkip_.clear();
     multiPairOverrides_.clear();
@@ -438,12 +535,13 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     }
     const size_t pairIdx  = validPairIndices[stepIdx];
     const FolderPair& fp  = pairs_[pairIdx];
-    const auto prefs      = buildPrefsList();
+    const auto prefs      = buildPrefsList(fp);
     const bool singlePair = (validPairIndices.size() == 1);
 
     auto onOpened = [this, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
         engine_.scan(
             [this, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
+                if (res.foundArchives) foundArchives_ = true;
                 for (auto& item : res.items) {
                     item.pairIndex = static_cast<int>(pairIdx);
                     allItems_.push_back(std::move(item));
@@ -524,7 +622,7 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
     }
     const size_t pairIdx = validPairIndices[stepIdx];
     const FolderPair& fp = pairs_[pairIdx];
-    const auto prefs     = buildPrefsList();
+    const auto prefs     = buildPrefsList(fp);
 
     engine_.openRoots(
         fp.left, fp.right, prefs,
@@ -622,8 +720,30 @@ void SyncPresenter::abortSync() {
 }
 
 void SyncPresenter::toggleItemCheck(size_t visibleRow) {
-    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleToAll_.size()) return;
-    const ReconItem& item = allItems_[visibleToAll_[visibleRow]];
+    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
+    const auto& ref = visibleRowRefs_[visibleRow];
+
+    // Synthetic folder group header toggles all child items inside that folder at once
+    if (!ref.allIdx && !ref.syntheticFolderKey.empty()) {
+        std::vector<size_t> childVisRows;
+        bool anyChecked = false;
+        for (size_t r = 0; r < visibleRowRefs_.size(); ++r) {
+            if (!visibleRowRefs_[r].allIdx) continue;
+            const auto& it = allItems_[*visibleRowRefs_[r].allIdx];
+            if (it.kind == "problem") continue;
+            if (matchesFolderFilter(it, ref.syntheticFolderKey)) {
+                childVisRows.push_back(r);
+                if (!itemIsExcluded(it)) anyChecked = true;
+            }
+        }
+        if (!childVisRows.empty()) {
+            applyDirection(childVisRows, anyChecked ? "skip" : "revert");
+        }
+        return;
+    }
+
+    if (!ref.allIdx) return;
+    const ReconItem& item = allItems_[*ref.allIdx];
     if (item.kind == "problem") return;
 
     const auto key = std::make_pair(item.pairIndex, item.path);
@@ -642,8 +762,10 @@ void SyncPresenter::toggleItemCheck(size_t visibleRow) {
 }
 
 void SyncPresenter::cycleItemDirection(size_t visibleRow) {
-    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleToAll_.size()) return;
-    const ReconItem& item = allItems_[visibleToAll_[visibleRow]];
+    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
+    const auto& ref = visibleRowRefs_[visibleRow];
+    if (!ref.allIdx) return;
+    const ReconItem& item = allItems_[*ref.allIdx];
     if (item.kind == "problem") return;
 
     std::string nextDir;
@@ -656,13 +778,31 @@ void SyncPresenter::cycleItemDirection(size_t visibleRow) {
 void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const std::string& direction) {
     if (state_ != BusyState::Idle || !hasCompared_ || visibleRows.empty()) return;
 
+    // Collect unique allItems_ indices referenced by visibleRows
+    std::vector<size_t> uniqueAll;
+    for (size_t vis : visibleRows) {
+        if (vis >= visibleRowRefs_.size()) continue;
+        const auto& ref = visibleRowRefs_[vis];
+        if (ref.allIdx) {
+            if (std::find(uniqueAll.begin(), uniqueAll.end(), *ref.allIdx) == uniqueAll.end()) {
+                uniqueAll.push_back(*ref.allIdx);
+            }
+        } else if (!ref.syntheticFolderKey.empty()) {
+            for (size_t idx : visibleToAll_) {
+                if (matchesFolderFilter(allItems_[idx], ref.syntheticFolderKey) &&
+                    std::find(uniqueAll.begin(), uniqueAll.end(), idx) == uniqueAll.end()) {
+                    uniqueAll.push_back(idx);
+                }
+            }
+        }
+    }
+    if (uniqueAll.empty()) return;
+
     // Single-pair active engine path: call engine set_direction directly
     if (activeEnginePair_ >= 0 && validPairs().size() == 1) {
         std::vector<int> indices;
-        for (size_t vis : visibleRows) {
-            if (vis < visibleToAll_.size()) indices.push_back(allItems_[visibleToAll_[vis]].index);
-        }
-        if (indices.empty()) return;
+        indices.reserve(uniqueAll.size());
+        for (size_t idx : uniqueAll) indices.push_back(allItems_[idx].index);
         engine_.setDirection(
             indices, direction,
             [this](DirectionResult res) {
@@ -677,9 +817,8 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
     }
 
     // Multi-pair local override (re-applied when each pair syncs)
-    for (size_t vis : visibleRows) {
-        if (vis >= visibleToAll_.size()) continue;
-        ReconItem& item = allItems_[visibleToAll_[vis]];
+    for (size_t idx : uniqueAll) {
+        ReconItem& item = allItems_[idx];
         if (item.kind == "problem") continue;
         std::string eff = (direction == "revert") ? item.defaultDirection : direction;
         if (eff == "skip") {
@@ -699,15 +838,17 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
 }
 
 void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
-    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleToAll_.size()) return;
-    const ReconItem& item = allItems_[visibleToAll_[visibleRow]];
+    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
+    const auto& ref = visibleRowRefs_[visibleRow];
+    if (!ref.allIdx) return;
+    const ReconItem& item = allItems_[*ref.allIdx];
     if (activeEnginePair_ >= 0 && validPairs().size() == 1) {
         engine_.ignoreItem(
             item.index, mode,
             [this](IgnoreResult res) {
                 if (!res.pattern.empty()) settings_.ignorePatterns.push_back(res.pattern);
                 for (auto& it : res.items) it.pairIndex = activeEnginePair_;
-                allItems_   = std::move(res.items);
+                allItems_    = std::move(res.items);
                 hasCompared_ = !allItems_.empty();
                 selectedVisibleRows_.clear();
                 view_.setSettings(settings_);
@@ -720,12 +861,14 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
 }
 
 void SyncPresenter::requestDiff(size_t visibleRow) {
-    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleToAll_.size()) return;
+    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
+    const auto& ref = visibleRowRefs_[visibleRow];
+    if (!ref.allIdx) return;
     if (activeEnginePair_ < 0 || validPairs().size() != 1) {
         view_.showInfo("Diff", "Diff preview is available when comparing a single folder pair.");
         return;
     }
-    int engineIdx = allItems_[visibleToAll_[visibleRow]].index;
+    int engineIdx = allItems_[*ref.allIdx].index;
     engine_.diffItem(
         engineIdx,
         [this](DiffResult res) {
@@ -742,8 +885,30 @@ bool SyncPresenter::itemIsExcluded(const ReconItem& item) {
 
 void SyncPresenter::computeStats() {
     ViewStats st;
-    st.totalItems = static_cast<int>(allItems_.size());
+    st.totalItems    = static_cast<int>(allItems_.size());
+    st.hasCompared   = hasCompared_;
+    st.foundArchives = foundArchives_;
+
+    auto tallySide = [](const std::optional<ReplicaState>& rs, int& dirs, int& files, int64_t& bytes) {
+        if (!rs || rs->type == "absent") return;
+        if (rs->type == "dir") {
+            ++dirs;
+            if (!rs->children.empty()) {
+                countDirChildrenRecursive(rs->children, dirs, files, bytes);
+            } else {
+                if (rs->itemCount > 1) files += (rs->itemCount - 1);
+                bytes += rs->sizeBytes;
+            }
+        } else {
+            ++files;
+            bytes += rs->sizeBytes;
+        }
+    };
+
     for (const auto& item : allItems_) {
+        tallySide(item.root1, st.leftDirs, st.leftFiles, st.leftBytes);
+        tallySide(item.root2, st.rightDirs, st.rightFiles, st.rightBytes);
+
         if (item.kind == "problem") {
             ++st.countExcluded;
             continue;
@@ -780,18 +945,76 @@ void SyncPresenter::rebuildOverviewTree() {
     root.name = "All folders";
     root.key  = "";
 
+    TreeBuilder rootFiles;
+    rootFiles.name         = "Files";
+    rootFiles.key          = "::files";
+    rootFiles.isFilesGroup = true;
+
     for (const auto& item : allItems_) {
         int64_t sz = item.sizeBytes;
         if (sz == 0) {
             if (item.root1 && item.root1->sizeBytes > 0) sz = item.root1->sizeBytes;
             else if (item.root2 && item.root2->sizeBytes > 0) sz = item.root2->sizeBytes;
         }
-        root.itemCount += 1;
+        int subCount = 1;
+        const std::vector<DirChild>* kids = nullptr;
+        if (isDirItem(item)) {
+            if (item.root1 && item.root1->type == "dir" && !item.root1->children.empty()) {
+                kids = &item.root1->children;
+            } else if (item.root2 && item.root2->type == "dir" && !item.root2->children.empty()) {
+                kids = &item.root2->children;
+            }
+            if (kids) {
+                int d = 0, f = 0;
+                int64_t b = 0;
+                countDirChildrenRecursive(*kids, d, f, b);
+                subCount = 1 + d + f;
+                if (b > 0) sz = b;
+            } else if (item.root1 && item.root1->itemCount > 1) {
+                subCount = item.root1->itemCount;
+            } else if (item.root2 && item.root2->itemCount > 1) {
+                subCount = item.root2->itemCount;
+            }
+        }
+
+        root.itemCount += subCount;
         root.totalBytes += sz;
 
         std::string dir, name;
         splitRelPath(item.path, dir, name);
-        if (dir.empty()) continue;
+
+        if (isDirItem(item)) {
+            // A directory ReconItem itself belongs as a folder node (even at top level!)
+            TreeBuilder* cur = &root;
+            std::string accum;
+            size_t pos = 0;
+            while (pos < item.path.size()) {
+                size_t slash    = item.path.find('/', pos);
+                std::string seg = (slash == std::string::npos) ? item.path.substr(pos) : item.path.substr(pos, slash - pos);
+                if (!seg.empty()) {
+                    accum       = accum.empty() ? seg : (accum + "/" + seg);
+                    auto& child = cur->children[seg];
+                    if (child.name.empty()) {
+                        child.name = seg;
+                        child.key  = accum;
+                    }
+                    child.itemCount += subCount;
+                    child.totalBytes += sz;
+                    cur = &child;
+                }
+                if (slash == std::string::npos) break;
+                pos = slash + 1;
+            }
+            if (kids) addDirChildrenToTree(*cur, accum, *kids);
+            continue;
+        }
+
+        if (dir.empty()) {
+            // Root-level loose file -> aggregate into "Files" bucket like FreeFileSync
+            rootFiles.itemCount += 1;
+            rootFiles.totalBytes += sz;
+            continue;
+        }
 
         TreeBuilder* cur = &root;
         std::string accum;
@@ -815,19 +1038,30 @@ void SyncPresenter::rebuildOverviewTree() {
         }
     }
 
-    view_.setOverviewTree(root.build(), filters_.folderFilter);
+    if (rootFiles.itemCount > 0) {
+        root.children["\x01Files"] = std::move(rootFiles);
+    }
+
+    view_.setOverviewTree(root.build(root.totalBytes), filters_.folderFilter);
 }
 
 void SyncPresenter::rebuildVisibleRows() {
     visibleToAll_.clear();
+    visibleRowRefs_.clear();
+
     for (size_t i = 0; i < allItems_.size(); ++i) {
         const auto& item = allItems_[i];
 
         // Overview folder filter
-        if (!startsWithFolder(item.path, filters_.folderFilter)) continue;
+        if (!matchesFolderFilter(item, filters_.folderFilter)) continue;
 
-        // Text search filter
-        if (!filters_.searchText.empty() && !containsInsensitive(item.path, filters_.searchText)) continue;
+        // Text search filter (matches item path or any expanded child filename)
+        if (!filters_.searchText.empty()) {
+            bool match = containsInsensitive(item.path, filters_.searchText);
+            if (!match && item.root1 && searchMatchesChildren(item.root1->children, filters_.searchText)) match = true;
+            if (!match && item.root2 && searchMatchesChildren(item.root2->children, filters_.searchText)) match = true;
+            if (!match) continue;
+        }
 
         // Bottom view filter toggles
         bool catShown = true;
@@ -849,6 +1083,8 @@ void SyncPresenter::rebuildVisibleRows() {
         visibleToAll_.push_back(i);
     }
 
+    const bool groupedPathMode = (sortPane_ != 1 && sortColumn_ == 0);
+
     auto cmp = [this](size_t a, size_t b) {
         const auto& ia = allItems_[a];
         const auto& ib = allItems_[b];
@@ -863,15 +1099,27 @@ void SyncPresenter::rebuildVisibleRows() {
             splitRelPath(ia.path, da, na);
             splitRelPath(ib.path, db, nb);
             switch (sortColumn_) {
-            case 0: diff = da.compare(db); if (diff == 0) diff = na.compare(nb); break;
-            case 1: diff = na.compare(nb); break;
-            case 2: {
+            case 0: {
+                // FreeFileSync-style path ordering: root loose files first, then folders alphabetically
+                bool rootFileA = da.empty() && !isDirItem(ia);
+                bool rootFileB = db.empty() && !isDirItem(ib);
+                if (rootFileA != rootFileB) {
+                    diff = rootFileA ? -1 : 1;
+                } else {
+                    std::string grpA = isDirItem(ia) ? ia.path : da;
+                    std::string grpB = isDirItem(ib) ? ib.path : db;
+                    diff             = grpA.compare(grpB);
+                    if (diff == 0) diff = na.compare(nb);
+                }
+                break;
+            }
+            case 1: {
                 int64_t sa = sideA ? sideA->sizeBytes : -1;
                 int64_t sb = sideB ? sideB->sizeBytes : -1;
                 diff       = (sa < sb) ? -1 : (sa > sb ? 1 : 0);
                 break;
             }
-            case 3: {
+            case 2: {
                 double ta = sideA ? sideA->mtime : 0.0;
                 double tb = sideB ? sideB->mtime : 0.0;
                 diff      = (ta < tb) ? -1 : (ta > tb ? 1 : 0);
@@ -887,8 +1135,122 @@ void SyncPresenter::rebuildVisibleRows() {
     std::stable_sort(visibleToAll_.begin(), visibleToAll_.end(), cmp);
 
     std::vector<DualPaneRow> rows;
-    rows.reserve(visibleToAll_.size());
-    for (size_t idx : visibleToAll_) rows.push_back(makeDualPaneRow(allItems_[idx]));
+    rows.reserve(visibleToAll_.size() * 2);
+
+    std::string activeSyntheticFolder;
+
+    auto emitDirChildren = [&](auto& self, size_t parentAllIdx, const ReconItem& parent,
+                               const std::vector<DirChild>& kids, const std::string& parentRelPath, bool onLeft,
+                               bool onRight, int depth) -> void {
+        for (const auto& child : kids) {
+            std::string childPath = parentRelPath.empty() ? child.name : (parentRelPath + "/" + child.name);
+            bool selfMatches      = filters_.searchText.empty() || containsInsensitive(childPath, filters_.searchText) ||
+                               containsInsensitive(parent.path, filters_.searchText);
+            bool childSubMatches = !child.children.empty() && searchMatchesChildren(child.children, filters_.searchText);
+            if (!selfMatches && !childSubMatches) continue;
+
+            rows.push_back(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
+            visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}});
+
+            if (child.type == "dir" && !child.children.empty()) {
+                self(self, parentAllIdx, parent, child.children, childPath, onLeft, onRight, depth + 1);
+            }
+        }
+    };
+
+    for (size_t idx : visibleToAll_) {
+        const auto& item = allItems_[idx];
+        std::string dir, name;
+        splitRelPath(item.path, dir, name);
+
+        int baseIndent = 0;
+        if (groupedPathMode && !isDirItem(item) && !dir.empty()) {
+            if (dir != activeSyntheticFolder) {
+                activeSyntheticFolder = dir;
+                DualPaneRow grp;
+                grp.engineIndex      = -1;
+                grp.pairIndex        = item.pairIndex;
+                grp.indentDepth      = 0;
+                grp.isFolderHeader   = true;
+                grp.isSyntheticGroup = true;
+                grp.relPath          = dir;
+                grp.leftName         = dir;
+                grp.rightName        = dir;
+                grp.leftType         = "dir";
+                grp.rightType        = "dir";
+                grp.leftExists       = true;
+                grp.rightExists      = true;
+                grp.checkable        = true;
+                grp.checked          = !itemIsExcluded(item);
+                grp.action           = SyncActionIcon::None;
+                grp.tooltip          = dir + "  (folder group — click checkbox to toggle all items inside)";
+                rows.push_back(std::move(grp));
+                visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, dir});
+            }
+            baseIndent = 1;
+        } else if (isDirItem(item)) {
+            activeSyntheticFolder = item.path;
+        }
+
+        DualPaneRow mainRow = makeDualPaneRow(item, baseIndent);
+        rows.push_back(std::move(mainRow));
+        visibleRowRefs_.push_back(VisibleRowRef{idx, {}});
+
+        // Expand recursive children for directory ReconItems (new or deleted folders)
+        if (isDirItem(item)) {
+            bool onLeft  = item.root1 && item.root1->type == "dir";
+            bool onRight = item.root2 && item.root2->type == "dir";
+            const std::vector<DirChild>* kids = nullptr;
+            int truncated                     = 0;
+            if (onLeft && !item.root1->children.empty()) {
+                kids      = &item.root1->children;
+                truncated = item.root1->childrenTruncated;
+            } else if (onRight && !item.root2->children.empty()) {
+                kids      = &item.root2->children;
+                truncated = item.root2->childrenTruncated;
+            }
+            if (kids && !kids->empty()) {
+                emitDirChildren(emitDirChildren, idx, item, *kids, item.path, onLeft, onRight, baseIndent + 1);
+            }
+            if (truncated > 0) {
+                DualPaneRow more;
+                more.engineIndex = item.index;
+                more.pairIndex   = item.pairIndex;
+                more.indentDepth = baseIndent + 1;
+                more.isSubItem   = true;
+                more.checkable   = false;
+                more.dimmed      = true;
+                std::string msg  = "... " + std::to_string(truncated) + " more items";
+                if (onLeft) {
+                    more.leftExists = true;
+                    more.leftName   = msg;
+                }
+                if (onRight) {
+                    more.rightExists = true;
+                    more.rightName   = msg;
+                }
+                rows.push_back(std::move(more));
+                visibleRowRefs_.push_back(VisibleRowRef{idx, {}});
+            }
+        }
+    }
+
+    // Update synthetic folder headers' checked state based on all their visible children
+    for (size_t r = 0; r < rows.size(); ++r) {
+        if (!rows[r].isSyntheticGroup) continue;
+        const std::string& fk = visibleRowRefs_[r].syntheticFolderKey;
+        bool anyChecked       = false;
+        for (size_t idx : visibleToAll_) {
+            if (matchesFolderFilter(allItems_[idx], fk) && !itemIsExcluded(allItems_[idx])) {
+                anyChecked = true;
+                break;
+            }
+        }
+        rows[r].checked = anyChecked;
+    }
+
+    stats_.visibleRows = static_cast<int>(rows.size());
+    stats_.totalRows   = stats_.visibleRows;
     view_.setRows(std::move(rows));
 }
 
@@ -900,6 +1262,41 @@ void SyncPresenter::splitRelPath(const std::string& fullPath, std::string& dirOu
     } else {
         dirOut  = fullPath.substr(0, slash);
         nameOut = fullPath.substr(slash + 1);
+    }
+}
+
+CompareReason SyncPresenter::compareReasonFor(const ReconItem& item) {
+    if (item.kind == "problem") return CompareReason::Error;
+    if (item.isConflict && !item.forced) return CompareReason::Conflict;
+    const bool hasL = item.root1 && item.root1->type != "absent";
+    const bool hasR = item.root2 && item.root2->type != "absent";
+    if (!hasL && hasR) {
+        if (item.root1 && item.root1->status == "deleted") return CompareReason::DeletedLeft;
+        return CompareReason::RightOnly;
+    }
+    if (hasL && !hasR) {
+        if (item.root2 && item.root2->status == "deleted") return CompareReason::DeletedRight;
+        return CompareReason::LeftOnly;
+    }
+    if (hasL && hasR) {
+        if (item.root1->status == "modified" || item.root1->status == "props_changed") return CompareReason::ModifiedLeft;
+        if (item.root2->status == "modified" || item.root2->status == "props_changed") return CompareReason::ModifiedRight;
+    }
+    return CompareReason::Unknown;
+}
+
+const char* SyncPresenter::compareReasonText(CompareReason reason) {
+    switch (reason) {
+    case CompareReason::LeftOnly:      return "Only on Left (new)";
+    case CompareReason::RightOnly:     return "Only on Right (new)";
+    case CompareReason::DeletedLeft:   return "Deleted on Left since last sync";
+    case CompareReason::DeletedRight:  return "Deleted on Right since last sync";
+    case CompareReason::ModifiedLeft:  return "Modified on Left";
+    case CompareReason::ModifiedRight: return "Modified on Right";
+    case CompareReason::Conflict:      return "Modified on both sides (conflict)";
+    case CompareReason::Error:         return "Error scanning path";
+    case CompareReason::Unknown:
+    default:                           return "Difference detected";
     }
 }
 
@@ -946,24 +1343,31 @@ std::string SyncPresenter::statusTextFor(const ReconItem& item) {
     return "Sync";
 }
 
-DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item) const {
+DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDepth) const {
     DualPaneRow row;
-    row.engineIndex = item.index;
-    row.pairIndex   = item.pairIndex;
+    row.engineIndex    = item.index;
+    row.pairIndex      = item.pairIndex;
+    row.indentDepth    = indentDepth;
+    row.isFolderHeader = isDirItem(item);
+    row.relPath        = item.path;
+    row.reason         = compareReasonFor(item);
 
     std::string dir, name;
     splitRelPath(item.path, dir, name);
+    const std::string displayName = row.isFolderHeader ? item.path : name;
     if (pairs_.size() > 1) {
         std::string prefix = "[#" + std::to_string(item.pairIndex + 1) + "]";
         dir                = dir.empty() ? prefix : (prefix + " " + dir);
     }
 
     auto fillSide = [&](const std::optional<ReplicaState>& rs, std::string& outDir, std::string& outName,
-                        std::string& outSize, std::string& outDate, bool& exists, RowVisualKind& tint, bool isLeft) {
+                        std::string& outType, std::string& outSize, std::string& outDate, bool& exists,
+                        RowVisualKind& tint, bool isLeft) {
         if (!rs || rs->type == "absent") {
             exists = false;
             outDir.clear();
             outName.clear();
+            outType.clear();
             outSize.clear();
             outDate.clear();
             tint = RowVisualKind::Normal;
@@ -971,9 +1375,17 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item) const {
         }
         exists  = true;
         outDir  = dir;
-        outName = (rs->type == "dir") ? (name + "/") : name;
-        outSize = (rs->type == "file") ? formatBytes(rs->sizeBytes) : (rs->type == "dir" ? "<DIR>" : "<LINK>");
-        outDate = formatTimestamp(rs->mtime);
+        outType = rs->type;
+        outName = displayName;
+        if (rs->type == "file") {
+            outSize = formatBytes(rs->sizeBytes);
+        } else if (rs->type == "dir") {
+            // FreeFileSync leaves Size empty on folder headers when subfiles are listed underneath
+            outSize = rs->children.empty() ? "<DIR>" : "";
+        } else {
+            outSize = "<LINK>";
+        }
+        outDate = (rs->type == "dir" && !rs->children.empty()) ? "" : formatTimestamp(rs->mtime);
 
         if (item.syncStatus == "failed" || !rs->errors.empty()) {
             tint = RowVisualKind::Error;
@@ -989,14 +1401,16 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item) const {
         }
     };
 
-    fillSide(item.root1, row.leftRelDir, row.leftName, row.leftSize, row.leftDate, row.leftExists, row.leftTint, true);
-    fillSide(item.root2, row.rightRelDir, row.rightName, row.rightSize, row.rightDate, row.rightExists, row.rightTint,
-             false);
+    fillSide(item.root1, row.leftRelDir, row.leftName, row.leftType, row.leftSize, row.leftDate, row.leftExists,
+             row.leftTint, true);
+    fillSide(item.root2, row.rightRelDir, row.rightName, row.rightType, row.rightSize, row.rightDate, row.rightExists,
+             row.rightTint, false);
 
     if (item.kind == "problem") {
         row.leftExists  = true;
         row.leftRelDir  = dir;
         row.leftName    = name;
+        row.leftType    = "file";
         row.leftTint    = RowVisualKind::Error;
         row.rightTint   = RowVisualKind::Error;
         row.checkable   = false;
@@ -1013,12 +1427,64 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item) const {
     row.dimmed     = (item.syncStatus == "ok");
 
     std::ostringstream tip;
-    tip << item.path;
+    tip << item.path << "\n" << compareReasonText(row.reason);
     if (!item.problem.empty()) tip << "\nError: " << item.problem;
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
     if (!item.syncError.empty()) tip << "\nSync failed: " << item.syncError;
     if (item.root1 && !item.root1->details.empty()) tip << "\nLeft: " << item.root1->status << " — " << item.root1->details;
     if (item.root2 && !item.root2->details.empty()) tip << "\nRight: " << item.root2->status << " — " << item.root2->details;
+    row.tooltip = tip.str();
+    return row;
+}
+
+DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChild& child,
+                                          const std::string& fullRelPath, bool onLeft, bool onRight,
+                                          int indentDepth) const {
+    DualPaneRow row;
+    row.engineIndex    = parent.index;
+    row.pairIndex      = parent.pairIndex;
+    row.indentDepth    = indentDepth;
+    row.isFolderHeader = (child.type == "dir");
+    row.isSubItem      = true;
+    row.relPath        = fullRelPath;
+    row.reason         = compareReasonFor(parent);
+    row.checkable      = true;
+    row.checked        = !itemIsExcluded(parent);
+    row.forced         = parent.forced;
+    row.action         = actionIconFor(parent);
+    row.actionText     = actionTextFor(parent);
+    row.statusText     = statusTextFor(parent);
+    row.dimmed         = (parent.syncStatus == "ok");
+
+    std::string sz   = (child.type == "file") ? formatBytes(child.sizeBytes) : (child.type == "dir" ? "" : "<LINK>");
+    std::string date = (child.type == "dir") ? "" : formatTimestamp(child.mtime);
+
+    RowVisualKind sideTint = RowVisualKind::Normal;
+    if (parent.syncStatus == "failed") sideTint = RowVisualKind::Error;
+    else if (parent.isConflict && !parent.forced) sideTint = RowVisualKind::Conflict;
+    else if (parent.isDeletion) sideTint = RowVisualKind::Delete;
+    else sideTint = onLeft ? RowVisualKind::LeftToRight : RowVisualKind::RightToLeft;
+
+    if (onLeft) {
+        row.leftExists = true;
+        row.leftName   = child.name;
+        row.leftType   = child.type;
+        row.leftSize   = sz;
+        row.leftDate   = date;
+        row.leftTint   = sideTint;
+    }
+    if (onRight) {
+        row.rightExists = true;
+        row.rightName   = child.name;
+        row.rightType   = child.type;
+        row.rightSize   = sz;
+        row.rightDate   = date;
+        row.rightTint   = sideTint;
+    }
+
+    std::ostringstream tip;
+    tip << fullRelPath << "\nPart of folder '" << parent.path << "' (" << compareReasonText(row.reason) << ")";
+    if (child.type == "file") tip << "\nSize: " << sz;
     row.tooltip = tip.str();
     return row;
 }
@@ -1034,7 +1500,10 @@ std::string SyncPresenter::formatSummaryBanner() const {
         oss << " (" << stats_.countConflicts << " conflicts)";
     }
     if (stats_.totalBytes > 0) {
-        oss << "  |  Total: " << formatBytes(stats_.totalBytes);
+        oss << "  |  Transfer: " << formatBytes(stats_.totalBytes);
+    }
+    if (hasCompared_) {
+        oss << (foundArchives_ ? "  |  Archive active" : "  |  First sync (no archive)");
     }
     return oss.str();
 }

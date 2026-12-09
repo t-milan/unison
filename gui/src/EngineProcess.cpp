@@ -47,7 +47,26 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("confirm_big_deletes")) info.settings.confirmBigDeletes = b->asBool(true);
     if (auto* b = v.get("confirm_merge")) info.settings.confirmMerge = b->asBool(false);
     if (auto* b = v.get("auto")) info.settings.autoAccept = b->asBool(false);
+    if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(false);
+    if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
+    if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
     return info;
+}
+
+DirChild parseDirChild(const json::Value& v) {
+    DirChild c;
+    if (auto* n = v.get("name")) c.name = n->asString();
+    if (auto* t = v.get("type")) c.type = t->asString();
+    if (auto* sz = v.get("size_bytes")) c.sizeBytes = sz->asInt64();
+    if (auto* cnt = v.get("item_count")) c.itemCount = cnt->asInt();
+    if (auto* mt = v.get("mtime"); mt && mt->isNumber()) c.mtime = mt->asDouble();
+    if (auto* kids = v.get("children"); kids && kids->isArray()) {
+        c.children.reserve(kids->asArray().size());
+        for (const auto& el : kids->asArray()) {
+            if (el.isObject()) c.children.push_back(parseDirChild(el));
+        }
+    }
+    return c;
 }
 
 ReplicaState parseReplicaState(const json::Value& v) {
@@ -60,6 +79,13 @@ ReplicaState parseReplicaState(const json::Value& v) {
     if (auto* mt = v.get("mtime"); mt && mt->isNumber()) rs.mtime = mt->asDouble();
     if (auto* d = v.get("details")) rs.details = d->asString();
     rs.errors = parseStringArray(v.get("errors"));
+    if (auto* kids = v.get("children"); kids && kids->isArray()) {
+        rs.children.reserve(kids->asArray().size());
+        for (const auto& el : kids->asArray()) {
+            if (el.isObject()) rs.children.push_back(parseDirChild(el));
+        }
+    }
+    if (auto* tr = v.get("children_truncated")) rs.childrenTruncated = tr->asInt();
     return rs;
 }
 
@@ -645,6 +671,9 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(P
     params["confirm_big_deletes"] = profile.settings.confirmBigDeletes;
     params["confirm_merge"]       = profile.settings.confirmMerge;
     params["auto"]                = profile.settings.autoAccept;
+    params["sync_times"]          = profile.settings.syncTimes;
+    params["ignore_archives"]     = profile.settings.ignoreArchives;
+    params["sync_mode"]           = syncModeToString(profile.settings.syncMode);
     sendRequest(
         "save_profile", std::move(params),
         [cb = std::move(onOk)](const json::Value& res) {

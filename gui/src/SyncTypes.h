@@ -17,10 +17,51 @@ struct FolderPair {
     bool operator!=(const FolderPair& o) const { return !(*this == o); }
 };
 
+enum class SyncMode {
+    TwoWay,
+    MirrorLeft,
+    MirrorRight,
+    UpdateLeft,
+    UpdateRight,
+};
+
+inline std::string syncModeToString(SyncMode m) {
+    switch (m) {
+    case SyncMode::MirrorLeft:  return "mirror_left";
+    case SyncMode::MirrorRight: return "mirror_right";
+    case SyncMode::UpdateLeft:  return "update_left";
+    case SyncMode::UpdateRight: return "update_right";
+    case SyncMode::TwoWay:
+    default:                    return "two_way";
+    }
+}
+
+inline SyncMode syncModeFromString(const std::string& s) {
+    if (s == "mirror_left") return SyncMode::MirrorLeft;
+    if (s == "mirror_right") return SyncMode::MirrorRight;
+    if (s == "update_left") return SyncMode::UpdateLeft;
+    if (s == "update_right") return SyncMode::UpdateRight;
+    return SyncMode::TwoWay;
+}
+
+inline const char* syncModeLabel(SyncMode m) {
+    switch (m) {
+    case SyncMode::MirrorLeft:  return "Mirror  L -> R";
+    case SyncMode::MirrorRight: return "Mirror  R -> L";
+    case SyncMode::UpdateLeft:  return "Update  L -> R";
+    case SyncMode::UpdateRight: return "Update  R -> L";
+    case SyncMode::TwoWay:
+    default:                    return "Two-way";
+    }
+}
+
 struct SyncSettings {
+    SyncMode syncMode      = SyncMode::TwoWay;
     bool confirmBigDeletes = true;
     bool confirmMerge      = false;
     bool autoAccept        = false;
+    bool syncTimes         = false;
+    bool ignoreArchives    = false;
     std::vector<std::string> ignorePatterns;
 };
 
@@ -42,6 +83,15 @@ struct OpenProfileResult {
     bool isRemote = false;
 };
 
+struct DirChild {
+    std::string name;
+    std::string type; // "file", "dir", "symlink"
+    int64_t sizeBytes = 0;
+    int itemCount     = 0;
+    double mtime      = 0.0;
+    std::vector<DirChild> children;
+};
+
 struct ReplicaState {
     std::string type;       // "file", "dir", "symlink", "absent"
     std::string status;     // "unchanged", "created", "modified", "props_changed", "deleted", "moved_out", "moved_in"
@@ -51,6 +101,8 @@ struct ReplicaState {
     double mtime      = 0.0;
     std::string details;
     std::vector<std::string> errors;
+    std::vector<DirChild> children;
+    int childrenTruncated = 0;
 };
 
 struct ReconItem {

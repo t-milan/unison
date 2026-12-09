@@ -124,17 +124,147 @@ let direction_to_string = function
   | Merge -> "merge"
   | Conflict _ -> "conflict"
 
-let replica_content_to_json rc errors =
+let mtime_json desc =
+  let t = Props.time desc in
+  if t > 0.0 && Float.is_finite t then Json.float t else Json.Null
+
+let rec collect_ui_children ~budget ~truncated kids =
+  let acc = ref [] in
+  Safelist.iter
+    (fun (nm, child_ui) ->
+      if !budget <= 0 then incr truncated
+      else
+        match child_ui with
+        | Updates (File (desc, _), _) ->
+            decr budget;
+            let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "file");
+                  ("size_bytes", Json.int64 sz);
+                  ("mtime", mtime_json desc);
+                ]
+              :: !acc
+        | Updates (Symlink _, _) ->
+            decr budget;
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "symlink");
+                  ("size_bytes", Json.int64 0L);
+                  ("mtime", Json.Null);
+                ]
+              :: !acc
+        | Updates (Dir (desc, subkids, _, _), _) ->
+            decr budget;
+            let sub_json = collect_ui_children ~budget ~truncated subkids in
+            let item_cnt, total_sz = Update.updateSize Path.empty child_ui in
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "dir");
+                  ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 total_sz));
+                  ("item_count", Json.int item_cnt);
+                  ("mtime", mtime_json desc);
+                  ("children", Json.Array sub_json);
+                ]
+              :: !acc
+        | _ -> ())
+    kids;
+  List.rev !acc
+
+let rec archive_stats = function
+  | Update.ArchiveFile (desc, _, _, _) -> (1, Uutil.Filesize.toInt64 (Props.length desc))
+  | Update.ArchiveSymlink _ -> (1, 0L)
+  | Update.ArchiveDir (_, cmap) ->
+      Update.NameMap.fold
+        (fun _ sub (c, s) ->
+          let sc, ss = archive_stats sub in
+          (c + sc, Int64.add s ss))
+        cmap (1, 0L)
+  | Update.NoArchive -> (0, 0L)
+
+let rec collect_archive_children ~budget ~truncated cmap =
+  let entries =
+    Update.NameMap.fold (fun nm sub acc -> (nm, sub) :: acc) cmap []
+    |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
+  in
+  let acc = ref [] in
+  Safelist.iter
+    (fun (nm, sub) ->
+      if !budget <= 0 then incr truncated
+      else
+        match sub with
+        | Update.ArchiveFile (desc, _, _, _) ->
+            decr budget;
+            let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "file");
+                  ("size_bytes", Json.int64 sz);
+                  ("mtime", mtime_json desc);
+                ]
+              :: !acc
+        | Update.ArchiveSymlink _ ->
+            decr budget;
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "symlink");
+                  ("size_bytes", Json.int64 0L);
+                  ("mtime", Json.Null);
+                ]
+              :: !acc
+        | Update.ArchiveDir (desc, submap) ->
+            decr budget;
+            let sub_json = collect_archive_children ~budget ~truncated submap in
+            let item_cnt, total_sz = archive_stats sub in
+            acc :=
+              Json.Object
+                [
+                  ("name", Json.string (Name.toString nm));
+                  ("type", Json.string "dir");
+                  ("size_bytes", Json.int64 total_sz);
+                  ("item_count", Json.int item_cnt);
+                  ("mtime", mtime_json desc);
+                  ("children", Json.Array sub_json);
+                ]
+              :: !acc
+        | Update.NoArchive -> ())
+    entries;
+  List.rev !acc
+
+let replica_content_to_json ~budget path rc errors =
   let status_str, moved_path = status_to_string_and_moved rc.status in
   let item_count, size = rc.size in
   let details = Props.toString (Props.setLength rc.desc size) in
   let mtime =
-    if rc.typ = `ABSENT then Json.Null
-    else
-      let t = Props.time rc.desc in
-      if t > 0.0 && Float.is_finite t then Json.float t else Json.Null
+    if rc.typ = `ABSENT then Json.Null else mtime_json rc.desc
   in
-  Json.Object
+  let truncated = ref 0 in
+  let children =
+    if rc.typ <> `DIRECTORY then []
+    else
+      match rc.ui with
+      | Updates (Dir (_, kids, _, _), _) ->
+          collect_ui_children ~budget ~truncated kids
+      | NoUpdates -> (
+          try
+            match Update.getSubArchiveLocal path with
+            | Update.ArchiveDir (_, cmap) ->
+                collect_archive_children ~budget ~truncated cmap
+            | _ -> []
+          with _ -> [])
+      | _ -> []
+  in
+  let base_fields =
     [
       ("type", Json.string (typ_to_string rc.typ));
       ("status", Json.string status_str);
@@ -145,8 +275,14 @@ let replica_content_to_json rc errors =
       ("details", Json.string details);
       ("errors", Json.Array (Safelist.map Json.string errors));
     ]
+  in
+  let extra_fields =
+    (if children <> [] then [("children", Json.Array children)] else [])
+    @ if !truncated > 0 then [("children_truncated", Json.int !truncated)] else []
+  in
+  Json.Object (base_fields @ extra_fields)
 
-let recon_item_to_json index ri =
+let recon_item_to_json ~budget index ri =
   let path1 = Path.toString ri.path1 in
   let path2 = Path.toString ri.path2 in
   let size_bytes = Uutil.Filesize.toInt64 (Common.riLength ri) in
@@ -202,8 +338,8 @@ let recon_item_to_json index ri =
           ("file_type", Json.string file_type);
           ("root1_short", Json.string (String.trim r1_short));
           ("root2_short", Json.string (String.trim r2_short));
-          ("root1", replica_content_to_json diff.rc1 diff.errors1);
-          ("root2", replica_content_to_json diff.rc2 diff.errors2);
+          ("root1", replica_content_to_json ~budget ri.path1 diff.rc1 diff.errors1);
+          ("root2", replica_content_to_json ~budget ri.path2 diff.rc2 diff.errors2);
         ]
 
 let summary_to_json (s : Uicommon.Session.item_summary) =
@@ -223,6 +359,9 @@ let parse_extra_profile_metadata name =
   let confirm_big = ref true in
   let confirm_merge = ref false in
   let auto_pref = ref false in
+  let sync_times = ref false in
+  let ignore_archives = ref false in
+  let sync_mode = ref "two_way" in
   (try
      let ic = System.open_in_bin filename in
      Fun.protect
@@ -233,6 +372,7 @@ let parse_extra_profile_metadata name =
              let raw = input_line ic in
              let line = String.trim raw in
              let pair_prefix = "# unison-gui-pair =" in
+             let mode_prefix = "# unison-gui-mode =" in
              if Util.startswith line pair_prefix then begin
                let rest =
                  String.trim
@@ -249,6 +389,17 @@ let parse_extra_profile_metadata name =
                    if l <> "" && r <> "" then
                      extra_pairs := (l, r) :: !extra_pairs
                | None -> ()
+             end else if Util.startswith line mode_prefix then begin
+               let m =
+                 String.lowercase_ascii
+                   (String.trim
+                      (String.sub line (String.length mode_prefix)
+                         (String.length line - String.length mode_prefix)))
+               in
+               match m with
+               | "two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right" ->
+                   sync_mode := m
+               | _ -> ()
              end else if not (Util.startswith line "#") then begin
                match String.index_opt line '=' with
                | Some eq ->
@@ -264,15 +415,33 @@ let parse_extra_profile_metadata name =
                      confirm_merge := String.lowercase_ascii v = "true"
                    else if k = "auto" then
                      auto_pref := String.lowercase_ascii v = "true"
+                   else if k = "times" then
+                     sync_times := String.lowercase_ascii v = "true"
+                   else if k = "ignorearchives" then
+                     ignore_archives := String.lowercase_ascii v = "true"
                | None -> ()
              end
            done
          with End_of_file -> ())
    with _ -> ());
-  (List.rev !extra_pairs, List.rev !ignores, !confirm_big, !confirm_merge, !auto_pref)
+  ( List.rev !extra_pairs,
+    List.rev !ignores,
+    !confirm_big,
+    !confirm_merge,
+    !auto_pref,
+    !sync_times,
+    !ignore_archives,
+    !sync_mode )
 
 let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
-  let extra_pairs, ignores, confirm_big, confirm_merge, auto_pref =
+  let ( extra_pairs,
+        ignores,
+        confirm_big,
+        confirm_merge,
+        auto_pref,
+        sync_times,
+        ignore_archives,
+        sync_mode ) =
     parse_extra_profile_metadata name
   in
   let primary_pair =
@@ -298,6 +467,9 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
+      ("sync_times", Json.bool sync_times);
+      ("ignore_archives", Json.bool ignore_archives);
+      ("sync_mode", Json.string sync_mode);
     ]
 
 (* ---------------- Validation helpers ---------------- *)
@@ -500,8 +672,9 @@ let wait_for_prompt_reply prompt_id =
 
 let items_and_summary_json items_arr =
   let items_list = Array.to_list items_arr in
+  let budget = ref 5000 in
   let items_json =
-    Array.to_list (Array.mapi recon_item_to_json items_arr)
+    Array.to_list (Array.mapi (recon_item_to_json ~budget) items_arr)
   in
   let summary = Uicommon.Session.summarize items_list in
   (Json.Array items_json, summary_to_json summary)
@@ -603,6 +776,13 @@ let handle_save_profile params =
   let confirm_big = opt_bool params "confirm_big_deletes" true in
   let confirm_merge = opt_bool params "confirm_merge" false in
   let auto_pref = opt_bool params "auto" false in
+  let sync_times = opt_bool params "sync_times" false in
+  let ignore_archives = opt_bool params "ignore_archives" false in
+  let sync_mode =
+    match opt_string params "sync_mode" with
+    | Some (("two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right") as m) -> m
+    | _ -> "two_way"
+  in
   Os.createUnisonDir ();
   let filename = Prefs.profilePathname name in
   if System.file_exists filename && not overwrite then
@@ -624,6 +804,8 @@ let handle_save_profile params =
       Safelist.iter
         (fun (l, r) -> Printf.fprintf ch "# unison-gui-pair = %s | %s\n" l r)
         extra_pairs;
+      if sync_mode <> "two_way" then
+        Printf.fprintf ch "# unison-gui-mode = %s\n" sync_mode;
       Safelist.iter
         (fun pat ->
           if String.trim pat <> "" then Printf.fprintf ch "ignore = %s\n" pat)
@@ -631,6 +813,8 @@ let handle_save_profile params =
       if not confirm_big then output_string ch "confirmbigdel = false\n";
       if confirm_merge then output_string ch "confirmmerge = true\n";
       if auto_pref then output_string ch "auto = true\n";
+      if sync_times then output_string ch "times = true\n";
+      if ignore_archives then output_string ch "ignorearchives = true\n";
       flush ch;
       System.fsync_out_channel ch);
   let pairs_json =
@@ -650,6 +834,9 @@ let handle_save_profile params =
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
+      ("sync_times", Json.bool sync_times);
+      ("ignore_archives", Json.bool ignore_archives);
+      ("sync_mode", Json.string sync_mode);
     ]
 
 let handle_delete_profile params =

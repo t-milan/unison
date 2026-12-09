@@ -133,8 +133,8 @@ int main() {
         it.defaultDirection = it.direction;
         it.isConflict       = (i == 0);
         it.sizeBytes        = 512 + i * 10;
-        it.root1            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}};
-        it.root2            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}};
+        it.root1            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}, {}, 0};
+        it.root2            = ReplicaState{"file", "modified", "", it.sizeBytes, 1, 1733700000.0, "props", {}, {}, 0};
         engine.scanRes.items.push_back(it);
     }
 
@@ -147,13 +147,13 @@ int main() {
     auto* btnSync     = win.getById<velo::Button>("btnSync");
     auto* btnSettings = win.getById<velo::IconButton>("btnSettings");
     auto* lvConfigs   = win.getById<velo::ListView>("lvConfigs");
-    auto* treeOver    = win.getById<velo::TreeView>("treeOverview");
+    auto* lvOverview  = win.getById<velo::ListView>("lvOverview");
     auto* lvLeft      = win.getById<velo::ListView>("lvLeft");
     auto* lvCenter    = win.getById<velo::ListView>("lvCenter");
     auto* lvRight     = win.getById<velo::ListView>("lvRight");
     auto* btnFiltLtoR = win.getById<velo::Button>("btnFilterLtoR");
     check("all key dual-pane widgets exist",
-          btnCompare && btnSync && btnSettings && lvConfigs && treeOver && lvLeft && lvCenter && lvRight &&
+          btnCompare && btnSync && btnSettings && lvConfigs && lvOverview && lvLeft && lvCenter && lvRight &&
               btnFiltLtoR);
     check("Configuration panel lists 1 saved job", lvConfigs->itemCount() == 1);
 
@@ -168,13 +168,13 @@ int main() {
               presenter.folderPairs()[0].right == "C:/DroppedRight");
     check("Compare button enabled after folder drop", btnCompare->isEnabled());
 
-    // 2. Click Compare -> populates all 3 parallel panes & Overview tree
+    // 2. Click Compare -> populates all 3 parallel panes (60 files + 2 folder headers = 62 rows) & Overview ListView
     sdltest::clickCenter(win, "btnCompare");
     fx.app.processEvents();
     check("Compare triggered scan", engine.scanCalls == 1);
-    check("all 3 parallel ListViews show 60 aligned rows",
-          lvLeft->itemCount() == 60 && lvCenter->itemCount() == 60 && lvRight->itemCount() == 60);
-    check("Overview TreeView populated with root + 2 folders", treeOver->rowCount() == 3);
+    check("all 3 parallel ListViews show 62 aligned grouped rows",
+          lvLeft->itemCount() == 62 && lvCenter->itemCount() == 62 && lvRight->itemCount() == 62);
+    check("Overview ListView populated with root + 2 folders", lvOverview->itemCount() == 3);
     check("Synchronize button enabled", btnSync->isEnabled());
 
     // 3. Synchronized vertical scrolling across all 3 panes
@@ -186,31 +186,31 @@ int main() {
     lvRight->scrollTo(0, 0, velo::ScrollViewer::Scroll::Jump);
     fx.app.processEvents();
 
-    // 4. Synchronized row selection across all 3 panes
-    SDL_Rect r1 = lvLeft->rowRect(1);
-    sdltest::click(win, r1.x + 20, r1.y + r1.h / 2);
+    // 4. Synchronized row selection across all 3 panes (row 2 is first non-conflict file under 'docs')
+    SDL_Rect r2 = lvLeft->rowRect(2);
+    sdltest::click(win, r2.x + 20, r2.y + r2.h / 2);
     fx.app.processEvents();
-    check("selecting row 1 on Left selected row 1 on Center and Right",
-          lvLeft->isSelected(1) && lvCenter->isSelected(1) && lvRight->isSelected(1));
+    check("selecting row 2 on Left selected row 2 on Center and Right",
+          lvLeft->isSelected(2) && lvCenter->isSelected(2) && lvRight->isSelected(2));
 
-    // 5. Clicking checkbox half of Center cell toggles exclude (skip)
-    SDL_Rect c1 = lvCenter->cellRect(1, 0);
-    sdltest::click(win, c1.x + 12, c1.y + c1.h / 2);
+    // 5. Clicking checkbox slot of Center cell toggles exclude (skip)
+    SDL_Rect c2 = lvCenter->cellRect(2, 0);
+    sdltest::click(win, c2.x + 12, c2.y + c2.h / 2);
     fx.app.processEvents();
     check("clicking center checkbox toggled skip", engine.lastDir == "skip");
 
-    // 6. Clicking arrow half of Center cell cycles direction
-    sdltest::click(win, c1.x + c1.w - 16, c1.y + c1.h / 2);
+    // 6. Clicking arrow slot of Center cell cycles direction
+    sdltest::click(win, c2.x + c2.w - 16, c2.y + c2.h / 2);
     fx.app.processEvents();
     check("clicking center arrow cycled direction to left_to_right", engine.lastDir == "left_to_right");
 
     // 7. Bottom view filter toggle button hides Left->Right rows
     sdltest::clickCenter(win, "btnFilterLtoR");
     fx.app.processEvents();
-    check("toggling Left->Right filter reduced visible rows", lvLeft->itemCount() < 60);
+    check("toggling Left->Right filter reduced visible rows", lvLeft->itemCount() < 62);
     sdltest::clickCenter(win, "btnFilterLtoR");
     fx.app.processEvents();
-    check("re-enabling Left->Right filter restored 60 rows", lvLeft->itemCount() == 60);
+    check("re-enabling Left->Right filter restored 62 rows", lvLeft->itemCount() == 62);
 
     // 8. Click Synchronize
     sdltest::clickCenter(win, "btnSync");

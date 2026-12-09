@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ISyncView.h"
+#include "ShellIconCache.h"
 
 #include <velo/Application.h>
 #include <velo/Border.h>
@@ -16,7 +17,6 @@
 #include <velo/ScrollViewer.h>
 #include <velo/TextBox.h>
 #include <velo/ToggleButton.h>
-#include <velo/TreeView.h>
 #include <velo/Widgets.h>
 
 #include <map>
@@ -69,17 +69,32 @@ private:
         velo::IconButton* btnPair  = nullptr;
     };
 
+    struct OverviewRow {
+        std::string key;
+        std::string name;
+        std::string itemsText;
+        std::string sizeText;
+        std::string pctText;
+        int depth          = 0;
+        double sizePercent = 0.0;
+        bool isFilesGroup  = false;
+        bool isRoot        = false;
+    };
+
     void bindWidgets();
     void wireEvents();
     void configureDualPanes();
+    void configureOverviewList();
     void rebuildFolderPairWidgets();
     void syncScrollFrom(velo::ListView* source);
     void syncSelectionFrom(velo::ListView* source);
     void handleFileDrop(const std::string& path, SDL_Point at);
-    void populateOverviewChildren(velo::TreeViewItem& parent, const OverviewNode& node, const std::string& selectedKey,
-                                  velo::TreeViewItem*& outSelected);
+    void flattenOverviewNode(const OverviewNode& node, int depth);
+    void updateModeIndicators();
 
+    bool renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const;
     bool renderCenterActionCell(const velo::ListView::CellDraw& draw) const;
+    bool renderOverviewCell(const velo::ListView::CellDraw& draw) const;
     SDL_Color tintForKind(RowVisualKind kind) const;
     std::shared_ptr<velo::Image> tryLoadIcon(const char* relativePath) const;
 
@@ -88,6 +103,7 @@ private:
 
     velo::Application& app_;
     velo::Window& window_;
+    mutable ShellIconCache shellIcons_;
 
     std::vector<ProfileInfo> configs_;
     std::string activeConfig_;
@@ -96,7 +112,7 @@ private:
     ViewFilterState filters_;
     std::vector<DualPaneRow> rows_;
     std::vector<PairRowWidgets> pairWidgets_;
-    std::map<const velo::TreeViewItem*, std::string> overviewKeys_;
+    std::vector<OverviewRow> overviewRows_;
 
     bool syncingScroll_    = false;
     bool syncingSelection_ = false;
@@ -110,6 +126,7 @@ private:
     velo::Button* btnCompare_      = nullptr;
     velo::IconButton* btnSettings_ = nullptr;
     velo::IconButton* btnFilter_   = nullptr;
+    velo::Label* lblModeBadge_     = nullptr;
     velo::TextBox* txtSearch_      = nullptr;
     velo::Button* btnSync_         = nullptr;
     velo::Button* btnAbort_        = nullptr;
@@ -120,13 +137,16 @@ private:
     velo::IconButton* btnCfgSave_   = nullptr;
     velo::IconButton* btnCfgDelete_ = nullptr;
     velo::ListView* lvConfigs_      = nullptr;
-    velo::TreeView* treeOverview_   = nullptr;
+    velo::ListView* lvOverview_     = nullptr;
 
-    // Right workspace: Folder pairs + 3-pane spreadsheet
-    velo::StackPanel* pnlPairs_ = nullptr;
-    velo::ListView* lvLeft_     = nullptr;
-    velo::ListView* lvCenter_   = nullptr;
-    velo::ListView* lvRight_    = nullptr;
+    // Right workspace: Folder pairs + 3-pane spreadsheet + per-side footer
+    velo::StackPanel* pnlPairs_  = nullptr;
+    velo::ListView* lvLeft_      = nullptr;
+    velo::ListView* lvCenter_    = nullptr;
+    velo::ListView* lvRight_     = nullptr;
+    velo::Label* lblFooterLeft_   = nullptr;
+    velo::Label* lblFooterCenter_ = nullptr;
+    velo::Label* lblFooterRight_  = nullptr;
 
     // Bottom bar: View filters + stats + progress
     velo::Button* btnFilterLtoR_     = nullptr;

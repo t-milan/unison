@@ -60,21 +60,30 @@ private:
     void requestDiff(size_t visibleRow);
 
     std::vector<size_t> validPairs() const;
-    std::vector<std::string> buildPrefsList() const;
+    std::vector<std::string> buildPrefsList(const FolderPair& pair) const;
 
     void rebuildAll();
     void rebuildOverviewTree();
     void rebuildVisibleRows();
     void computeStats();
-    DualPaneRow makeDualPaneRow(const ReconItem& item) const;
+    DualPaneRow makeDualPaneRow(const ReconItem& item, int indentDepth = 0) const;
+    DualPaneRow makeSubItemRow(const ReconItem& parent, const DirChild& child, const std::string& fullRelPath,
+                               bool onLeft, bool onRight, int indentDepth) const;
     std::string formatSummaryBanner() const;
     void updateCapabilities();
 
+    static CompareReason compareReasonFor(const ReconItem& item);
+    static const char* compareReasonText(CompareReason reason);
     static SyncActionIcon actionIconFor(const ReconItem& item);
     static std::string actionTextFor(const ReconItem& item);
     static std::string statusTextFor(const ReconItem& item);
     static void splitRelPath(const std::string& fullPath, std::string& dirOut, std::string& nameOut);
     static bool itemIsExcluded(const ReconItem& item);
+
+    struct VisibleRowRef {
+        std::optional<size_t> allIdx;
+        std::string syntheticFolderKey;
+    };
 
     IEngineClient& engine_;
     ISyncView& view_;
@@ -88,10 +97,12 @@ private:
 
     BusyState state_       = BusyState::Idle;
     bool hasCompared_      = false;
+    bool foundArchives_    = false;
     int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
 
     std::vector<ReconItem> allItems_;
     std::vector<size_t> visibleToAll_;
+    std::vector<VisibleRowRef> visibleRowRefs_;
     std::vector<size_t> selectedVisibleRows_;
     std::map<std::pair<int, std::string>, std::string> prevDirBeforeSkip_;
     std::map<std::pair<int, std::string>, std::string> multiPairOverrides_;

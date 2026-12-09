@@ -236,10 +236,10 @@ ReconItem makeItem(int idx, const std::string& path, const std::string& dir, boo
     ri.isConflict       = conflict;
     ri.isDeletion       = del;
     ri.sizeBytes        = size;
-    if (hasLeft) ri.root1 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}};
-    else ri.root1 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}};
-    if (hasRight) ri.root2 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}};
-    else ri.root2 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}};
+    if (hasLeft) ri.root1 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}, {}, 0};
+    else ri.root1 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}, {}, 0};
+    if (hasRight) ri.root2 = ReplicaState{"file", "modified", "", size, 1, 1733700000.0, "props", {}, {}, 0};
+    else ri.root2 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}, {}, 0};
     if (conflict) ri.conflictReason = "both modified";
     return ri;
 }
@@ -271,7 +271,7 @@ int main() {
           view.pairs.size() == 1 && view.pairs[0].left == "C:/Left" && view.pairs[0].right == "C:/Right");
     check("canCompare enabled", view.caps.canCompare);
 
-    // 3. Compare populates dual-pane rows, Overview folder hierarchy, and bottom view stats
+    // 3. Compare populates grouped dual-pane rows, Overview folder hierarchy, and bottom view stats
     engine.nextScan.items = {
         makeItem(0, "docs/guide.md", "left_to_right", false, false, 1024, true, false),
         makeItem(1, "docs/conflict.txt", "conflict", true, false, 2048, true, true),
@@ -279,41 +279,74 @@ int main() {
     };
     view.onCompare();
     check("compare ran scan", engine.scanCalls == 1);
-    check("3 dual-pane rows populated", view.rows.size() == 3);
-    check("left-only file absent on right pane",
-          view.rows[1].leftName == "guide.md" && !view.rows[1].rightExists && view.rows[1].checked);
+    // 2 synthetic folder header rows ("docs", "images") + 3 file rows = 5 rows
+    check("5 grouped dual-pane rows populated (2 folder headers + 3 files)", view.rows.size() == 5);
+    check("row 0 is 'docs' folder header", view.rows[0].isFolderHeader && view.rows[0].leftName == "docs");
     check("conflict row unchecked with Conflict icon",
-          view.rows[0].leftName == "conflict.txt" && !view.rows[0].checked &&
-              view.rows[0].action == SyncActionIcon::Conflict);
-    check("overview tree built root + docs + images folders",
-          view.overview.itemCount == 3 && view.overview.children.size() == 2);
+          view.rows[1].leftName == "conflict.txt" && view.rows[1].indentDepth == 1 && !view.rows[1].checked &&
+              view.rows[1].action == SyncActionIcon::Conflict);
+    check("left-only file absent on right pane",
+          view.rows[2].leftName == "guide.md" && !view.rows[2].rightExists && view.rows[2].checked);
+    check("overview tree built root + images + docs sorted by size desc",
+          view.overview.itemCount == 3 && view.overview.children.size() == 2 &&
+              view.overview.children[0].name == "images" && view.overview.children[1].name == "docs");
     check("view stats counted 1 L->R, 1 R->L, 1 conflict",
           view.stats.countLeftToRight == 1 && view.stats.countRightToLeft == 1 && view.stats.countConflicts == 1);
 
     // 4. Overview folder selection scopes dual-pane rows
     view.onOverviewFolderSelected("docs");
-    check("selecting 'docs' in Overview filtered to 2 rows", view.rows.size() == 2);
+    check("selecting 'docs' in Overview filtered to 3 rows (header + 2 files)", view.rows.size() == 3);
     view.onOverviewFolderSelected("");
-    check("selecting root in Overview restored 3 rows", view.rows.size() == 3);
+    check("selecting root in Overview restored 5 rows", view.rows.size() == 5);
 
     // 5. Bottom view filter toggles
     auto f = view.filters;
     f.showLeftToRight = false;
     view.onFiltersChanged(f);
-    check("disabling Left->Right filter hid guide.md", view.rows.size() == 2);
+    check("disabling Left->Right filter hid guide.md", view.rows.size() == 4);
     f.showLeftToRight = true;
     view.onFiltersChanged(f);
-    check("re-enabling Left->Right filter restored 3 rows", view.rows.size() == 3);
+    check("re-enabling Left->Right filter restored 5 rows", view.rows.size() == 5);
 
     // 6. Central column checkbox toggle (exclude then restore) & arrow cycle
-    view.onToggleItemCheck(1); // guide.md (L->R) -> exclude
+    view.onToggleItemCheck(2); // guide.md (L->R) -> exclude
     check("unchecking guide.md sent skip", engine.lastDirRequested == "skip");
-    check("guide.md now unchecked/excluded", !view.rows[1].checked && view.rows[1].action == SyncActionIcon::Excluded);
-    view.onToggleItemCheck(1); // restore previous L->R
-    check("re-checking guide.md restored left_to_right", engine.lastDirRequested == "left_to_right" && view.rows[1].checked);
+    check("guide.md now unchecked/excluded", !view.rows[2].checked && view.rows[2].action == SyncActionIcon::Excluded);
+    view.onToggleItemCheck(2); // restore previous L->R
+    check("re-checking guide.md restored left_to_right", engine.lastDirRequested == "left_to_right" && view.rows[2].checked);
 
-    view.onCycleItemDirection(0); // conflict.txt -> left_to_right
+    view.onCycleItemDirection(1); // conflict.txt -> left_to_right
     check("cycling conflict arrow set left_to_right", engine.lastDirRequested == "left_to_right");
+
+    // 6b. Expanding a new directory ReconItem shows folder header + indented subfiles + Overview entry
+    ReconItem dirItem;
+    dirItem.index            = 0;
+    dirItem.path             = "subfolder";
+    dirItem.displayPath      = "subfolder";
+    dirItem.kind             = "different";
+    dirItem.direction        = "left_to_right";
+    dirItem.defaultDirection = "left_to_right";
+    dirItem.sizeBytes        = 6748;
+    dirItem.fileType         = "dir";
+    ReplicaState dirL{"dir", "created", "", 6748, 3, 1733700000.0, "dir", {}, {}, 0};
+    dirL.children.push_back(DirChild{"lightning.ico", "file", 2462, 1, 1733700000.0, {}});
+    dirL.children.push_back(DirChild{"tom_32.ico", "file", 4286, 1, 1733700000.0, {}});
+    dirItem.root1 = std::move(dirL);
+    dirItem.root2 = ReplicaState{"absent", "unchanged", "", 0, 0, 0.0, "", {}, {}, 0};
+    ReconItem rootFile = makeItem(1, "bee1.png", "right_to_left", false, false, 10000, false, true);
+    engine.nextScan.items = {dirItem, rootFile};
+    view.onCompare();
+    check("new dir expanded to root file + folder header + 2 subfiles (4 rows)", view.rows.size() == 4);
+    check("root file listed first before folder", view.rows[0].rightName == "bee1.png" && !view.rows[0].isFolderHeader);
+    check("folder header followed by indented subfiles",
+          view.rows[1].isFolderHeader && view.rows[1].leftName == "subfolder" && view.rows[2].isSubItem &&
+              view.rows[2].indentDepth == 1 && view.rows[2].leftName == "lightning.ico");
+    check("Overview includes Files bucket and top-level subfolder",
+          view.overview.children.size() == 2 && view.overview.children[0].isFilesGroup &&
+              view.overview.children[1].name == "subfolder" && view.overview.children[1].itemCount == 3);
+    view.onOverviewFolderSelected("::files");
+    check("selecting Files in Overview shows only root file", view.rows.size() == 1);
+    view.onOverviewFolderSelected("");
 
     // 7. Add & remove extra folder pair + Save configuration
     view.onAddFolderPair();

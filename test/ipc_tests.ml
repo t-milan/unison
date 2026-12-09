@@ -298,6 +298,9 @@ let () =
                    ] );
                ("ignore", Json.Array [Json.string "Name *.bak"]);
                ("confirm_big_deletes", Json.bool true);
+               ("sync_mode", Json.string "update_left");
+               ("sync_times", Json.bool true);
+               ("ignore_archives", Json.bool false);
              ])
         |> expect_ok "save_profile multi"
       in
@@ -306,6 +309,10 @@ let () =
         |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
       in
       check "save_profile preserved 2 pairs" (List.length saved_pairs = 2);
+      check "save_profile preserved sync_mode"
+        (Json.member "sync_mode" saved_multi = Some (Json.String "update_left"));
+      check "save_profile preserved sync_times"
+        (Json.member "sync_times" saved_multi = Some (Json.Bool true));
       ignore
         (call_with_prompt_handler c "delete_profile"
            (Json.Object [("name", Json.string "multi")])
@@ -384,6 +391,31 @@ let () =
       check "scan 2 has 0 items" (items_clean = []);
       check "scan 2 found_archives=true"
         (Json.member "found_archives" scan2 = Some (Json.Bool true));
+
+      (* 9b. New directory exposes recursive children in scan JSON *)
+      let subdir = Filename.concat root1 "sub" in
+      Unix.mkdir subdir 0o755;
+      write_text (Filename.concat subdir "nested.txt") "nested payload\n";
+      let scan_dir =
+        call_with_prompt_handler c "scan" (Json.Object []) |> expect_ok "scan dir"
+      in
+      let dir_items =
+        Json.member "items" scan_dir
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "scan dir found 1 dir item" (List.length dir_items = 1);
+      let sub_r1 =
+        List.hd dir_items |> Json.member "root1" |> Option.value ~default:Json.Null
+      in
+      let sub_kids =
+        Json.member "children" sub_r1
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "new dir serialized 1 child" (List.length sub_kids = 1);
+      check "new dir child name is nested.txt"
+        (Json.member "name" (List.hd sub_kids) = Some (Json.String "nested.txt"));
+      Unix.unlink (Filename.concat subdir "nested.txt");
+      Unix.rmdir subdir;
 
       (* 10. Dangerous big-delete prompt flow: empty root1, reject prompt *)
       Unix.unlink (Filename.concat root1 "only_left.txt");

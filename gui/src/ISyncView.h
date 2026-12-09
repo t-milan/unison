@@ -33,12 +33,31 @@ enum class SyncActionIcon {
     Excluded,
 };
 
+enum class CompareReason {
+    Unknown,
+    LeftOnly,
+    RightOnly,
+    DeletedLeft,
+    DeletedRight,
+    ModifiedLeft,
+    ModifiedRight,
+    Conflict,
+    Error,
+};
+
 struct DualPaneRow {
-    int engineIndex = 0;
+    int engineIndex = -1;
     int pairIndex   = 0;
+
+    int indentDepth       = 0;
+    bool isFolderHeader   = false;
+    bool isSubItem        = false;
+    bool isSyntheticGroup = false;
+    std::string relPath;
 
     std::string leftRelDir;
     std::string leftName;
+    std::string leftType; // "file", "dir", "symlink", ""
     std::string leftSize;
     std::string leftDate;
     bool leftExists        = false;
@@ -47,11 +66,13 @@ struct DualPaneRow {
     bool checked          = false;
     bool checkable        = true;
     bool forced           = false;
+    CompareReason reason  = CompareReason::Unknown;
     SyncActionIcon action = SyncActionIcon::None;
     std::string actionText;
 
     std::string rightRelDir;
     std::string rightName;
+    std::string rightType; // "file", "dir", "symlink", ""
     std::string rightSize;
     std::string rightDate;
     bool rightExists        = false;
@@ -63,10 +84,13 @@ struct DualPaneRow {
 };
 
 struct OverviewNode {
-    std::string key;   // "" for All folders, otherwise relative folder prefix
-    std::string label; // Display label including counts & total size
+    std::string key;   // "" for All folders, "::files" for root-level files, otherwise relative folder prefix
+    std::string name;  // Short display name ("All folders", "Files", "subfolder", ...)
+    std::string label; // Full summary label including counts & size
+    bool isFilesGroup  = false;
     int itemCount      = 0;
     int64_t totalBytes = 0;
+    double sizePercent = 0.0; // 0..100
     std::vector<OverviewNode> children;
 };
 
@@ -91,6 +115,18 @@ struct ViewStats {
     int64_t bytesToRight = 0;
     int64_t bytesToLeft  = 0;
     int64_t totalBytes   = 0;
+
+    // Per-side breakdown for FreeFileSync-style footer bar
+    int leftDirs      = 0;
+    int leftFiles     = 0;
+    int64_t leftBytes = 0;
+    int rightDirs      = 0;
+    int rightFiles     = 0;
+    int64_t rightBytes = 0;
+    int visibleRows    = 0;
+    int totalRows      = 0;
+    bool hasCompared   = false;
+    bool foundArchives = false;
 };
 
 struct UiCapabilities {
