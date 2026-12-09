@@ -125,6 +125,7 @@ void addDirChildrenToTree(TreeBuilder& folderNode, const std::string& folderKey,
 
 SyncPresenter::SyncPresenter(IEngineClient& engine, ISyncView& view) : engine_(engine), view_(view) {
     pairs_.push_back(FolderPair{"", ""});
+    settings_.ignorePatterns = defaultIgnorePatterns();
     wireEngineCallbacks();
     wireViewCallbacks();
 
@@ -315,8 +316,9 @@ void SyncPresenter::newConfig() {
     if (state_ != BusyState::Idle) return;
     activeConfig_.clear();
     activeLabel_.clear();
-    pairs_    = {FolderPair{"", ""}};
-    settings_ = SyncSettings{};
+    pairs_                   = {FolderPair{"", ""}};
+    settings_                = SyncSettings{};
+    settings_.ignorePatterns = defaultIgnorePatterns();
     allItems_.clear();
     equalItems_.clear();
     equalCount_ = 0;
@@ -420,6 +422,30 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
             refreshConfigs(activeConfig_);
         },
         [this](const std::string&, const std::string& msg) { view_.showError("Save Configuration Failed", msg); });
+}
+
+void SyncPresenter::persistActiveConfigQuietly() {
+    if (activeConfig_.empty()) return;
+    auto vp = validPairs();
+    if (vp.empty()) return;
+    ProfileInfo prof;
+    prof.name     = activeConfig_;
+    prof.label    = activeLabel_;
+    prof.settings = settings_;
+    for (size_t idx : vp) prof.pairs.push_back(pairs_[idx]);
+    prof.roots = {prof.pairs[0].left, prof.pairs[0].right};
+    engine_.saveProfile(
+        prof,
+        [this](ProfileInfo saved) {
+            for (auto& c : configs_) {
+                if (c.name == saved.name) {
+                    c = saved;
+                    break;
+                }
+            }
+            view_.setConfigurations(configs_, activeConfig_);
+        },
+        nullptr);
 }
 
 void SyncPresenter::deleteCurrentConfig() {
@@ -530,8 +556,9 @@ void SyncPresenter::runCompare() {
         return;
     }
 
-    state_            = BusyState::Comparing;
-    hasCompared_      = false;
+    state_                 = BusyState::Comparing;
+    compareAbortRequested_ = false;
+    hasCompared_           = false;
     hasScanResult_    = false;
     foundArchives_    = false;
     activeEnginePair_ = -1;
@@ -554,6 +581,10 @@ void SyncPresenter::runCompare() {
 }
 
 void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices) {
+    if (compareAbortRequested_) {
+        cancelCompare();
+        return;
+    }
     if (stepIdx >= validPairIndices.size()) {
         finishCompare(false);
         return;
@@ -564,8 +595,16 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     const bool singlePair = (validPairIndices.size() == 1);
 
     auto onOpened = [this, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
+        if (compareAbortRequested_) {
+            cancelCompare();
+            return;
+        }
         engine_.scan(
             [this, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
+                if (res.aborted || compareAbortRequested_) {
+                    cancelCompare();
+                    return;
+                }
                 if (res.foundArchives) foundArchives_ = true;
                 equalCount_ += res.equalCount;
                 equalBytes_ += res.equalBytes;
@@ -585,6 +624,10 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                 }
             },
             [this](const std::string&, const std::string& msg) {
+                if (compareAbortRequested_) {
+                    cancelCompare();
+                    return;
+                }
                 state_ = BusyState::Idle;
                 updateCapabilities();
                 view_.setStatusText("Compare failed: " + msg);
@@ -593,6 +636,10 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     };
 
     auto onOpenErr = [this](const std::string&, const std::string& msg) {
+        if (compareAbortRequested_) {
+            cancelCompare();
+            return;
+        }
         state_ = BusyState::Idle;
         updateCapabilities();
         view_.setStatusText("Failed to open folders: " + msg);
@@ -600,6 +647,26 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     };
 
     engine_.openRoots(fp.left, fp.right, prefs, std::move(onOpened), std::move(onOpenErr));
+}
+
+void SyncPresenter::cancelCompare() {
+    state_                 = BusyState::Idle;
+    compareAbortRequested_ = false;
+    hasCompared_           = false;
+    hasScanResult_         = false;
+    foundArchives_         = false;
+    activeEnginePair_      = -1;
+    allItems_.clear();
+    equalItems_.clear();
+    equalCount_ = 0;
+    equalBytes_ = 0;
+    visibleToAll_.clear();
+    visibleRowRefs_.clear();
+    selectedVisibleRows_.clear();
+    view_.setProgress(0.0, false);
+    rebuildAll();
+    view_.setStatusText("Comparison cancelled.");
+    updateCapabilities();
 }
 
 void SyncPresenter::finishCompare(bool anyEqualUpdates) {
@@ -750,9 +817,14 @@ void SyncPresenter::finishSync(const SyncResult& res) {
 }
 
 void SyncPresenter::abortSync() {
-    if (state_ != BusyState::Syncing) return;
-    view_.setStatusText("Aborting synchronization...");
-    engine_.abortSync();
+    if (state_ == BusyState::Syncing) {
+        view_.setStatusText("Aborting synchronization...");
+        engine_.abortSync();
+    } else if (state_ == BusyState::Comparing) {
+        compareAbortRequested_ = true;
+        view_.setStatusText("Cancelling comparison...");
+        engine_.abortSync();
+    }
 }
 
 void SyncPresenter::toggleItemCheck(size_t visibleRow) {
@@ -874,26 +946,49 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
 }
 
 void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
-    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
+    if (state_ != BusyState::Idle || visibleRow >= visibleRowRefs_.size()) return;
     const auto& ref = visibleRowRefs_[visibleRow];
-    if (!ref.allIdx) return;
-    const ReconItem& item = allItems_[*ref.allIdx];
-    if (activeEnginePair_ >= 0 && validPairs().size() == 1) {
-        engine_.ignoreItem(
-            item.index, mode,
-            [this](IgnoreResult res) {
-                if (!res.pattern.empty()) settings_.ignorePatterns.push_back(res.pattern);
+    if (ref.relPath.empty()) return;
+
+    const bool singleActivePair = (activeEnginePair_ >= 0 && validPairs().size() == 1);
+    const std::string targetPath = ref.relPath;
+    engine_.ignorePath(
+        targetPath, mode,
+        [this, singleActivePair](IgnoreResult res) {
+            if (!res.pattern.empty() &&
+                std::find(settings_.ignorePatterns.begin(), settings_.ignorePatterns.end(), res.pattern) ==
+                    settings_.ignorePatterns.end()) {
+                settings_.ignorePatterns.push_back(res.pattern);
+            }
+            if (singleActivePair) {
                 for (auto& it : res.items) it.pairIndex = activeEnginePair_;
-                allItems_    = std::move(res.items);
+                allItems_ = std::move(res.items);
+                for (auto& eq : res.equalItems) eq.pairIndex = activeEnginePair_;
+                equalItems_ = std::move(res.equalItems);
+                equalCount_ = res.equalCount;
+                equalBytes_ = res.equalBytes;
                 hasCompared_ = !allItems_.empty();
                 selectedVisibleRows_.clear();
-                view_.setSettings(settings_);
                 rebuildAll();
-                view_.setStatusText("Added filter '" + res.pattern + "' — " + formatSummaryBanner());
-                updateCapabilities();
-            },
-            [this](const std::string&, const std::string& msg) { view_.showError("Ignore Failed", msg); });
-    }
+            }
+            view_.setSettings(settings_);
+            std::string savedNote;
+            if (!activeConfig_.empty()) {
+                persistActiveConfigQuietly();
+                savedNote = " (saved to '" + activeConfig_ + "')";
+            } else {
+                savedNote = " (active for session)";
+            }
+            if (singleActivePair) {
+                view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote + " — " +
+                                    formatSummaryBanner());
+            } else {
+                view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote +
+                                    " — click Compare to refresh.");
+            }
+            updateCapabilities();
+        },
+        [this](const std::string&, const std::string& msg) { view_.showError("Exclude Filter Failed", msg); });
 }
 
 void SyncPresenter::requestDiff(size_t visibleRow) {
@@ -1188,7 +1283,7 @@ void SyncPresenter::rebuildVisibleRows() {
             if (!selfMatches && !childSubMatches) continue;
 
             rows.push_back(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
-            visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}});
+            visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}, childPath});
 
             if (child.type == "dir" && !child.children.empty()) {
                 self(self, parentAllIdx, parent, child.children, childPath, onLeft, onRight, depth + 1);
@@ -1223,7 +1318,7 @@ void SyncPresenter::rebuildVisibleRows() {
                 grp.action           = SyncActionIcon::None;
                 grp.tooltip          = dir + "  (folder group — click checkbox to toggle all items inside)";
                 rows.push_back(std::move(grp));
-                visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, dir});
+                visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, dir, dir});
             }
             baseIndent = 1;
         } else if (isDirItem(item)) {
@@ -1232,7 +1327,7 @@ void SyncPresenter::rebuildVisibleRows() {
 
         DualPaneRow mainRow = makeDualPaneRow(item, baseIndent);
         rows.push_back(std::move(mainRow));
-        visibleRowRefs_.push_back(VisibleRowRef{idx, {}});
+        visibleRowRefs_.push_back(VisibleRowRef{idx, {}, item.path});
 
         // Expand recursive children for directory ReconItems (new or deleted folders)
         if (isDirItem(item)) {
@@ -1268,7 +1363,7 @@ void SyncPresenter::rebuildVisibleRows() {
                     more.rightName   = msg;
                 }
                 rows.push_back(std::move(more));
-                visibleRowRefs_.push_back(VisibleRowRef{idx, {}});
+                visibleRowRefs_.push_back(VisibleRowRef{idx, {}, {}});
             }
         }
     }
@@ -1331,7 +1426,7 @@ void SyncPresenter::rebuildVisibleRows() {
                     grp.action           = SyncActionIcon::None;
                     grp.tooltip          = dir + "  (matching folder)";
                     rows.push_back(std::move(grp));
-                    visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}});
+                    visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}, dir});
                 }
                 indent = 1;
             }
@@ -1363,7 +1458,7 @@ void SyncPresenter::rebuildVisibleRows() {
             eqRow.statusText  = "Equal";
             eqRow.tooltip     = eq.path + "\nIdentical on both sides (unchanged)";
             rows.push_back(std::move(eqRow));
-            visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}});
+            visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}, eq.path});
         }
     }
 
@@ -1633,7 +1728,7 @@ void SyncPresenter::updateCapabilities() {
     caps.busy            = (state_ != BusyState::Idle);
     caps.canCompare      = (state_ == BusyState::Idle && !validPairs().empty());
     caps.canSync         = (state_ == BusyState::Idle && hasCompared_ && stats_.activeItems > 0);
-    caps.canAbort        = (state_ == BusyState::Syncing);
+    caps.canAbort        = (state_ == BusyState::Comparing || state_ == BusyState::Syncing);
     caps.canActOnItems   = (state_ == BusyState::Idle && hasCompared_ && !selectedVisibleRows_.empty());
     caps.canDiff         = (state_ == BusyState::Idle && hasCompared_ && selectedVisibleRows_.size() == 1);
     caps.canSaveConfig   = (state_ == BusyState::Idle && !validPairs().empty());

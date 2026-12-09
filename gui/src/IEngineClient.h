@@ -44,6 +44,8 @@ public:
                               std::function<void(DirectionResult)> onOk, ErrorFn onErr) = 0;
     virtual void ignoreItem(int index, const std::string& mode, std::function<void(IgnoreResult)> onOk,
                             ErrorFn onErr) = 0;
+    virtual void ignorePath(const std::string& relPath, const std::string& mode, std::function<void(IgnoreResult)> onOk,
+                            ErrorFn onErr) = 0;
     virtual void diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) = 0;
     virtual void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) = 0;
     virtual void replyPrompt(int promptId, bool accept) = 0;

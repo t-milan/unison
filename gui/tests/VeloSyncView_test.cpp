@@ -94,8 +94,16 @@ public:
         if (onOk) onOk(DirectionResult{static_cast<int>(indices.size()), scanRes.items, scanRes.summary});
     }
     void ignoreItem(int, const std::string&, std::function<void(IgnoreResult)> onOk, ErrorFn) override {
-        if (onOk) onOk(IgnoreResult{"Path {x}", true, scanRes.items, scanRes.summary});
+        if (onOk) onOk(IgnoreResult{"Path {x}", true, scanRes.items, scanRes.summary, {}, 0, 0});
     }
+    void ignorePath(const std::string& p, const std::string& mode, std::function<void(IgnoreResult)> onOk,
+                    ErrorFn) override {
+        lastIgnoredPath = p;
+        lastIgnoredMode = mode;
+        if (onOk) onOk(IgnoreResult{"Path {" + p + "}", false, scanRes.items, scanRes.summary, {}, 0, 0});
+    }
+    std::string lastIgnoredPath;
+    std::string lastIgnoredMode;
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
         if (onOk) onOk(DiffResult{"Diff", "-a\n+b\n"});
     }
@@ -234,7 +242,34 @@ int main() {
     fx.app.processEvents();
     check("clicking '-' removed folder pair safely", presenter.folderPairs().size() == 3);
 
-    // 10. Settings dialog opens cleanly & theme switching works
+    // 10. Context menu Exclude via filter submenu adapts to file (3 choices incl. *.ext) vs folder (2 choices, no ext)
+    if (auto* cm = lvLeft->contextMenu(); cm && cm->onOpening) {
+        // Row 0 is synthetic folder header "docs"
+        lvLeft->selectRow(0);
+        cm->onOpening(*lvLeft);
+        const velo::MenuItem* exclSub = nullptr;
+        for (const auto& item : cm->items()) {
+            if (item->getText() == "Exclude via filter") {
+                exclSub = item.get();
+                break;
+            }
+        }
+        check("context menu has Exclude via filter submenu", exclSub != nullptr);
+        if (exclSub) {
+            check("folder row shows 2 filter choices (no extension option)",
+                  exclSub->items().size() == 2 && exclSub->items()[0]->getText() == "*\\docs\\" &&
+                      exclSub->items()[1]->getText() == "\\docs\\");
+        }
+        // Row 2 is file "docs/file_01.txt" (or similar .txt file)
+        lvLeft->selectRow(2);
+        cm->onOpening(*lvLeft);
+        if (exclSub) {
+            check("file row shows 3 filter choices starting with *.txt",
+                  exclSub->items().size() == 3 && exclSub->items()[0]->getText() == "*.txt");
+        }
+    }
+
+    // 11. Settings dialog opens cleanly & theme switching works
     sdltest::clickCenter(win, "btnSettings");
     fx.app.processEvents();
     check("Settings modal dialog opened", win.hasDialog());

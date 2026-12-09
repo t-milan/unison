@@ -188,7 +188,7 @@ let rec archive_stats = function
         cmap (1, 0L)
   | Update.NoArchive -> (0, 0L)
 
-let rec collect_archive_children ~budget ~truncated cmap =
+let rec collect_archive_children ~budget ~truncated prefix cmap =
   let entries =
     Update.NameMap.fold (fun nm sub acc -> (nm, sub) :: acc) cmap []
     |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
@@ -196,7 +196,9 @@ let rec collect_archive_children ~budget ~truncated cmap =
   let acc = ref [] in
   Safelist.iter
     (fun (nm, sub) ->
-      if !budget <= 0 then incr truncated
+      let child_path = Path.child prefix nm in
+      if Globals.shouldIgnore child_path then ()
+      else if !budget <= 0 then incr truncated
       else
         match sub with
         | Update.ArchiveFile (desc, _, _, _) ->
@@ -224,7 +226,7 @@ let rec collect_archive_children ~budget ~truncated cmap =
               :: !acc
         | Update.ArchiveDir (desc, submap) ->
             decr budget;
-            let sub_json = collect_archive_children ~budget ~truncated submap in
+            let sub_json = collect_archive_children ~budget ~truncated child_path submap in
             let item_cnt, total_sz = archive_stats sub in
             acc :=
               Json.Object
@@ -259,7 +261,7 @@ let replica_content_to_json ~budget path rc errors =
           try
             match Update.getSubArchiveLocal path with
             | Update.ArchiveDir (_, cmap) ->
-                collect_archive_children ~budget ~truncated cmap
+                collect_archive_children ~budget ~truncated path cmap
             | _ -> []
           with _ -> [])
       | _ -> []
@@ -605,7 +607,7 @@ let parse_request line =
 
 (* ---------------- Interactive prompt & abort polling ---------------- *)
 
-let poll_abort_during_sync () =
+let poll_abort_during_op op_name () =
   let rec drain () =
     match try_read_line_nonblocking () with
     | None -> ()
@@ -618,13 +620,15 @@ let poll_abort_during_sync () =
               send_result id (Json.Object [("aborted", Json.bool true)])
           | id, method_name, _ ->
               send_error id "busy"
-                ("Cannot handle '" ^ method_name ^ "' while sync is in progress")
+                ("Cannot handle '" ^ method_name ^ "' while " ^ op_name ^ " is in progress")
           | exception Rpc_error (code, msg) ->
               send_error Json.Null code msg
         end;
         drain ()
   in
   drain ()
+
+let poll_abort_during_sync () = poll_abort_during_op "sync" ()
 
 let wait_for_prompt_reply prompt_id =
   let rec loop () =
@@ -919,7 +923,8 @@ let collect_equal_items items_arr =
       (fun (nm, sub) ->
         let name_str = Name.toString nm in
         let full = if prefix = "" then name_str else prefix ^ "/" ^ name_str in
-        if not (Hashtbl.mem diff_paths full) then
+        let full_path = Path.fromString full in
+        if not (Hashtbl.mem diff_paths full) && not (Globals.shouldIgnore full_path) then
           match sub with
           | Update.ArchiveFile (desc, _, _, _) ->
               let sz = Uutil.Filesize.toInt64 (Props.length desc) in
@@ -980,6 +985,8 @@ let handle_scan params =
   in
   let last_emit = ref 0. in
   let on_status path =
+    poll_abort_during_op "scan" ();
+    Abort.checkAll ();
     let now = Unix.gettimeofday () in
     if path = "" || now -. !last_emit >= 0.05 then begin
       last_emit := now;
@@ -990,39 +997,61 @@ let handle_scan params =
     emit_event "status"
       (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
   in
-  let res =
+  Abort.reset ();
+  let scan_outcome =
     try
-      Uicommon.Session.scan ~pathsOpt ~on_status ~displayWaitMessage ()
-    with e ->
-      (try Uicommon.Session.unlock_archives () with _ -> ());
-      raise e
+      Ok (Uicommon.Session.scan ~pathsOpt ~on_status ~displayWaitMessage ())
+    with
+    | e when Abort.testException e ->
+        (try Uicommon.Session.unlock_archives () with _ -> ());
+        current_state := Open { profile };
+        Error `Aborted
+    | e ->
+        (try Uicommon.Session.unlock_archives () with _ -> ());
+        raise e
   in
-  let items_arr = Array.of_list res.items in
-  let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
-  if Array.length items_arr = 0 then begin
-    Uicommon.Session.unlock_archives ();
-    current_state := Open { profile }
-  end else
-    current_state :=
-      Scanned
-        {
-          profile;
-          items = items_arr;
-          dangerous_paths = res.dangerous_paths;
-        };
-  let items_json, summary_json = items_and_summary_json items_arr in
-  Json.Object
-    [
-      ("items", items_json);
-      ("summary", summary_json);
-      ("any_equal_updates", Json.bool res.any_equal_updates);
-      ( "dangerous_paths",
-        Json.Array (Safelist.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
-      ("found_archives", Json.bool res.found_archives);
-      ("equal_items", equal_json);
-      ("equal_count", Json.int equal_count);
-      ("equal_bytes", Json.int64 equal_bytes);
-    ]
+  match scan_outcome with
+  | Error `Aborted ->
+      Json.Object
+        [
+          ("aborted", Json.bool true);
+          ("items", Json.Array []);
+          ("summary", summary_to_json (Uicommon.Session.summarize []));
+          ("any_equal_updates", Json.bool false);
+          ("dangerous_paths", Json.Array []);
+          ("found_archives", Json.bool false);
+          ("equal_items", Json.Array []);
+          ("equal_count", Json.int 0);
+          ("equal_bytes", Json.int64 0L);
+        ]
+  | Ok res ->
+      let items_arr = Array.of_list res.items in
+      let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
+      if Array.length items_arr = 0 then begin
+        Uicommon.Session.unlock_archives ();
+        current_state := Open { profile }
+      end else
+        current_state :=
+          Scanned
+            {
+              profile;
+              items = items_arr;
+              dangerous_paths = res.dangerous_paths;
+            };
+      let items_json, summary_json = items_and_summary_json items_arr in
+      Json.Object
+        [
+          ("aborted", Json.bool false);
+          ("items", items_json);
+          ("summary", summary_json);
+          ("any_equal_updates", Json.bool res.any_equal_updates);
+          ( "dangerous_paths",
+            Json.Array (Safelist.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
+          ("found_archives", Json.bool res.found_archives);
+          ("equal_items", equal_json);
+          ("equal_count", Json.int equal_count);
+          ("equal_bytes", Json.int64 equal_bytes);
+        ]
 
 let parse_direction = function
   | "left_to_right" -> Uicommon.Session.DirLeftToRight
@@ -1060,56 +1089,106 @@ let handle_set_direction params =
         ]
   | _ -> rpc_err "invalid_state" "No active scan; call scan first"
 
+let rec prune_ignored_ui path = function
+  | Updates (Dir (desc, kids, perm, emptied), prev) ->
+      let kids' =
+        Safelist.filterMap
+          (fun (nm, child_ui) ->
+            let cp = Path.child path nm in
+            if Globals.shouldIgnore cp then None
+            else Some (nm, prune_ignored_ui cp child_ui))
+          kids
+      in
+      Updates (Dir (desc, kids', perm, emptied), prev)
+  | other -> other
+
+let prune_ignored_rc path rc =
+  let ui' = prune_ignored_ui path rc.ui in
+  if ui' == rc.ui then rc
+  else { rc with ui = ui'; size = Update.updateSize path ui' }
+
+let prune_ignored_ri ri =
+  match ri.replicas with
+  | Problem _ -> ri
+  | Different diff ->
+      let rc1' = prune_ignored_rc ri.path1 diff.rc1 in
+      let rc2' = prune_ignored_rc ri.path2 diff.rc2 in
+      if rc1' == diff.rc1 && rc2' == diff.rc2 then ri
+      else { ri with replicas = Different { diff with rc1 = rc1'; rc2 = rc2' } }
+
 let handle_ignore params =
-  match !current_state with
-  | Scanned s ->
-      let idx = req_int params "index" in
-      let mode = req_string params "mode" in
-      let len = Array.length s.items in
-      if idx < 0 || idx >= len then
-        rpc_err "invalid_params"
-          (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
-      let path = s.items.(idx).path1 in
-      let pattern =
-        match mode with
-        | "path" -> Uicommon.ignorePath path
-        | "name" -> (
-            match Path.finalName path with
-            | Some _ -> Uicommon.ignoreName path
-            | None -> rpc_err "invalid_params" "Cannot ignore root path by name")
-        | "ext" -> (
-            match Path.finalName path with
-            | Some _ -> Uicommon.ignoreExt path
-            | None -> rpc_err "invalid_params" "Cannot ignore root path by extension")
-        | other -> rpc_err "invalid_params" ("Unknown ignore mode: " ^ other)
-      in
-      let persisted =
-        match !Prefs.profileName with
-        | Some _ ->
-            Uicommon.addIgnorePattern pattern;
-            true
-        | None ->
-            if pattern = "Path " then
-              raise (Util.Transient "Can't ignore the root path!");
-            Globals.addRegexpToIgnore pattern;
-            Lwt_unix.run (Globals.propagatePrefs ());
-            false
-      in
-      let remaining =
-        Safelist.filter
-          (fun ri -> not (Globals.shouldIgnore ri.path1))
-          (Array.to_list s.items)
-      in
-      s.items <- Array.of_list remaining;
-      let items_json, summary_json = items_and_summary_json s.items in
-      Json.Object
-        [
-          ("pattern", Json.string pattern);
-          ("persisted", Json.bool persisted);
-          ("items", items_json);
-          ("summary", summary_json);
-        ]
-  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+  let mode = req_string params "mode" in
+  let path =
+    match opt_string params "path" with
+    | Some p ->
+        let trimmed = String.trim p in
+        if trimmed = "" then
+          rpc_err "invalid_params" "Parameter 'path' must be non-empty";
+        Path.fromString trimmed
+    | None -> (
+        match !current_state with
+        | Scanned s ->
+            let idx = req_int params "index" in
+            let len = Array.length s.items in
+            if idx < 0 || idx >= len then
+              rpc_err "invalid_params"
+                (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
+            s.items.(idx).path1
+        | _ -> rpc_err "invalid_state" "No active scan; call scan first or pass 'path'")
+  in
+  let pattern =
+    match mode with
+    | "path" -> Uicommon.ignorePath path
+    | "name" -> (
+        match Path.finalName path with
+        | Some _ -> Uicommon.ignoreName path
+        | None -> rpc_err "invalid_params" "Cannot ignore root path by name")
+    | "ext" -> (
+        match Path.finalName path with
+        | Some _ -> Uicommon.ignoreExt path
+        | None -> rpc_err "invalid_params" "Cannot ignore root path by extension")
+    | other -> rpc_err "invalid_params" ("Unknown ignore mode: " ^ other)
+  in
+  let persisted =
+    match !Prefs.profileName with
+    | Some _ ->
+        Uicommon.addIgnorePattern pattern;
+        true
+    | None ->
+        if pattern = "Path " then
+          raise (Util.Transient "Can't ignore the root path!");
+        Globals.addRegexpToIgnore pattern;
+        (match !current_state with
+         | Open _ | Scanned _ -> Lwt_unix.run (Globals.propagatePrefs ())
+         | Idle -> ());
+        false
+  in
+  let items_arr =
+    match !current_state with
+    | Scanned s ->
+        let remaining =
+          Safelist.filterMap
+            (fun ri ->
+              if Globals.shouldIgnore ri.path1 then None
+              else Some (prune_ignored_ri ri))
+            (Array.to_list s.items)
+        in
+        s.items <- Array.of_list remaining;
+        s.items
+    | Open _ | Idle -> [||]
+  in
+  let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
+  let items_json, summary_json = items_and_summary_json items_arr in
+  Json.Object
+    [
+      ("pattern", Json.string pattern);
+      ("persisted", Json.bool persisted);
+      ("items", items_json);
+      ("summary", summary_json);
+      ("equal_items", equal_json);
+      ("equal_count", Json.int equal_count);
+      ("equal_bytes", Json.int64 equal_bytes);
+    ]
 
 let handle_diff params =
   match !current_state with

@@ -55,6 +55,20 @@ inline const char* syncModeLabel(SyncMode m) {
     }
 }
 
+inline std::vector<std::string> defaultIgnorePatterns() {
+    return {
+        "Name $RECYCLE.BIN",
+        "Name System Volume Information",
+        "Name pagefile.sys",
+        "Name hiberfil.sys",
+        "Name swapfile.sys",
+        "Name DumpStack.log.tmp",
+        "Name Thumbs.db",
+        "Name desktop.ini",
+        "Name .DS_Store",
+    };
+}
+
 struct SyncSettings {
     SyncMode syncMode      = SyncMode::TwoWay;
     bool confirmBigDeletes = true;
@@ -157,6 +171,7 @@ struct ScanResult {
     std::vector<EqualItem> equalItems;
     int equalCount     = 0;
     int64_t equalBytes = 0;
+    bool aborted       = false;
 };
 
 struct DirectionResult {
@@ -170,6 +185,9 @@ struct IgnoreResult {
     bool persisted = false;
     std::vector<ReconItem> items;
     SyncSummary summary;
+    std::vector<EqualItem> equalItems;
+    int equalCount     = 0;
+    int64_t equalBytes = 0;
 };
 
 struct DiffResult {

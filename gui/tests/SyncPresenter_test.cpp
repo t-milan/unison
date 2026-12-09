@@ -1,5 +1,6 @@
 #include "SyncPresenter.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -38,8 +39,12 @@ public:
     std::string lastDirRequested;
     std::vector<int> lastDirIndices;
 
+    bool deferScan = false;
+    std::function<void(ScanResult)> pendingScanOk;
     bool deferSync = false;
     std::function<void(SyncResult)> pendingSyncOk;
+    std::string lastIgnoredPath;
+    std::string lastIgnoredMode;
 
     bool start(std::string&) override {
         running = true;
@@ -107,6 +112,10 @@ public:
 
     void scan(std::function<void(ScanResult)> onOk, ErrorFn) override {
         ++scanCalls;
+        if (deferScan) {
+            pendingScanOk = std::move(onOk);
+            return;
+        }
         if (onOk) onOk(nextScan);
     }
 
@@ -144,7 +153,18 @@ public:
             rem.push_back(std::move(it));
         }
         nextScan.items = rem;
-        if (onOk) onOk(IgnoreResult{"Path {ignored}", true, nextScan.items, nextScan.summary});
+        if (onOk) onOk(IgnoreResult{"Path {ignored}", true, nextScan.items, nextScan.summary, {}, 0, 0});
+    }
+
+    void ignorePath(const std::string& relPath, const std::string& mode, std::function<void(IgnoreResult)> onOk,
+                    ErrorFn) override {
+        lastIgnoredPath = relPath;
+        lastIgnoredMode = mode;
+        std::string pat = (mode == "ext") ? "Name {,.}*{.ico}" : ("Path {" + relPath + "}");
+        if (onOk) {
+            onOk(IgnoreResult{pat, false, nextScan.items, nextScan.summary, nextScan.equalItems, nextScan.equalCount,
+                              nextScan.equalBytes});
+        }
     }
 
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
@@ -185,6 +205,7 @@ public:
     double progress      = 0.0;
     bool progressVisible = false;
     UiCapabilities caps;
+    std::string lastError;
     std::string lastDiffTitle;
     int lastPromptId = -1;
     bool askedSaveAs = false;
@@ -216,7 +237,7 @@ public:
         progressVisible = v;
     }
     void setCapabilities(const UiCapabilities& c) override { caps = c; }
-    void showError(const std::string&, const std::string&) override {}
+    void showError(const std::string&, const std::string& msg) override { lastError = msg; }
     void showInfo(const std::string&, const std::string&) override {}
     void showDiffDialog(const std::string& t, const std::string&) override { lastDiffTitle = t; }
     void showSaveConfigDialog(const std::string&, const std::string&) override { askedSaveAs = true; }
@@ -398,12 +419,52 @@ int main() {
     engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
     check("sync ended cleanly", !presenter.isBusy());
 
-    // 9. New configuration prompts Save As when saving unnamed config
+    // 9. New configuration prompts Save As when saving unnamed config, and initializes default OS exclusions
     view.onNewConfig();
+    bool hasRecycleIgnore = std::find(presenter.settings().ignorePatterns.begin(),
+                                      presenter.settings().ignorePatterns.end(),
+                                      "Name $RECYCLE.BIN") != presenter.settings().ignorePatterns.end();
+    bool hasSviIgnore     = std::find(presenter.settings().ignorePatterns.begin(),
+                                      presenter.settings().ignorePatterns.end(),
+                                      "Name System Volume Information") != presenter.settings().ignorePatterns.end();
+    check("new config pre-populates default Windows system exclusions", hasRecycleIgnore && hasSviIgnore);
     view.onFolderPathChanged(0, false, "C:/NewL");
     view.onFolderPathChanged(0, true, "C:/NewR");
     view.onSaveConfig();
     check("saving unnamed config opened Save As dialog", view.askedSaveAs);
+
+    // 10. Abort during Compare cancels cleanly without error dialog
+    engine.deferScan = true;
+    view.lastError.clear();
+    view.onCompare();
+    check("during compare: busy & canAbort enabled", presenter.isBusy() && view.caps.canAbort && !view.caps.canCompare);
+    int prevAborts = engine.abortCalls;
+    view.onAbort();
+    check("abort during compare forwarded to engine", engine.abortCalls == prevAborts + 1);
+    ScanResult abortedScan;
+    abortedScan.aborted = true;
+    engine.pendingScanOk(abortedScan);
+    engine.deferScan = false;
+    check("aborted compare returned cleanly to Idle with no error popup",
+          !presenter.isBusy() && !view.caps.canAbort && view.lastError.empty() &&
+              view.status == "Comparison cancelled.");
+
+    // 11. Exclude via filter on an expanded directory sub-item uses exact child relPath & auto-saves active config
+    view.onSelectConfig("work", false);
+    if (view.pairs.size() > 1) view.onRemoveFolderPair(1);
+    view.onCompare();
+    int prevSaves = engine.saveCalls;
+    size_t subRow = 0;
+    for (size_t r = 0; r < view.rows.size(); ++r) {
+        if (view.rows[r].isSubItem && view.rows[r].leftName == "lightning.ico") {
+            subRow = r;
+            break;
+        }
+    }
+    view.onIgnoreItem(subRow, "ext");
+    check("exclude via filter on sub-item sent exact child relPath",
+          engine.lastIgnoredPath == "subfolder/lightning.ico" && engine.lastIgnoredMode == "ext");
+    check("exclude via filter persisted to active saved config", engine.saveCalls == prevSaves + 1);
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

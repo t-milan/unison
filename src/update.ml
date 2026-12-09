@@ -1449,11 +1449,19 @@ let showStatus scanInfo path =
       if t -. !t0 > 0.05 then begin
         if scanInfo.showStatus then
           Uutil.showUpdateStatus (Path.toString path);
+        Abort.checkAll ();
         t0 := t
       end
   end
 
-let showStatusDir path = ()
+let showStatusDir scanInfo path =
+  let t = Unix.gettimeofday () in
+  if t -. !t0 > 0.05 then begin
+    if scanInfo.showStatus then
+      Uutil.showUpdateStatus (Path.toString path);
+    Abort.checkAll ();
+    t0 := t
+  end
 
 (* BCP (4/09) The code above tries to be smart about showing status messages
    at regular intervals, but people seem to find this confusing.
@@ -1717,7 +1725,7 @@ let rec buildUpdateChildren
     : archive NameMap.t option * (Name.t * Common.updateItem) list *
       bool * bool
     =
-  showStatusDir path;
+  showStatusDir scanInfo path;
   Fswatch.scanDirectory path;
   let skip =
     Pred.test immutable (Path.toString path) &&
@@ -1985,7 +1993,7 @@ and buildUpdateRec archive currfspath path scanInfo =
          Updates (Dir (info.Fileinfo.desc, childUpdates, PropsUpdated, false),
                   oldInfoOf archive))
   with
-    Util.Transient(s) -> None, Error(s)
+    Util.Transient(s) as e when not (Abort.testException e) -> None, Error(s)
 
 (* Compute the updates for the tree of paths [tree] against archive. *)
 let rec buildUpdatePathTree archive fspath here tree scanInfo =
@@ -2497,19 +2505,20 @@ let t1 = Unix.gettimeofday () in
         Safelist.map (fun p -> (p, Some PathTreeLeaf)) pathList
   in
   let (archive, updates) =
-    Safelist.fold_right
-      (fun (path, pathTreeOpt) (arch, upd) ->
-         match pathTreeOpt with
-           Some pathTree when not (Globals.shouldIgnore path) ->
-             let (arch', ui, localPath, props) =
-               buildUpdate arch fspath path Path.empty path pathTree scanInfo
-             in
-             (arch', (localPath, ui, props) :: upd)
-         | _ ->
-             (arch, (translatePathLocal fspath path, NoUpdates, []) :: upd))
-      paths (archive, [])
+    Fun.protect ~finally:Fpcache.finish (fun () ->
+      Safelist.fold_right
+        (fun (path, pathTreeOpt) (arch, upd) ->
+           Abort.checkAll ();
+           match pathTreeOpt with
+             Some pathTree when not (Globals.shouldIgnore path) ->
+               let (arch', ui, localPath, props) =
+                 buildUpdate arch fspath path Path.empty path pathTree scanInfo
+               in
+               (arch', (localPath, ui, props) :: upd)
+           | _ ->
+               (arch, (translatePathLocal fspath path, NoUpdates, []) :: upd))
+        paths (archive, []))
   in
-  Fpcache.finish ();
 (*
 let t2 = Unix.gettimeofday () in
 Format.eprintf "Update detection: %f@." (t2 -. t1);

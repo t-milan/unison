@@ -30,7 +30,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             <MenuItem id="mnuLtoR" header="Copy _Left to Right" shortcut="Ctrl+Right" enabled="false" />
             <MenuItem id="mnuRtoL" header="Copy _Right to Left" shortcut="Ctrl+Left" enabled="false" />
             <MenuItem id="mnuMerge" header="_Merge" shortcut="Ctrl+M" enabled="false" />
-            <MenuItem id="mnuSkip" header="_Exclude / Skip" shortcut="Ctrl+K" enabled="false" />
+            <MenuItem id="mnuSkip" header="_Exclude Temporarily" shortcut="Ctrl+K" enabled="false" />
             <MenuItem id="mnuRevert" header="Re_vert to Default" shortcut="Ctrl+R" enabled="false" />
             <Separator />
             <MenuItem id="mnuDiff" header="Show _Diff..." shortcut="Ctrl+D" enabled="false" />
@@ -64,7 +64,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                 <Button id="btnSync" column="6" text="Synchronize" width="160" height="38" default="true"
                         enabled="false" valign="center" tooltip="Start synchronization (F9)" />
                 <Button id="btnAbort" column="7" text="Abort" width="88" height="38" enabled="false"
-                        valign="center" tooltip="Cancel active synchronization" />
+                        valign="center" tooltip="Cancel active comparison or synchronization" />
             </Grid>
         </Border>
 
@@ -276,9 +276,9 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
 )xaml";
 
 constexpr std::string_view kFilterDialogMarkup = R"xaml(
-<Window title="Filter Rules (Ignore Patterns)" width="520" height="360">
+<Window title="Filter Rules (Ignore Patterns)" width="540" height="380">
     <Grid rows="auto,auto,*,auto" padding="18" rowspacing="10">
-        <Label row="0" text="Exclude patterns (Unison syntax, e.g. Name *.tmp, Name node_modules, Path build)"
+        <Label row="0" text="Exclude patterns (Unison syntax, e.g. Name *.tmp, Name $RECYCLE.BIN, Path build)"
                style="caption" color="secondary" wrap="true" />
         <Grid row="1" columns="*,auto" columnspacing="8">
             <TextBox id="dlgNewPattern" column="0" placeholder="Name *.tmp" />
@@ -286,13 +286,15 @@ constexpr std::string_view kFilterDialogMarkup = R"xaml(
         </Grid>
         <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="4">
             <ListView id="dlgPatternList" compact="true" singleselect="true" hscroll="disabled">
-                <ListViewColumn header="Active Ignore Rules" width="440" />
+                <ListViewColumn header="Active Ignore Rules" width="460" />
             </ListView>
         </Border>
-        <Grid row="3" columns="auto,*,auto,auto" columnspacing="8">
-            <Button id="dlgRemovePattern" column="0" text="Remove Selected" width="140" height="32" enabled="false" />
-            <Button id="dlgFiltCancel" column="2" text="Cancel" width="90" height="32" cancel="true" />
-            <Button id="dlgFiltOk" column="3" text="Apply" width="96" height="32" default="true" />
+        <Grid row="3" columns="auto,auto,*,auto,auto" columnspacing="8">
+            <Button id="dlgRemovePattern" column="0" text="Remove Selected" width="136" height="32" enabled="false" />
+            <Button id="dlgResetDefaults" column="1" text="Reset Defaults" width="124" height="32"
+                    tooltip="Restore default Windows and OS system exclusions ($RECYCLE.BIN, System Volume Information, pagefile.sys, Thumbs.db, etc.)" />
+            <Button id="dlgFiltCancel" column="3" text="Cancel" width="86" height="32" cancel="true" />
+            <Button id="dlgFiltOk" column="4" text="Apply" width="92" height="32" default="true" />
         </Grid>
     </Grid>
 </Window>
@@ -963,56 +965,150 @@ void VeloSyncView::configureDualPanes() {
     auto attachContextMenu = [this](velo::ListView* lv) {
         if (!lv) return;
         auto menu = std::make_unique<velo::ContextMenu>();
-        auto add  = [&](const char* hdr, std::function<void()> fn) {
+        auto add  = [&](const char* hdr, std::function<void()> fn) -> velo::MenuItem* {
             auto item     = std::make_unique<velo::MenuItem>(hdr);
             item->onClick = std::move(fn);
-            menu->addItem(std::move(item));
+            return menu->addItem(std::move(item));
         };
         auto fireDir = [this](const char* dir) {
             auto sel = selectedVisibleRows();
             if (!sel.empty() && onSetDirection) onSetDirection(sel, dir);
         };
-        add("Copy _Left to Right", [fireDir]() { fireDir("left_to_right"); });
-        add("Copy _Right to Left", [fireDir]() { fireDir("right_to_left"); });
-        add("_Merge", [fireDir]() { fireDir("merge"); });
-        add("_Exclude / Skip", [fireDir]() { fireDir("skip"); });
-        add("Re_vert to Default", [fireDir]() { fireDir("revert"); });
+
+        auto* miLtoR   = add("Copy _Left to Right", [fireDir]() { fireDir("left_to_right"); });
+        auto* miRtoL   = add("Copy _Right to Left", [fireDir]() { fireDir("right_to_left"); });
+        auto* miMerge  = add("_Merge", [fireDir]() { fireDir("merge"); });
+        auto* miRevert = add("Re_vert to Default", [fireDir]() { fireDir("revert"); });
         menu->addItem(velo::MenuItem::separator());
-        add("Show _Diff...", [this]() {
-            if (auto r = primarySelectedRow(); r && onDiffItem) onDiffItem(*r);
+
+        auto excludeFilterItem = std::make_unique<velo::MenuItem>("Exclude via _filter");
+        excludeFilterItem->setIcon(tryLoadIcon("icons/filter.svg"));
+        excludeFilterItem->setIconMonochrome(true);
+        auto* miExcludeFilter = menu->addItem(std::move(excludeFilterItem));
+
+        auto* miExcludeTemp = add("Exclude _temporarily", [this, lv]() {
+            auto sel = selectedVisibleRows();
+            if (sel.size() > 1 && onSetDirection) {
+                bool anyChecked = false;
+                for (size_t r : sel) {
+                    if (r < rows_.size() && rows_[r].checkable && rows_[r].checked) {
+                        anyChecked = true;
+                        break;
+                    }
+                }
+                onSetDirection(sel, anyChecked ? "skip" : "revert");
+            } else if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && onToggleItemCheck) {
+                onToggleItemCheck(*r);
+            }
+        });
+        miExcludeTemp->setShortcut("Ctrl+K");
+
+        menu->addItem(velo::MenuItem::separator());
+        auto* miDiff = add("Show _Diff...", [this, lv]() {
+            if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && onDiffItem) onDiffItem(*r);
         });
         menu->addItem(velo::MenuItem::separator());
-        add("Ignore this _path", [this]() {
-            if (auto r = primarySelectedRow(); r && onIgnoreItem) onIgnoreItem(*r, "path");
-        });
-        add("Ignore files with this _name", [this]() {
-            if (auto r = primarySelectedRow(); r && onIgnoreItem) onIgnoreItem(*r, "name");
-        });
-        add("Ignore files with this _extension", [this]() {
-            if (auto r = primarySelectedRow(); r && onIgnoreItem) onIgnoreItem(*r, "ext");
-        });
-        menu->addItem(velo::MenuItem::separator());
-        add("Reveal in Explorer (Left)", [this]() {
-            if (auto r = primarySelectedRow(); r && *r < rows_.size()) {
+        auto* miRevealL = add("Reveal in Explorer (Left)", [this, lv]() {
+            if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
                     revealInExplorer(pairs_[row.pairIndex].left, row.relPath);
                 }
             }
         });
-        add("Reveal in Explorer (Right)", [this]() {
-            if (auto r = primarySelectedRow(); r && *r < rows_.size()) {
+        auto* miRevealR = add("Reveal in Explorer (Right)", [this, lv]() {
+            if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
                     revealInExplorer(pairs_[row.pairIndex].right, row.relPath);
                 }
             }
         });
-        add("Copy Relative Path", [this]() {
-            if (auto r = primarySelectedRow(); r && *r < rows_.size() && !rows_[*r].relPath.empty()) {
+        auto* miCopyPath = add("Copy Relative Path", [this, lv]() {
+            if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow();
+                r && *r < rows_.size() && !rows_[*r].relPath.empty()) {
                 SDL_SetClipboardText(rows_[*r].relPath.c_str());
             }
         });
+
+        menu->onOpening = [this, lv, miLtoR, miRtoL, miMerge, miRevert, miExcludeFilter, miExcludeTemp, miDiff,
+                           miRevealL, miRevealR, miCopyPath](velo::Widget&) {
+            auto rOpt = lv->contextRow();
+            if (!rOpt || *rOpt >= rows_.size()) rOpt = primarySelectedRow();
+            const bool hasRow    = rOpt.has_value() && *rOpt < rows_.size();
+            const DualPaneRow* r = hasRow ? &rows_[*rOpt] : nullptr;
+            const bool isFolder  = r && (r->isFolderHeader || r->leftType == "dir" || r->rightType == "dir");
+            const bool canAct    = !busy_ && r && !r->isEqual && r->checkable;
+            const bool canDir    = canAct && !r->isSyntheticGroup;
+            const bool canDiff   = !busy_ && r && !r->isEqual && !isFolder && r->leftExists && r->rightExists;
+
+            miLtoR->setEnabled(canDir);
+            miRtoL->setEnabled(canDir);
+            miMerge->setEnabled(canDir);
+            miRevert->setEnabled(canAct);
+
+            miExcludeTemp->setEnabled(canAct);
+            if (r && r->checkable && !r->checked) {
+                miExcludeTemp->setHeader("Include _temporarily");
+            } else {
+                miExcludeTemp->setHeader("Exclude _temporarily");
+            }
+
+            // Build FreeFileSync-style concrete filter choices for the right-clicked item
+            std::vector<std::unique_ptr<velo::MenuItem>> filterChoices;
+            if (!busy_ && r && !r->relPath.empty()) {
+                const size_t rowIdx      = *rOpt;
+                const std::string rel    = r->relPath;
+                size_t slash             = rel.rfind('/');
+                std::string baseName     = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+                std::string winRel       = rel;
+                for (char& ch : winRel) {
+                    if (ch == '/') ch = '\\';
+                }
+
+                // 1. Extension filter — ONLY for files that actually have an extension (never folders)
+                if (!isFolder && !baseName.empty()) {
+                    size_t dot = baseName.rfind('.');
+                    if (dot != std::string::npos && dot > 0 && dot + 1 < baseName.size()) {
+                        std::string ext = baseName.substr(dot);
+                        auto mi         = std::make_unique<velo::MenuItem>("");
+                        mi->setText("*" + ext);
+                        mi->onClick = [this, rowIdx]() {
+                            if (onIgnoreItem) onIgnoreItem(rowIdx, "ext");
+                        };
+                        filterChoices.push_back(std::move(mi));
+                    }
+                }
+
+                // 2. Match any file/folder with this name anywhere
+                if (!baseName.empty()) {
+                    auto mi = std::make_unique<velo::MenuItem>("");
+                    mi->setText(isFolder ? ("*\\" + baseName + "\\") : ("*\\" + baseName));
+                    mi->onClick = [this, rowIdx]() {
+                        if (onIgnoreItem) onIgnoreItem(rowIdx, "name");
+                    };
+                    filterChoices.push_back(std::move(mi));
+                }
+
+                // 3. Match this exact relative path
+                {
+                    auto mi = std::make_unique<velo::MenuItem>("");
+                    mi->setText(isFolder ? ("\\" + winRel + "\\") : ("\\" + winRel));
+                    mi->onClick = [this, rowIdx]() {
+                        if (onIgnoreItem) onIgnoreItem(rowIdx, "path");
+                    };
+                    filterChoices.push_back(std::move(mi));
+                }
+            }
+            miExcludeFilter->setItems(std::move(filterChoices));
+            miExcludeFilter->setEnabled(miExcludeFilter->hasSubmenu());
+
+            miDiff->setEnabled(canDiff);
+            miRevealL->setEnabled(r && r->leftExists);
+            miRevealR->setEnabled(r && r->rightExists);
+            miCopyPath->setEnabled(r && !r->relPath.empty());
+        };
+
         lv->setContextMenu(std::move(menu));
     };
 
@@ -2044,6 +2140,7 @@ void VeloSyncView::openFilterDialog() {
     auto* btnAdd      = dlg.getById<velo::Button>("dlgAddPattern");
     auto* lvPatterns  = dlg.getById<velo::ListView>("dlgPatternList");
     auto* btnRemove   = dlg.getById<velo::Button>("dlgRemovePattern");
+    auto* btnResetDef = dlg.getById<velo::Button>("dlgResetDefaults");
     auto* btnOk       = dlg.getById<velo::Button>("dlgFiltOk");
     auto* btnCancel   = dlg.getById<velo::Button>("dlgFiltCancel");
 
@@ -2060,7 +2157,10 @@ void VeloSyncView::openFilterDialog() {
     if (btnAdd) {
         btnAdd->onClick = [txtNew, lvPatterns, patterns]() {
             if (!txtNew || txtNew->getText().empty()) return;
-            patterns->push_back(txtNew->getText());
+            std::string pat = txtNew->getText();
+            if (std::find(patterns->begin(), patterns->end(), pat) == patterns->end()) {
+                patterns->push_back(std::move(pat));
+            }
             txtNew->setText("");
             if (lvPatterns) lvPatterns->setItemCount(patterns->size());
         };
@@ -2074,6 +2174,16 @@ void VeloSyncView::openFilterDialog() {
                 lvPatterns->setItemCount(patterns->size());
                 btnRemove->setEnabled(false);
             }
+        };
+    }
+    if (btnResetDef) {
+        btnResetDef->onClick = [lvPatterns, btnRemove, patterns]() {
+            *patterns = defaultIgnorePatterns();
+            if (lvPatterns) {
+                lvPatterns->clearSelection();
+                lvPatterns->setItemCount(patterns->size());
+            }
+            if (btnRemove) btnRemove->setEnabled(false);
         };
     }
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };

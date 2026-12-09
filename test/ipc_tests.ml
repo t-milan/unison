@@ -436,8 +436,68 @@ let () =
       check "new dir serialized 1 child" (List.length sub_kids = 1);
       check "new dir child name is nested.txt"
         (Json.member "name" (List.hd sub_kids) = Some (Json.String "nested.txt"));
+      check "scan dir returned aborted=false"
+        (Json.member "aborted" scan_dir = Some (Json.Bool false));
+
+      (* 9c. Path-based ignore prunes child from new directory ReconItem *)
+      write_text (Filename.concat subdir "keep.txt") "keep me\n";
+      ignore
+        (call_with_prompt_handler c "scan" (Json.Object []) |> expect_ok "scan dir 2");
+      let ign_sub =
+        call_with_prompt_handler c "ignore"
+          (Json.Object
+             [
+               ("path", Json.string "sub/nested.txt");
+               ("mode", Json.string "path");
+             ])
+        |> expect_ok "ignore sub/nested.txt by path"
+      in
+      let ign_sub_items =
+        Json.member "items" ign_sub
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      let ign_sub_kids =
+        List.hd ign_sub_items |> Json.member "root1"
+        |> Option.value ~default:Json.Null
+        |> Json.member "children" |> Option.map Json.as_list |> Option.join
+        |> Option.value ~default:[]
+      in
+      check "path-based ignore pruned sub/nested.txt from dir children"
+        (List.length ign_sub_kids = 1
+         && Json.member "name" (List.hd ign_sub_kids) = Some (Json.String "keep.txt"));
+      Unix.unlink (Filename.concat subdir "keep.txt");
       Unix.unlink (Filename.concat subdir "nested.txt");
       Unix.rmdir subdir;
+
+      (* 9d. Default Windows system exclusion pattern ignores $RECYCLE.BIN *)
+      let recycle = Filename.concat root1 "$RECYCLE.BIN" in
+      Unix.mkdir recycle 0o755;
+      write_text (Filename.concat recycle "deleted.dat") "trash\n";
+      ignore
+        (call_with_prompt_handler c "open_profile"
+           (Json.Object
+              [
+                ("root1", Json.string root1);
+                ("root2", Json.string root2);
+                ("prefs", Json.Array [Json.string "ignore = Name $RECYCLE.BIN"]);
+              ])
+         |> expect_ok "open_roots with $RECYCLE.BIN ignore");
+      let scan_recycle =
+        call_with_prompt_handler c "scan" (Json.Object [])
+        |> expect_ok "scan with $RECYCLE.BIN ignored"
+      in
+      let recycle_items =
+        Json.member "items" scan_recycle
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "$RECYCLE.BIN excluded by Name $RECYCLE.BIN"
+        (not (List.exists (fun it -> Json.member "path" it = Some (Json.String "$RECYCLE.BIN")) recycle_items));
+      Unix.unlink (Filename.concat recycle "deleted.dat");
+      Unix.rmdir recycle;
+      ignore
+        (call_with_prompt_handler c "open_profile"
+           (Json.Object [("name", Json.string "work")])
+         |> expect_ok "reopen work profile");
 
       (* 10. Dangerous big-delete prompt flow: empty root1, reject prompt *)
       Unix.unlink (Filename.concat root1 "only_left.txt");

@@ -135,6 +135,34 @@ SyncSummary parseSummary(const json::Value* v) {
     return s;
 }
 
+std::vector<EqualItem> parseEqualItems(const json::Value* v) {
+    std::vector<EqualItem> out;
+    if (!v || !v->isArray()) return out;
+    out.reserve(v->asArray().size());
+    for (const auto& el : v->asArray()) {
+        if (!el.isObject()) continue;
+        EqualItem ei;
+        if (auto* p = el.get("path")) ei.path = p->asString();
+        if (auto* t = el.get("type")) ei.type = t->asString();
+        if (auto* sz = el.get("size_bytes")) ei.sizeBytes = sz->asInt64();
+        if (auto* mt = el.get("mtime"); mt && mt->isNumber()) ei.mtime = mt->asDouble();
+        out.push_back(std::move(ei));
+    }
+    return out;
+}
+
+IgnoreResult parseIgnoreResult(const json::Value& res) {
+    IgnoreResult out;
+    if (auto* x = res.get("pattern")) out.pattern = x->asString();
+    if (auto* x = res.get("persisted")) out.persisted = x->asBool();
+    out.items      = parseReconItems(res.get("items"));
+    out.summary    = parseSummary(res.get("summary"));
+    out.equalItems = parseEqualItems(res.get("equal_items"));
+    if (auto* x = res.get("equal_count")) out.equalCount = x->asInt(0);
+    if (auto* x = res.get("equal_bytes")) out.equalBytes = x->asInt64(0);
+    return out;
+}
+
 #ifdef _WIN32
 std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
@@ -757,18 +785,8 @@ void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) {
             if (auto* x = res.get("found_archives")) out.foundArchives = x->asBool(true);
             if (auto* x = res.get("equal_count")) out.equalCount = x->asInt(0);
             if (auto* x = res.get("equal_bytes")) out.equalBytes = x->asInt64(0);
-            if (auto* eq = res.get("equal_items"); eq && eq->isArray()) {
-                out.equalItems.reserve(eq->asArray().size());
-                for (const auto& el : eq->asArray()) {
-                    if (!el.isObject()) continue;
-                    EqualItem ei;
-                    if (auto* p = el.get("path")) ei.path = p->asString();
-                    if (auto* t = el.get("type")) ei.type = t->asString();
-                    if (auto* sz = el.get("size_bytes")) ei.sizeBytes = sz->asInt64();
-                    if (auto* mt = el.get("mtime"); mt && mt->isNumber()) ei.mtime = mt->asDouble();
-                    out.equalItems.push_back(std::move(ei));
-                }
-            }
+            if (auto* x = res.get("aborted")) out.aborted = x->asBool(false);
+            out.equalItems = parseEqualItems(res.get("equal_items"));
             if (cb) cb(std::move(out));
         },
         std::move(onErr));
@@ -801,12 +819,20 @@ void EngineProcess::ignoreItem(int index, const std::string& mode, std::function
     sendRequest(
         "ignore", std::move(params),
         [cb = std::move(onOk)](const json::Value& res) {
-            IgnoreResult out;
-            if (auto* x = res.get("pattern")) out.pattern = x->asString();
-            if (auto* x = res.get("persisted")) out.persisted = x->asBool();
-            out.items   = parseReconItems(res.get("items"));
-            out.summary = parseSummary(res.get("summary"));
-            if (cb) cb(std::move(out));
+            if (cb) cb(parseIgnoreResult(res));
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::ignorePath(const std::string& relPath, const std::string& mode,
+                               std::function<void(IgnoreResult)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["path"] = relPath;
+    params["mode"] = mode;
+    sendRequest(
+        "ignore", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            if (cb) cb(parseIgnoreResult(res));
         },
         std::move(onErr));
 }

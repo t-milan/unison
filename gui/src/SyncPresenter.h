@@ -38,6 +38,7 @@ private:
     void selectConfig(const std::string& name, bool andCompare);
     void saveCurrentConfig();
     void saveConfigAs(const std::string& name, const std::string& label);
+    void persistActiveConfigQuietly();
     void deleteCurrentConfig();
 
     void addFolderPair();
@@ -48,6 +49,7 @@ private:
     void runCompare();
     void comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices);
     void finishCompare(bool anyEqualUpdates);
+    void cancelCompare();
 
     void runSync();
     void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum);
@@ -84,6 +86,7 @@ private:
     struct VisibleRowRef {
         std::optional<size_t> allIdx;
         std::string syntheticFolderKey;
+        std::string relPath;
     };
 
     IEngineClient& engine_;
@@ -96,8 +99,9 @@ private:
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
 
-    BusyState state_       = BusyState::Idle;
-    bool hasCompared_      = false;
+    BusyState state_           = BusyState::Idle;
+    bool compareAbortRequested_ = false;
+    bool hasCompared_          = false;
     bool hasScanResult_    = false;
     bool foundArchives_    = false;
     int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
