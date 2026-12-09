@@ -358,12 +358,29 @@ let parse_extra_profile_metadata name =
   let filename = Prefs.profilePathname name in
   let extra_pairs = ref [] in
   let ignores = ref [] in
+  let ignore_nots = ref [] in
   let confirm_big = ref true in
   let confirm_merge = ref false in
   let auto_pref = ref false in
   let sync_times = ref true in
   let ignore_archives = ref false in
   let sync_mode = ref "two_way" in
+  let min_size_val = ref 0L in
+  let min_size_unit = ref "none" in
+  let max_size_val = ref 0L in
+  let max_size_unit = ref "none" in
+  let time_span_kind = ref "none" in
+  let time_span_days = ref 7 in
+  let parse_size_spec rest val_ref unit_ref =
+    match String.split_on_char ' ' (String.trim rest) |> List.filter (fun s -> s <> "") with
+    | [v; u] -> (
+        match Int64.of_string_opt v, String.lowercase_ascii u with
+        | Some n, (("none" | "bytes" | "kb" | "mb" | "gb") as unit) when n >= 0L ->
+            val_ref := n;
+            unit_ref := unit
+        | _ -> ())
+    | _ -> ()
+  in
   (try
      let ic = System.open_in_bin filename in
      Fun.protect
@@ -375,6 +392,9 @@ let parse_extra_profile_metadata name =
              let line = String.trim raw in
              let pair_prefix = "# unison-gui-pair =" in
              let mode_prefix = "# unison-gui-mode =" in
+             let minsz_prefix = "# unison-gui-minsize =" in
+             let maxsz_prefix = "# unison-gui-maxsize =" in
+             let tspan_prefix = "# unison-gui-timespan =" in
              if Util.startswith line pair_prefix then begin
                let rest =
                  String.trim
@@ -402,6 +422,37 @@ let parse_extra_profile_metadata name =
                | "two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right" ->
                    sync_mode := m
                | _ -> ()
+             end else if Util.startswith line minsz_prefix then begin
+               let rest =
+                 String.sub line (String.length minsz_prefix)
+                   (String.length line - String.length minsz_prefix)
+               in
+               parse_size_spec rest min_size_val min_size_unit
+             end else if Util.startswith line maxsz_prefix then begin
+               let rest =
+                 String.sub line (String.length maxsz_prefix)
+                   (String.length line - String.length maxsz_prefix)
+               in
+               parse_size_spec rest max_size_val max_size_unit
+             end else if Util.startswith line tspan_prefix then begin
+               let rest =
+                 String.trim
+                   (String.sub line (String.length tspan_prefix)
+                      (String.length line - String.length tspan_prefix))
+               in
+               match String.split_on_char ' ' rest |> List.filter (fun s -> s <> "") with
+               | k :: tl -> (
+                   match String.lowercase_ascii k with
+                   | ("none" | "today" | "this_week" | "this_month" | "this_year" | "last_days") as kind ->
+                       time_span_kind := kind;
+                       (match tl with
+                        | d :: _ -> (
+                            match int_of_string_opt d with
+                            | Some n when n > 0 -> time_span_days := n
+                            | _ -> ())
+                        | [] -> ())
+                   | _ -> ())
+               | [] -> ()
              end else if not (Util.startswith line "#") then begin
                match String.index_opt line '=' with
                | Some eq ->
@@ -411,6 +462,7 @@ let parse_extra_profile_metadata name =
                        (String.sub line (eq + 1) (String.length line - eq - 1))
                    in
                    if k = "ignore" && v <> "" then ignores := v :: !ignores
+                   else if k = "ignorenot" && v <> "" then ignore_nots := v :: !ignore_nots
                    else if k = "confirmbigdel" then
                      confirm_big := String.lowercase_ascii v <> "false"
                    else if k = "confirmmerge" then
@@ -428,22 +480,36 @@ let parse_extra_profile_metadata name =
    with _ -> ());
   ( List.rev !extra_pairs,
     List.rev !ignores,
+    List.rev !ignore_nots,
     !confirm_big,
     !confirm_merge,
     !auto_pref,
     !sync_times,
     !ignore_archives,
-    !sync_mode )
+    !sync_mode,
+    !min_size_val,
+    !min_size_unit,
+    !max_size_val,
+    !max_size_unit,
+    !time_span_kind,
+    !time_span_days )
 
 let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
   let ( extra_pairs,
         ignores,
+        ignore_nots,
         confirm_big,
         confirm_merge,
         auto_pref,
         sync_times,
         ignore_archives,
-        sync_mode ) =
+        sync_mode,
+        min_size_val,
+        min_size_unit,
+        max_size_val,
+        max_size_unit,
+        time_span_kind,
+        time_span_days ) =
     parse_extra_profile_metadata name
   in
   let primary_pair =
@@ -466,12 +532,19 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("roots", Json.Array (Safelist.map Json.string info.roots));
       ("pairs", Json.Array pairs_json);
       ("ignore", Json.Array (Safelist.map Json.string ignores));
+      ("ignorenot", Json.Array (Safelist.map Json.string ignore_nots));
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("sync_mode", Json.string sync_mode);
+      ("min_size_value", Json.int64 min_size_val);
+      ("min_size_unit", Json.string min_size_unit);
+      ("max_size_value", Json.int64 max_size_val);
+      ("max_size_unit", Json.string max_size_unit);
+      ("time_span_kind", Json.string time_span_kind);
+      ("time_span_days", Json.int time_span_days);
     ]
 
 (* ---------------- Validation helpers ---------------- *)
@@ -543,6 +616,21 @@ let opt_bool params key default =
       match Json.as_bool v with
       | Some b -> b
       | None -> rpc_err "invalid_params" ("Expected boolean for parameter: " ^ key))
+
+let opt_int64 params key =
+  match Json.member key params with
+  | None | Some Json.Null -> None
+  | Some v -> (
+      match Json.as_int64 v with
+      | Some n -> Some n
+      | None -> rpc_err "invalid_params" ("Expected integer for parameter: " ^ key))
+
+let opt_float params key =
+  match Json.member key params with
+  | None | Some Json.Null -> None
+  | Some (Json.Float f) -> Some f
+  | Some (Json.Int n) -> Some (Int64.to_float n)
+  | Some _ -> rpc_err "invalid_params" ("Expected number for parameter: " ^ key)
 
 let req_int params key =
   match Json.member key params |> Option.map Json.as_int with
@@ -777,6 +865,12 @@ let handle_save_profile params =
       if contains_newline pat then
         rpc_err "invalid_params" "Ignore pattern must be a single line")
     ignores;
+  let ignore_nots = Option.value ~default:[] (opt_string_list params "ignorenot") in
+  Safelist.iter
+    (fun pat ->
+      if contains_newline pat then
+        rpc_err "invalid_params" "Include pattern must be a single line")
+    ignore_nots;
   let confirm_big = opt_bool params "confirm_big_deletes" true in
   let confirm_merge = opt_bool params "confirm_merge" false in
   let auto_pref = opt_bool params "auto" false in
@@ -786,6 +880,28 @@ let handle_save_profile params =
     match opt_string params "sync_mode" with
     | Some (("two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right") as m) -> m
     | _ -> "two_way"
+  in
+  let min_size_val = Option.value ~default:0L (opt_int64 params "min_size_value") in
+  let min_size_unit =
+    match opt_string params "min_size_unit" with
+    | Some (("none" | "bytes" | "kb" | "mb" | "gb") as u) -> u
+    | _ -> "none"
+  in
+  let max_size_val = Option.value ~default:0L (opt_int64 params "max_size_value") in
+  let max_size_unit =
+    match opt_string params "max_size_unit" with
+    | Some (("none" | "bytes" | "kb" | "mb" | "gb") as u) -> u
+    | _ -> "none"
+  in
+  let time_span_kind =
+    match opt_string params "time_span_kind" with
+    | Some (("none" | "today" | "this_week" | "this_month" | "this_year" | "last_days") as k) -> k
+    | _ -> "none"
+  in
+  let time_span_days =
+    match opt_int64 params "time_span_days" with
+    | Some n when n > 0L -> Int64.to_int n
+    | _ -> 7
   in
   Os.createUnisonDir ();
   let filename = Prefs.profilePathname name in
@@ -810,10 +926,20 @@ let handle_save_profile params =
         extra_pairs;
       if sync_mode <> "two_way" then
         Printf.fprintf ch "# unison-gui-mode = %s\n" sync_mode;
+      if min_size_unit <> "none" then
+        Printf.fprintf ch "# unison-gui-minsize = %Ld %s\n" min_size_val min_size_unit;
+      if max_size_unit <> "none" then
+        Printf.fprintf ch "# unison-gui-maxsize = %Ld %s\n" max_size_val max_size_unit;
+      if time_span_kind <> "none" then
+        Printf.fprintf ch "# unison-gui-timespan = %s %d\n" time_span_kind time_span_days;
       Safelist.iter
         (fun pat ->
           if String.trim pat <> "" then Printf.fprintf ch "ignore = %s\n" pat)
         ignores;
+      Safelist.iter
+        (fun pat ->
+          if String.trim pat <> "" then Printf.fprintf ch "ignorenot = %s\n" pat)
+        ignore_nots;
       if not confirm_big then output_string ch "confirmbigdel = false\n";
       if confirm_merge then output_string ch "confirmmerge = true\n";
       if auto_pref then output_string ch "auto = true\n";
@@ -835,12 +961,19 @@ let handle_save_profile params =
       ("roots", Json.Array [Json.string primary_l; Json.string primary_r]);
       ("pairs", Json.Array pairs_json);
       ("ignore", Json.Array (Safelist.map Json.string ignores));
+      ("ignorenot", Json.Array (Safelist.map Json.string ignore_nots));
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("sync_mode", Json.string sync_mode);
+      ("min_size_value", Json.int64 min_size_val);
+      ("min_size_unit", Json.string min_size_unit);
+      ("max_size_value", Json.int64 max_size_val);
+      ("max_size_unit", Json.string max_size_unit);
+      ("time_span_kind", Json.string time_span_kind);
+      ("time_span_days", Json.int time_span_days);
     ]
 
 let handle_delete_profile params =
@@ -903,7 +1036,74 @@ let handle_close_profile () =
   current_state := Idle;
   Json.Object [("closed", Json.bool true)]
 
+type scan_file_filter = {
+  min_size : int64 option;
+  max_size : int64 option;
+  min_mtime : float option;
+}
+
+let empty_scan_filter = { min_size = None; max_size = None; min_mtime = None }
+let current_scan_filter : scan_file_filter ref = ref empty_scan_filter
+
+let filter_is_active f =
+  f.min_size <> None || f.max_size <> None || f.min_mtime <> None
+
+let desc_matches_filter f desc =
+  let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+  let ok_min = match f.min_size with None -> true | Some mn -> sz >= mn in
+  let ok_max = match f.max_size with None -> true | Some mx -> sz <= mx in
+  let ok_time =
+    match f.min_mtime with
+    | None -> true
+    | Some mt ->
+        let t = Props.time desc in
+        t > 0.0 && Float.is_finite t && t >= mt
+  in
+  ok_min && ok_max && ok_time
+
+let rec filter_ui_by_attrs f = function
+  | Updates (Dir (desc, kids, perm, emptied), prev) ->
+      let kids' =
+        Safelist.filterMap
+          (fun (nm, child_ui) ->
+            match child_ui with
+            | Updates (File (fdesc, _), _) ->
+                if desc_matches_filter f fdesc then Some (nm, child_ui) else None
+            | Updates (Dir _, _) -> Some (nm, filter_ui_by_attrs f child_ui)
+            | _ -> Some (nm, child_ui))
+          kids
+      in
+      Updates (Dir (desc, kids', perm, emptied), prev)
+  | other -> other
+
+let filter_rc_by_attrs f path rc =
+  let ui' = filter_ui_by_attrs f rc.ui in
+  if ui' == rc.ui then rc
+  else { rc with ui = ui'; size = Update.updateSize path ui' }
+
+let apply_scan_filter_to_items f items =
+  if not (filter_is_active f) then items
+  else
+    Safelist.filterMap
+      (fun ri ->
+        match ri.replicas with
+        | Problem _ -> Some ri
+        | Different diff ->
+            let has_dir = diff.rc1.typ = `DIRECTORY || diff.rc2.typ = `DIRECTORY in
+            let has_file = diff.rc1.typ = `FILE || diff.rc2.typ = `FILE in
+            if has_file && not has_dir then
+              let ok1 = diff.rc1.typ = `FILE && desc_matches_filter f diff.rc1.desc in
+              let ok2 = diff.rc2.typ = `FILE && desc_matches_filter f diff.rc2.desc in
+              if ok1 || ok2 then Some ri else None
+            else if has_dir then
+              let rc1' = filter_rc_by_attrs f ri.path1 diff.rc1 in
+              let rc2' = filter_rc_by_attrs f ri.path2 diff.rc2 in
+              Some { ri with replicas = Different { diff with rc1 = rc1'; rc2 = rc2' } }
+            else Some ri)
+      items
+
 let collect_equal_items items_arr =
+  let flt = !current_scan_filter in
   let diff_paths = Hashtbl.create (max 16 (Array.length items_arr * 2)) in
   Array.iter
     (fun ri ->
@@ -927,20 +1127,22 @@ let collect_equal_items items_arr =
         if not (Hashtbl.mem diff_paths full) && not (Globals.shouldIgnore full_path) then
           match sub with
           | Update.ArchiveFile (desc, _, _, _) ->
-              let sz = Uutil.Filesize.toInt64 (Props.length desc) in
-              incr equal_count;
-              equal_bytes := Int64.add !equal_bytes sz;
-              if !budget > 0 then begin
-                decr budget;
-                acc :=
-                  Json.Object
-                    [
-                      ("path", Json.string full);
-                      ("type", Json.string "file");
-                      ("size_bytes", Json.int64 sz);
-                      ("mtime", mtime_json desc);
-                    ]
-                  :: !acc
+              if desc_matches_filter flt desc then begin
+                let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+                incr equal_count;
+                equal_bytes := Int64.add !equal_bytes sz;
+                if !budget > 0 then begin
+                  decr budget;
+                  acc :=
+                    Json.Object
+                      [
+                        ("path", Json.string full);
+                        ("type", Json.string "file");
+                        ("size_bytes", Json.int64 sz);
+                        ("mtime", mtime_json desc);
+                      ]
+                    :: !acc
+                end
               end
           | Update.ArchiveSymlink _ ->
               incr equal_count;
@@ -983,6 +1185,14 @@ let handle_scan params =
     | None | Some [] -> None
     | Some ps -> Some (Safelist.map Path.fromString ps, [])
   in
+  let scan_flt =
+    {
+      min_size = opt_int64 params "min_size_bytes";
+      max_size = opt_int64 params "max_size_bytes";
+      min_mtime = opt_float params "min_mtime";
+    }
+  in
+  current_scan_filter := scan_flt;
   let last_emit = ref 0. in
   let on_status path =
     poll_abort_during_op "scan" ();
@@ -1025,7 +1235,8 @@ let handle_scan params =
           ("equal_bytes", Json.int64 0L);
         ]
   | Ok res ->
-      let items_arr = Array.of_list res.items in
+      let filtered_items = apply_scan_filter_to_items scan_flt res.items in
+      let items_arr = Array.of_list filtered_items in
       let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
       if Array.length items_arr = 0 then begin
         Uicommon.Session.unlock_archives ();

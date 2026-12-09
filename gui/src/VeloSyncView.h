@@ -16,6 +16,7 @@
 #include <velo/MessageBox.h>
 #include <velo/ProgressBar.h>
 #include <velo/ScrollViewer.h>
+#include <velo/TabControl.h>
 #include <velo/TextBox.h>
 #include <velo/ToggleButton.h>
 #include <velo/Widgets.h>
@@ -62,6 +63,7 @@ public:
 
     void openSettingsDialog();
     void openFilterDialog();
+    void openUnifiedSettingsDialog(int initialTab);
 
 private:
     struct PairRowWidgets {

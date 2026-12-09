@@ -55,7 +55,7 @@ inline const char* syncModeLabel(SyncMode m) {
     }
 }
 
-inline std::vector<std::string> defaultIgnorePatterns() {
+inline std::vector<std::string> windowsSystemIgnorePatterns() {
     return {
         "Name $RECYCLE.BIN",
         "Name System Volume Information",
@@ -63,11 +63,174 @@ inline std::vector<std::string> defaultIgnorePatterns() {
         "Name hiberfil.sys",
         "Name swapfile.sys",
         "Name DumpStack.log.tmp",
+    };
+}
+
+inline std::vector<std::string> osMetadataIgnorePatterns() {
+    return {
         "Name Thumbs.db",
         "Name desktop.ini",
         "Name .DS_Store",
     };
 }
+
+inline std::vector<std::string> tempFilesIgnorePatterns() {
+    return {
+        "Name *.tmp",
+        "Name *.bak",
+        "Name ~$*",
+    };
+}
+
+inline std::vector<std::string> devArtifactsIgnorePatterns() {
+    return {
+        "Name node_modules",
+        "Name .git",
+        "Name __pycache__",
+        "Name target",
+    };
+}
+
+inline std::vector<std::string> defaultIgnorePatterns() {
+    auto out  = windowsSystemIgnorePatterns();
+    auto meta = osMetadataIgnorePatterns();
+    out.insert(out.end(), meta.begin(), meta.end());
+    return out;
+}
+
+enum class SizeUnit { None, Bytes, KB, MB, GB };
+
+inline std::string sizeUnitToString(SizeUnit u) {
+    switch (u) {
+    case SizeUnit::Bytes: return "bytes";
+    case SizeUnit::KB:    return "kb";
+    case SizeUnit::MB:    return "mb";
+    case SizeUnit::GB:    return "gb";
+    case SizeUnit::None:
+    default:              return "none";
+    }
+}
+
+inline SizeUnit sizeUnitFromString(const std::string& s) {
+    if (s == "bytes") return SizeUnit::Bytes;
+    if (s == "kb") return SizeUnit::KB;
+    if (s == "mb") return SizeUnit::MB;
+    if (s == "gb") return SizeUnit::GB;
+    return SizeUnit::None;
+}
+
+inline std::optional<int64_t> sizeFilterToBytes(int64_t value, SizeUnit unit) {
+    if (unit == SizeUnit::None || value < 0) return std::nullopt;
+    switch (unit) {
+    case SizeUnit::Bytes: return value;
+    case SizeUnit::KB:    return value * 1024LL;
+    case SizeUnit::MB:    return value * 1024LL * 1024LL;
+    case SizeUnit::GB:    return value * 1024LL * 1024LL * 1024LL;
+    case SizeUnit::None:
+    default:              return std::nullopt;
+    }
+}
+
+enum class TimeSpanKind { None, Today, ThisWeek, ThisMonth, ThisYear, LastDays };
+
+inline std::string timeSpanKindToString(TimeSpanKind k) {
+    switch (k) {
+    case TimeSpanKind::Today:     return "today";
+    case TimeSpanKind::ThisWeek:  return "this_week";
+    case TimeSpanKind::ThisMonth: return "this_month";
+    case TimeSpanKind::ThisYear:  return "this_year";
+    case TimeSpanKind::LastDays:  return "last_days";
+    case TimeSpanKind::None:
+    default:                      return "none";
+    }
+}
+
+inline TimeSpanKind timeSpanKindFromString(const std::string& s) {
+    if (s == "today") return TimeSpanKind::Today;
+    if (s == "this_week") return TimeSpanKind::ThisWeek;
+    if (s == "this_month") return TimeSpanKind::ThisMonth;
+    if (s == "this_year") return TimeSpanKind::ThisYear;
+    if (s == "last_days") return TimeSpanKind::LastDays;
+    return TimeSpanKind::None;
+}
+
+inline std::optional<double> timeSpanToMinMtime(TimeSpanKind kind, int days, std::time_t now = std::time(nullptr)) {
+    if (kind == TimeSpanKind::None) return std::nullopt;
+    if (kind == TimeSpanKind::LastDays) {
+        int d = days > 0 ? days : 1;
+        return static_cast<double>(now) - static_cast<double>(d) * 86400.0;
+    }
+    std::tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &now);
+#else
+    localtime_r(&now, &lt);
+#endif
+    lt.tm_hour  = 0;
+    lt.tm_min   = 0;
+    lt.tm_sec   = 0;
+    lt.tm_isdst = -1;
+    if (kind == TimeSpanKind::ThisWeek) {
+        int sinceMon = (lt.tm_wday == 0) ? 6 : (lt.tm_wday - 1);
+        lt.tm_mday -= sinceMon;
+    } else if (kind == TimeSpanKind::ThisMonth) {
+        lt.tm_mday = 1;
+    } else if (kind == TimeSpanKind::ThisYear) {
+        lt.tm_mon  = 0;
+        lt.tm_mday = 1;
+    }
+    std::time_t threshold = std::mktime(&lt);
+    if (threshold < 0) return std::nullopt;
+    return static_cast<double>(threshold);
+}
+
+// Convert user-friendly glob or relative path input (e.g. "*.tmp", "*\thumbs.db", "\build\")
+// into valid Unison predicate syntax while leaving explicit Name/Path/BelowPath/Regex rules intact.
+inline std::string normalizeFilterRule(const std::string& raw) {
+    size_t start = 0;
+    while (start < raw.size() && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n'))
+        ++start;
+    size_t end = raw.size();
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n'))
+        --end;
+    if (start >= end) return {};
+    std::string s = raw.substr(start, end - start);
+
+    auto startsWith = [&](const char* prefix) {
+        size_t n = std::char_traits<char>::length(prefix);
+        return s.size() >= n && s.compare(0, n, prefix) == 0;
+    };
+    if (startsWith("Name ") || startsWith("Path ") || startsWith("BelowPath ") || startsWith("Regex ")) {
+        return s;
+    }
+
+    // Normalize backslashes to forward slashes
+    std::string norm = s;
+    for (char& c : norm) {
+        if (c == '\\') c = '/';
+    }
+    // FreeFileSync "*\name" or "*/name" -> "Name name"
+    if (norm.size() > 2 && norm[0] == '*' && norm[1] == '/') {
+        std::string rest = norm.substr(2);
+        while (!rest.empty() && rest.back() == '/') rest.pop_back();
+        return rest.empty() ? std::string{} : ("Name " + rest);
+    }
+    // Leading slash "\System Volume Information\" or containing "/" -> "Path ..."
+    bool hadLeadingSlash = (!norm.empty() && norm.front() == '/');
+    while (!norm.empty() && norm.front() == '/') norm.erase(norm.begin());
+    while (!norm.empty() && norm.back() == '/') norm.pop_back();
+    if (norm.empty()) return {};
+    if (hadLeadingSlash || norm.find('/') != std::string::npos) {
+        return "Path " + norm;
+    }
+    return "Name " + norm;
+}
+
+struct ScanFilterParams {
+    std::optional<int64_t> minSizeBytes;
+    std::optional<int64_t> maxSizeBytes;
+    std::optional<double> minMtime;
+};
 
 struct SyncSettings {
     SyncMode syncMode      = SyncMode::TwoWay;
@@ -77,6 +240,24 @@ struct SyncSettings {
     bool syncTimes         = true;
     bool ignoreArchives    = false;
     std::vector<std::string> ignorePatterns;
+    std::vector<std::string> includePatterns;
+    int64_t minSizeValue      = 0;
+    SizeUnit minSizeUnit      = SizeUnit::None;
+    int64_t maxSizeValue      = 0;
+    SizeUnit maxSizeUnit      = SizeUnit::None;
+    TimeSpanKind timeSpanKind = TimeSpanKind::None;
+    int timeSpanDays          = 7;
+
+    ScanFilterParams toScanFilter() const {
+        return ScanFilterParams{
+            sizeFilterToBytes(minSizeValue, minSizeUnit),
+            sizeFilterToBytes(maxSizeValue, maxSizeUnit),
+            timeSpanToMinMtime(timeSpanKind, timeSpanDays),
+        };
+    }
+
+    bool hasSizeFilter() const { return minSizeUnit != SizeUnit::None || maxSizeUnit != SizeUnit::None; }
+    bool hasTimeFilter() const { return timeSpanKind != TimeSpanKind::None; }
 };
 
 struct ProfileInfo {

@@ -45,6 +45,8 @@ public:
     std::function<void(SyncResult)> pendingSyncOk;
     std::string lastIgnoredPath;
     std::string lastIgnoredMode;
+    std::vector<std::string> lastOpenPrefs;
+    ScanFilterParams lastScanFilter;
 
     bool start(std::string&) override {
         running = true;
@@ -101,8 +103,9 @@ public:
         if (onOk) onOk(OpenProfileResult{name, "C:/a", "C:/b", "a", "b", false});
     }
 
-    void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>&,
+    void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>& prefs,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
+        lastOpenPrefs = prefs;
         if (onOk) onOk(OpenProfileResult{"", r1, r2, "left", "right", false});
     }
 
@@ -110,8 +113,9 @@ public:
         if (onOk) onOk();
     }
 
-    void scan(std::function<void(ScanResult)> onOk, ErrorFn) override {
+    void scan(std::function<void(ScanResult)> onOk, ErrorFn, const ScanFilterParams& flt = {}) override {
         ++scanCalls;
+        lastScanFilter = flt;
         if (deferScan) {
             pendingScanOk = std::move(onOk);
             return;
@@ -465,6 +469,30 @@ int main() {
     check("exclude via filter on sub-item sent exact child relPath",
           engine.lastIgnoredPath == "subfolder/lightning.ico" && engine.lastIgnoredMode == "ext");
     check("exclude via filter persisted to active saved config", engine.saveCalls == prevSaves + 1);
+
+    // 12. Friendly filter rule normalization + includePatterns (ignorenot) + size/time scan filters
+    check("normalizeFilterRule converts *.tmp to Name *.tmp", normalizeFilterRule("*.tmp") == "Name *.tmp");
+    check("normalizeFilterRule converts *\\thumbs.db to Name thumbs.db",
+          normalizeFilterRule("*\\thumbs.db") == "Name thumbs.db");
+    check("normalizeFilterRule converts \\build\\ to Path build", normalizeFilterRule("\\build\\") == "Path build");
+    check("normalizeFilterRule preserves explicit Regex rule", normalizeFilterRule("Regex .*\\.bak") == "Regex .*\\.bak");
+
+    SyncSettings filtSet        = presenter.settings();
+    filtSet.includePatterns     = {"Name important.log"};
+    filtSet.minSizeValue        = 4;
+    filtSet.minSizeUnit         = SizeUnit::KB;
+    filtSet.maxSizeValue        = 2;
+    filtSet.maxSizeUnit         = SizeUnit::MB;
+    filtSet.timeSpanKind        = TimeSpanKind::LastDays;
+    filtSet.timeSpanDays        = 10;
+    view.onSettingsChanged(filtSet);
+    view.onCompare();
+    bool sentIgnoreNot = std::find(engine.lastOpenPrefs.begin(), engine.lastOpenPrefs.end(),
+                                   "ignorenot = Name important.log") != engine.lastOpenPrefs.end();
+    check("includePatterns forwarded as ignorenot pref", sentIgnoreNot);
+    check("size and time filters forwarded to engine scan",
+          engine.lastScanFilter.minSizeBytes == 4096 && engine.lastScanFilter.maxSizeBytes == 2 * 1024 * 1024 &&
+              engine.lastScanFilter.minMtime.has_value());
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

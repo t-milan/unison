@@ -218,84 +218,225 @@ constexpr std::string_view kSaveConfigDialogMarkup = R"xaml(
 )xaml";
 
 constexpr std::string_view kSettingsDialogMarkup = R"xaml(
-<Window title="Synchronization Settings" width="540" height="496" resizable="false">
-    <Grid rows="auto,auto,auto,auto,auto,auto,auto,auto,auto,auto,auto,*,auto" padding="20" rowspacing="8">
-        <Grid row="0" columns="*,auto" columnspacing="6">
-            <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
-            <InfoBadge id="infoSyncMode" column="1" valign="center" />
-        </Grid>
-        <ComboBox id="cmbSyncMode" row="1" placeholder="Select synchronization mode" />
+<Window title="Synchronization Settings" width="800" height="636" resizable="true">
+    <Grid rows="*,auto" padding="16" rowspacing="12">
+        <TabControl id="settingsTabs" row="0" tabstyle="selector">
+            <!-- Tab 0: Modern FreeFileSync-inspired Filter (F7) -->
+            <TabItem header="Filter (F7)">
+                <Grid rows="*,auto" padding="10" rowspacing="10">
+                    <!-- Main 2-column filter workspace: Left rules cards | Right size & time cards -->
+                    <Grid row="0" columns="*,238" columnspacing="12">
+                        <!-- Left column: Exclude (primary) + Include (override exclusions) -->
+                        <Grid column="0" rows="*,176" rowspacing="10">
+                            <!-- Card 1: Exclude Rules (ignore) -->
+                            <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="12,10">
+                                <Grid rows="auto,auto,*,auto" rowspacing="8">
+                                    <Grid row="0" columns="auto,auto,auto,*,auto,auto" columnspacing="8">
+                                        <SectionBadge id="badgeExclude" column="0" valign="center" />
+                                        <Label column="1" text="Exclude" style="bodystrong" valign="center" />
+                                        <Label id="lblExcludeCount" column="2" text="0 rules" style="caption"
+                                               color="secondary" valign="center" />
+                                        <Button id="btnFilterExamples" column="4" text="Examples" width="82"
+                                                height="26" valign="center"
+                                                tooltip="Show filter pattern syntax examples" />
+                                        <InfoBadge id="infoExclude" column="5" valign="center" />
+                                    </Grid>
+                                    <Grid row="1" columns="*,auto" columnspacing="8">
+                                        <TextBox id="txtNewExclude" column="0"
+                                                 placeholder="Add pattern (e.g. *.tmp, node_modules, \build\, or Name *.bak)" />
+                                        <Button id="btnAddExclude" column="1" text="Add" width="76" height="32" />
+                                    </Grid>
+                                    <ListView id="lvExcludeRules" row="2" compact="true" gridlines="true"
+                                              singleselect="true" hscroll="disabled">
+                                        <ListViewColumn header="Excluded Patterns (click X on right to remove)"
+                                                        width="460" minwidth="200" />
+                                    </ListView>
+                                    <StackPanel row="3" orientation="horizontal" padding="0" spacing="6"
+                                                valign="center">
+                                        <Label text="Presets" style="caption" color="secondary" valign="center" />
+                                        <FilterChip id="chipPresetWinSys" text="Windows" color="#005FB8"
+                                                    darkcolor="#60CDFF" valign="center"
+                                                    tooltip="Exclude $RECYCLE.BIN, System Volume Information, pagefile.sys, hiberfil.sys, swapfile.sys" />
+                                        <FilterChip id="chipPresetMeta" text="Metadata" color="#5C6470"
+                                                    darkcolor="#A8B0BC" valign="center"
+                                                    tooltip="Exclude Thumbs.db, desktop.ini, .DS_Store" />
+                                        <FilterChip id="chipPresetTemp" text="Temp" color="#B86000"
+                                                    darkcolor="#FCD228" valign="center"
+                                                    tooltip="Exclude *.tmp, *.bak, ~$* Office lock files" />
+                                        <FilterChip id="chipPresetDev" text="Dev" color="#6B4FBB"
+                                                    darkcolor="#B69DF8" valign="center"
+                                                    tooltip="Exclude node_modules, .git, __pycache__, target" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
 
-        <Label row="2" text="Compare and Archive" style="bodystrong" />
-        <Grid row="3" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times"
-                      checked="true" valign="center" />
-            <InfoBadge id="infoSyncTimes" column="1" valign="center" />
-        </Grid>
-        <Grid row="4" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkIgnoreArchives" column="0" text="Ignore saved Unison archive (treat as first-time sync)"
-                      checked="false" valign="center" />
-            <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
-        </Grid>
+                            <!-- Card 2: Include / Override Exclusions (ignorenot) -->
+                            <Border row="1" background="card" borderbrush="card" cornerradius="8" padding="12,10">
+                                <Grid rows="auto,auto,*" rowspacing="7">
+                                    <Grid row="0" columns="auto,auto,auto,*,auto" columnspacing="8">
+                                        <SectionBadge id="badgeInclude" column="0" valign="center" />
+                                        <Label column="1" text="Include (Override Exclusions)" style="bodystrong"
+                                               valign="center" />
+                                        <Label id="lblIncludeCount" column="2" text="All non-excluded" style="caption"
+                                               color="secondary" valign="center" />
+                                        <InfoBadge id="infoInclude" column="4" valign="center" />
+                                    </Grid>
+                                    <Grid row="1" columns="*,auto" columnspacing="8">
+                                        <TextBox id="txtNewInclude" column="0"
+                                                 placeholder="Rescue from Exclude (e.g. important.log or *.pdf)" />
+                                        <Button id="btnAddInclude" column="1" text="Add" width="76" height="32" />
+                                    </Grid>
+                                    <ListView id="lvIncludeRules" row="2" compact="true" gridlines="true"
+                                              singleselect="true" hscroll="disabled">
+                                        <ListViewColumn header="Always Include Rules (ignorenot)"
+                                                        width="460" minwidth="200" />
+                                    </ListView>
+                                </Grid>
+                            </Border>
+                        </Grid>
 
-        <Label row="5" text="Safety and Reconciliation" style="bodystrong" />
-        <Grid row="6" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkBigDel" column="0" text="Confirm before large deletions (root emptied)"
-                      checked="true" valign="center" />
-            <InfoBadge id="infoBigDel" column="1" valign="center" />
-        </Grid>
-        <Grid row="7" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkConfirmMerge" column="0" text="Confirm merge results before committing"
-                      checked="false" valign="center" />
-            <InfoBadge id="infoConfirmMerge" column="1" valign="center" />
-        </Grid>
-        <Grid row="8" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkAutoAccept" column="0" text="Auto-accept non-conflicting actions"
-                      checked="false" valign="center" />
-            <InfoBadge id="infoAutoAccept" column="1" valign="center" />
-        </Grid>
+                        <!-- Right column: File Size + Time Span + Active Summary -->
+                        <Grid column="1" rows="auto,auto,*" rowspacing="10">
+                            <!-- Card 3: File Size Filter -->
+                            <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="12,10">
+                                <Grid rows="auto,auto,auto,auto,auto" rowspacing="6">
+                                    <Grid row="0" columns="auto,*,auto" columnspacing="8">
+                                        <SectionBadge id="badgeSize" column="0" valign="center" />
+                                        <Label column="1" text="File Size" style="bodystrong" valign="center" />
+                                        <InfoBadge id="infoFileSize" column="2" valign="center" />
+                                    </Grid>
+                                    <Label row="1" text="Minimum:" style="caption" color="secondary" />
+                                    <Grid row="2" columns="*,92" columnspacing="6">
+                                        <TextBox id="txtMinSize" column="0" placeholder="0" />
+                                        <ComboBox id="cmbMinSizeUnit" column="1" />
+                                    </Grid>
+                                    <Label row="3" text="Maximum:" style="caption" color="secondary" />
+                                    <Grid row="4" columns="*,92" columnspacing="6">
+                                        <TextBox id="txtMaxSize" column="0" placeholder="0" />
+                                        <ComboBox id="cmbMaxSizeUnit" column="1" />
+                                    </Grid>
+                                </Grid>
+                            </Border>
 
-        <Grid row="9" columns="*,auto" columnspacing="6">
-            <Label column="0" text="Archive and Profiles Location" style="bodystrong" valign="center" />
-            <InfoBadge id="infoArchiveDir" column="1" valign="center" />
-        </Grid>
-        <Grid row="10" columns="*,auto" columnspacing="8">
-            <Border column="0" background="card" borderbrush="card" cornerradius="4" padding="8,6">
-                <Label id="lblArchiveDir" text="(Connecting to engine...)" style="caption" color="secondary"
-                       valign="center" />
-            </Border>
-            <Button id="btnOpenArchiveDir" column="1" text="Open Folder" width="108" height="30" valign="center" />
-        </Grid>
+                            <!-- Card 4: Time Span Filter -->
+                            <Border row="1" background="card" borderbrush="card" cornerradius="8" padding="12,10">
+                                <Grid rows="auto,auto,auto,auto" rowspacing="6">
+                                    <Grid row="0" columns="auto,*,auto" columnspacing="8">
+                                        <SectionBadge id="badgeTime" column="0" valign="center" />
+                                        <Label column="1" text="Time Span" style="bodystrong" valign="center" />
+                                        <InfoBadge id="infoTimeSpan" column="2" valign="center" />
+                                    </Grid>
+                                    <Label row="1" text="Modified within:" style="caption" color="secondary" />
+                                    <ComboBox id="cmbTimeSpan" row="2" />
+                                    <Grid row="3" columns="*,auto" columnspacing="8">
+                                        <TextBox id="txtTimeDays" column="0" placeholder="7" />
+                                        <Label column="1" text="days" style="caption" color="secondary"
+                                               valign="center" />
+                                    </Grid>
+                                </Grid>
+                            </Border>
 
-        <StackPanel row="12" orientation="horizontal" halign="right" padding="0" spacing="8">
+                            <!-- Card 5: Live Active Filter Summary -->
+                            <Border row="2" background="card" borderbrush="card" cornerradius="8" padding="12,10">
+                                <Grid rows="auto,*" rowspacing="6">
+                                    <Label row="0" text="Active Summary" style="captionstrong" color="secondary" />
+                                    <Label id="lblFilterSummary" row="1" text="" style="caption" color="secondary"
+                                           wrap="true" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Grid>
+
+                    <!-- Filter tab bottom utility row (Default / Clear) -->
+                    <Grid row="1" columns="*,auto,auto" columnspacing="8">
+                        <Label column="0"
+                               text="Paths are relative to each folder pair. Supports *.ext, \folder\, or Unison syntax."
+                               style="caption" color="secondary" valign="center" />
+                        <Button id="btnFilterDefault" column="1" text="Default" width="90" height="30"
+                                tooltip="Restore default Windows and OS system exclusions and reset size/time filters" />
+                        <Button id="btnFilterClear" column="2" text="Clear" width="82" height="30"
+                                tooltip="Clear all include, exclude, size, and time filters" />
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- Tab 1: Synchronization & Comparison Settings (F8) -->
+            <TabItem header="Synchronization (F8)">
+                <Grid rows="auto,auto,auto,*" padding="10" rowspacing="10">
+                    <!-- Card 1: Mode & Archive -->
+                    <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto,auto,auto" rowspacing="8">
+                            <Grid row="0" columns="*,auto" columnspacing="6">
+                                <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
+                                <InfoBadge id="infoSyncMode" column="1" valign="center" />
+                            </Grid>
+                            <ComboBox id="cmbSyncMode" row="1" placeholder="Select synchronization mode" />
+                            <Grid row="2" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times"
+                                          checked="true" valign="center" />
+                                <InfoBadge id="infoSyncTimes" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="3" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkIgnoreArchives" column="0"
+                                          text="Ignore saved Unison archive (treat as first-time sync)"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- Card 2: Safety & Reconciliation -->
+                    <Border row="1" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto,auto,auto" rowspacing="8">
+                            <Label row="0" text="Safety and Reconciliation" style="bodystrong" />
+                            <Grid row="1" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkBigDel" column="0"
+                                          text="Confirm before large deletions (root emptied)"
+                                          checked="true" valign="center" />
+                                <InfoBadge id="infoBigDel" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="2" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkConfirmMerge" column="0"
+                                          text="Confirm merge results before committing"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoConfirmMerge" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="3" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkAutoAccept" column="0"
+                                          text="Auto-accept non-conflicting actions"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoAutoAccept" column="1" valign="center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <!-- Card 3: Archive & Profiles Location -->
+                    <Border row="2" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto" rowspacing="8">
+                            <Grid row="0" columns="*,auto" columnspacing="6">
+                                <Label column="0" text="Archive and Profiles Location" style="bodystrong"
+                                       valign="center" />
+                                <InfoBadge id="infoArchiveDir" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="1" columns="*,auto" columnspacing="8">
+                                <Border column="0" background="card" borderbrush="card" cornerradius="4" padding="8,6">
+                                    <Label id="lblArchiveDir" text="(Connecting to engine...)" style="caption"
+                                           color="secondary" valign="center" />
+                                </Border>
+                                <Button id="btnOpenArchiveDir" column="1" text="Open Folder" width="108" height="30"
+                                        valign="center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <!-- Shared Dialog Footer -->
+        <StackPanel row="1" orientation="horizontal" halign="right" padding="0" spacing="8">
             <Button id="dlgSetCancel" text="Cancel" width="90" height="32" cancel="true" />
             <Button id="dlgSetOk" text="Apply" width="96" height="32" default="true" />
         </StackPanel>
-    </Grid>
-</Window>
-)xaml";
-
-constexpr std::string_view kFilterDialogMarkup = R"xaml(
-<Window title="Filter Rules (Ignore Patterns)" width="540" height="380">
-    <Grid rows="auto,auto,*,auto" padding="18" rowspacing="10">
-        <Label row="0" text="Exclude patterns (Unison syntax, e.g. Name *.tmp, Name $RECYCLE.BIN, Path build)"
-               style="caption" color="secondary" wrap="true" />
-        <Grid row="1" columns="*,auto" columnspacing="8">
-            <TextBox id="dlgNewPattern" column="0" placeholder="Name *.tmp" />
-            <Button id="dlgAddPattern" column="1" text="Add Rule" width="96" height="32" />
-        </Grid>
-        <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="4">
-            <ListView id="dlgPatternList" compact="true" singleselect="true" hscroll="disabled">
-                <ListViewColumn header="Active Ignore Rules" width="460" />
-            </ListView>
-        </Border>
-        <Grid row="3" columns="auto,auto,*,auto,auto" columnspacing="8">
-            <Button id="dlgRemovePattern" column="0" text="Remove Selected" width="136" height="32" enabled="false" />
-            <Button id="dlgResetDefaults" column="1" text="Reset Defaults" width="124" height="32"
-                    tooltip="Restore default Windows and OS system exclusions ($RECYCLE.BIN, System Volume Information, pagefile.sys, Thumbs.db, etc.)" />
-            <Button id="dlgFiltCancel" column="3" text="Cancel" width="86" height="32" cancel="true" />
-            <Button id="dlgFiltOk" column="4" text="Apply" width="92" height="32" default="true" />
-        </Grid>
     </Grid>
 </Window>
 )xaml";
@@ -535,6 +676,203 @@ SDL_Color blendOver(SDL_Color bg, SDL_Color fg, float alpha) {
     return {ch(bg.r, fg.r), ch(bg.g, fg.g), ch(bg.b, fg.b), 255};
 }
 
+// Circular Fluent semantic icon badge used in Filter/Settings cards
+class SectionBadge : public velo::Widget {
+public:
+    enum class Kind { Exclude, Include, Size, Time };
+
+    void setKind(Kind k) {
+        kind_ = k;
+        invalidate(false);
+    }
+
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const float sc    = ctx.scale;
+        const bool dark   = ctx.theme.isDark;
+        const int sz      = std::min(bounds.w, bounds.h);
+        const SDL_Rect r{bounds.x + (bounds.w - sz) / 2, bounds.y + (bounds.h - sz) / 2, sz, sz};
+
+        SDL_Color accent;
+        switch (kind_) {
+        case Kind::Exclude: accent = dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255}; break;
+        case Kind::Include: accent = dark ? SDL_Color{108, 203, 95, 255} : SDL_Color{16, 124, 16, 255}; break;
+        case Kind::Size:    accent = dark ? SDL_Color{96, 205, 255, 255} : SDL_Color{0, 95, 184, 255}; break;
+        case Kind::Time:    accent = dark ? SDL_Color{252, 210, 40, 255} : SDL_Color{184, 96, 0, 255}; break;
+        }
+        const SDL_Color cardBase = dark ? SDL_Color{44, 44, 44, 255} : SDL_Color{255, 255, 255, 255};
+        const SDL_Color fill     = blendOver(cardBase, accent, dark ? 0.22f : 0.14f);
+        const SDL_Color bdr      = {accent.r, accent.g, accent.b, static_cast<Uint8>(dark ? 115 : 95)};
+        velo::fillRoundedRectWithBorder(ctx.renderer, r, sz / 2, fill, bdr, std::max(1, velo::scaled(1, sc)));
+
+        const int pad = velo::scaled(5, sc);
+        const SDL_Rect inner{r.x + pad, r.y + pad, std::max(4, r.w - pad * 2), std::max(4, r.h - pad * 2)};
+        SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ctx.renderer, accent.r, accent.g, accent.b, accent.a);
+
+        switch (kind_) {
+        case Kind::Exclude:
+            velo::drawGlyph(ctx.renderer, velo::Glyph::Cross, inner, accent);
+            break;
+        case Kind::Include:
+            velo::drawGlyph(ctx.renderer, velo::Glyph::CheckMark, inner, accent);
+            break;
+        case Kind::Size: {
+            // Vertical double-headed arrow (min <-> max size)
+            const int cx = inner.x + inner.w / 2;
+            const int th = std::max(1, velo::scaled(2, sc));
+            velo::fillRect(ctx.renderer, {cx - th / 2, inner.y + velo::scaled(2, sc), th,
+                                          std::max(2, inner.h - velo::scaled(4, sc))});
+            velo::drawLine(ctx.renderer, cx, inner.y, cx - velo::scaled(3, sc), inner.y + velo::scaled(3, sc));
+            velo::drawLine(ctx.renderer, cx, inner.y, cx + velo::scaled(3, sc), inner.y + velo::scaled(3, sc));
+            velo::drawLine(ctx.renderer, cx, inner.y + inner.h - 1, cx - velo::scaled(3, sc),
+                           inner.y + inner.h - 1 - velo::scaled(3, sc));
+            velo::drawLine(ctx.renderer, cx, inner.y + inner.h - 1, cx + velo::scaled(3, sc),
+                           inner.y + inner.h - 1 - velo::scaled(3, sc));
+            break;
+        }
+        case Kind::Time: {
+            // Crisp clock hands inside circular badge
+            const int cx = r.x + r.w / 2;
+            const int cy = r.y + r.h / 2;
+            const int th = std::max(1, velo::scaled(2, sc));
+            velo::fillRect(ctx.renderer, {cx - th / 2, cy - velo::scaled(5, sc), th, velo::scaled(6, sc)});
+            velo::fillRect(ctx.renderer, {cx, cy - th / 2, velo::scaled(4, sc), th});
+            break;
+        }
+        }
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        const int s = velo::scaled(22, ctx.scale);
+        return {s, s};
+    }
+
+private:
+    Kind kind_ = Kind::Exclude;
+};
+
+struct ParsedFilterRule {
+    std::string tag;
+    std::string display;
+    SDL_Color lightTint;
+    SDL_Color darkTint;
+};
+
+ParsedFilterRule describeFilterRule(const std::string& raw, bool isInclude) {
+    auto unbrace = [](std::string s) {
+        if (s.size() >= 2 && s.front() == '{' && s.back() == '}') s = s.substr(1, s.size() - 2);
+        return s;
+    };
+    auto startsWith = [&](const char* p) {
+        size_t n = std::char_traits<char>::length(p);
+        return raw.size() >= n && raw.compare(0, n, p) == 0;
+    };
+
+    ParsedFilterRule out;
+    if (isInclude) {
+        out.lightTint = {16, 124, 16, 255};
+        out.darkTint  = {108, 203, 95, 255};
+    }
+    if (startsWith("Name ")) {
+        std::string body = raw.substr(5);
+        // Detect extension patterns like "Name *.tmp" or "Name {,.}*{.JPG}"
+        if (body.rfind("{,.}*{", 0) == 0 && !body.empty() && body.back() == '}') {
+            out.tag     = "EXT";
+            out.display = "*" + body.substr(6, body.size() - 7);
+            if (!isInclude) {
+                out.lightTint = {184, 96, 0, 255};
+                out.darkTint  = {252, 210, 40, 255};
+            }
+        } else if (body.size() >= 3 && body[0] == '*' && body[1] == '.') {
+            out.tag     = "EXT";
+            out.display = body;
+            if (!isInclude) {
+                out.lightTint = {184, 96, 0, 255};
+                out.darkTint  = {252, 210, 40, 255};
+            }
+        } else {
+            out.tag     = "NAME";
+            out.display = unbrace(body);
+            if (!isInclude) {
+                out.lightTint = {196, 43, 28, 255};
+                out.darkTint  = {255, 120, 130, 255};
+            }
+        }
+    } else if (startsWith("Path ")) {
+        out.tag     = "PATH";
+        out.display = unbrace(raw.substr(5));
+        if (!isInclude) {
+            out.lightTint = {0, 95, 184, 255};
+            out.darkTint  = {96, 205, 255, 255};
+        }
+    } else if (startsWith("BelowPath ")) {
+        out.tag     = "SUBTREE";
+        out.display = unbrace(raw.substr(10));
+        if (!isInclude) {
+            out.lightTint = {0, 95, 184, 255};
+            out.darkTint  = {96, 205, 255, 255};
+        }
+    } else if (startsWith("Regex ")) {
+        out.tag     = "REGEX";
+        out.display = raw.substr(6);
+        if (!isInclude) {
+            out.lightTint = {107, 79, 187, 255};
+            out.darkTint  = {182, 157, 248, 255};
+        }
+    } else {
+        out.tag     = "RULE";
+        out.display = raw;
+        if (!isInclude) {
+            out.lightTint = {92, 100, 112, 255};
+            out.darkTint  = {168, 176, 188, 255};
+        }
+    }
+    return out;
+}
+
+bool renderFilterRuleCell(const velo::ListView::CellDraw& draw, const std::string& rawRule, bool isInclude) {
+    const float sc       = draw.ctx.scale;
+    const bool dark      = draw.ctx.theme.isDark;
+    const auto parsed    = describeFilterRule(rawRule, isInclude);
+    const SDL_Color tint = dark ? parsed.darkTint : parsed.lightTint;
+    const SDL_Color base = dark ? SDL_Color{44, 44, 44, 255} : SDL_Color{255, 255, 255, 255};
+    TTF_Font* font       = draw.ctx.captionFont ? draw.ctx.captionFont : draw.ctx.font;
+    TTF_Font* tagFont    = (draw.ctx.styleFonts && draw.ctx.styleFonts(velo::TextStyle::CaptionStrong))
+                               ? draw.ctx.styleFonts(velo::TextStyle::CaptionStrong)
+                               : font;
+
+    // 1. Semantic type pill (EXT / NAME / PATH / REGEX)
+    const int tagW = velo::scaled(48, sc);
+    const int tagH = std::max(velo::scaled(15, sc), draw.rect.h - velo::scaled(6, sc));
+    const SDL_Rect tagRect{draw.rect.x + velo::scaled(6, sc), draw.rect.y + (draw.rect.h - tagH) / 2, tagW, tagH};
+    const SDL_Color pillBg  = blendOver(base, tint, dark ? 0.22f : 0.13f);
+    const SDL_Color pillBdr = {tint.r, tint.g, tint.b, static_cast<Uint8>(dark ? 110 : 85)};
+    velo::fillRoundedRectWithBorder(draw.ctx.renderer, tagRect, velo::scaled(4, sc), pillBg, pillBdr,
+                                    std::max(1, velo::scaled(1, sc)));
+    drawClippedText(draw.ctx, tagFont, parsed.tag, tint, tagRect, true);
+
+    // 2. Right-aligned inline remove 'X' button affordance
+    const int rmBoxSz = velo::scaled(16, sc);
+    const int rmX     = draw.rect.x + draw.rect.w - rmBoxSz - velo::scaled(6, sc);
+    const SDL_Rect rmRect{rmX, draw.rect.y + (draw.rect.h - rmBoxSz) / 2, rmBoxSz, rmBoxSz};
+    const int xPad = velo::scaled(4, sc);
+    SDL_Color xCol = draw.ctx.theme.textSecondary;
+    xCol.a         = draw.selected ? 220 : 145;
+    velo::drawGlyph(draw.ctx.renderer, velo::Glyph::Cross,
+                    {rmRect.x + xPad, rmRect.y + xPad, rmRect.w - xPad * 2, rmRect.h - xPad * 2}, xCol);
+
+    // 3. Clean readable pattern text
+    const int textX = tagRect.x + tagRect.w + velo::scaled(8, sc);
+    const int textW = (rmRect.x - velo::scaled(6, sc)) - textX;
+    if (textW > 4) {
+        drawClippedText(draw.ctx, font, parsed.display, draw.ctx.theme.textPrimary,
+                        {textX, draw.rect.y, textW, draw.rect.h}, false);
+    }
+    return true;
+}
+
 // Slim vertical hairline between filter chip groups
 class ChipDivider : public velo::Widget {
 public:
@@ -697,6 +1035,8 @@ void registerCustomWidgets() {
         "HDivider", [] { return std::make_unique<HDivider>(); }, velo::ElementContent::None);
     velo::UIFactory::registerElement(
         "TransferSummary", [] { return std::make_unique<TransferSummary>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "SectionBadge", [] { return std::make_unique<SectionBadge>(); }, velo::ElementContent::None);
 }
 
 } // namespace
@@ -1262,6 +1602,8 @@ void VeloSyncView::updateModeIndicators() {
         std::string txt = syncModeLabel(settings_.syncMode);
         if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
+        if (settings_.hasSizeFilter()) txt += "  |  Size filter";
+        if (settings_.hasTimeFilter()) txt += "  |  Time filter";
         lblModeBadge_->setText(txt);
     }
     if (btnSync_) {
@@ -2014,19 +2356,17 @@ void VeloSyncView::showSaveConfigDialog(const std::string& suggestedName, const 
     }
 }
 
-void VeloSyncView::openSettingsDialog() {
-    velo::Window& dlg        = window_.openDialog(kSettingsDialogMarkup);
-    auto* cmbSyncMode        = dlg.getById<velo::ComboBox>("cmbSyncMode");
-    auto* chkSyncTimes       = dlg.getById<velo::CheckBox>("chkSyncTimes");
-    auto* chkIgnoreArch      = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
-    auto* chkBigDel          = dlg.getById<velo::CheckBox>("chkBigDel");
-    auto* chkMerge           = dlg.getById<velo::CheckBox>("chkConfirmMerge");
-    auto* chkAuto            = dlg.getById<velo::CheckBox>("chkAutoAccept");
-    auto* lblArchiveDir      = dlg.getById<velo::Label>("lblArchiveDir");
-    auto* btnOpenArchiveDir  = dlg.getById<velo::Button>("btnOpenArchiveDir");
-    auto* btnOk              = dlg.getById<velo::Button>("dlgSetOk");
-    auto* btnCancel          = dlg.getById<velo::Button>("dlgSetCancel");
+void VeloSyncView::openSettingsDialog() { openUnifiedSettingsDialog(1); }
 
+void VeloSyncView::openFilterDialog() { openUnifiedSettingsDialog(0); }
+
+void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
+    velo::Window& dlg = window_.openDialog(kSettingsDialogMarkup);
+    if (auto* tabs = dlg.getById<velo::TabControl>("settingsTabs")) {
+        tabs->setSelectedIndex(std::clamp(initialTab, 0, std::max(0, tabs->tabCount() - 1)));
+    }
+
+    // ---- Shared InfoBadges ----
     auto infoIcon = tryLoadIcon("icons/info.svg");
     auto wireInfo = [&](const char* id, const char* tip) {
         if (auto* badge = dlg.getById<InfoBadge>(id)) {
@@ -2034,6 +2374,34 @@ void VeloSyncView::openSettingsDialog() {
             badge->setToolTip(tip);
         }
     };
+    if (auto* b = dlg.getById<SectionBadge>("badgeExclude")) b->setKind(SectionBadge::Kind::Exclude);
+    if (auto* b = dlg.getById<SectionBadge>("badgeInclude")) b->setKind(SectionBadge::Kind::Include);
+    if (auto* b = dlg.getById<SectionBadge>("badgeSize")) b->setKind(SectionBadge::Kind::Size);
+    if (auto* b = dlg.getById<SectionBadge>("badgeTime")) b->setKind(SectionBadge::Kind::Time);
+
+    wireInfo(
+        "infoExclude",
+        "Files and folders matching any Exclude rule are completely skipped during comparison and sync.\n\n"
+        "You can enter simple patterns like '*.tmp', 'node_modules', or '\\build\\', or full Unison rules "
+        "('Name ...', 'Path ...', 'BelowPath ...', 'Regex ...').\n\n"
+        "Click the X on the right of any rule to remove it.");
+
+    wireInfo(
+        "infoInclude",
+        "Overrides Exclude rules (Unison's 'ignorenot' preference).\n\n"
+        "By default, Unison includes everything that does not match an Exclude rule. Add rules here to rescue specific "
+        "files from a broader Exclude rule (for example, exclude '*.log' above and include 'important.log' here).\n\n"
+        "Note: If a parent folder is excluded, Unison skips descending into it even if a child matches an Include rule.");
+
+    wireInfo(
+        "infoFileSize",
+        "Restricts comparison and synchronization to files within the selected minimum and/or maximum file size.\n\n"
+        "Applies to files only — folders are still traversed so matching files inside them are found.");
+
+    wireInfo(
+        "infoTimeSpan",
+        "Restricts comparison and synchronization to files modified within the chosen time window.\n\n"
+        "Applies to files only — folders are still traversed so recently modified files inside them are found.");
 
     wireInfo(
         "infoSyncMode",
@@ -2072,8 +2440,359 @@ void VeloSyncView::openSettingsDialog() {
         "infoArchiveDir",
         "Unison stores two things in this directory:\n"
         "- Sync archives (ar* files): Compact snapshots of the last synced state of each folder pair, used for fast scans and two-way deletion/conflict detection.\n"
-        "- Saved configurations (.prf files): Your saved job definitions and ignore rules.\n\n"
+        "- Saved configurations (.prf files): Your saved job definitions and filter rules.\n\n"
         "To change where Unison stores archives, set the UNISON environment variable before launching.");
+
+    // ---- Tab 0: Filter widgets ----
+    auto* lblExclCount     = dlg.getById<velo::Label>("lblExcludeCount");
+    auto* txtNewExcl       = dlg.getById<velo::TextBox>("txtNewExclude");
+    auto* btnAddExcl       = dlg.getById<velo::Button>("btnAddExclude");
+    auto* lvExcl           = dlg.getById<velo::ListView>("lvExcludeRules");
+    auto* btnExamples      = dlg.getById<velo::Button>("btnFilterExamples");
+    auto* chipWinSys       = dlg.getById<velo::FilterChip>("chipPresetWinSys");
+    auto* chipMeta         = dlg.getById<velo::FilterChip>("chipPresetMeta");
+    auto* chipTemp         = dlg.getById<velo::FilterChip>("chipPresetTemp");
+    auto* chipDev          = dlg.getById<velo::FilterChip>("chipPresetDev");
+
+    auto* lblInclCount     = dlg.getById<velo::Label>("lblIncludeCount");
+    auto* txtNewIncl       = dlg.getById<velo::TextBox>("txtNewInclude");
+    auto* btnAddIncl       = dlg.getById<velo::Button>("btnAddInclude");
+    auto* lvIncl           = dlg.getById<velo::ListView>("lvIncludeRules");
+
+    auto* txtMinSize       = dlg.getById<velo::TextBox>("txtMinSize");
+    auto* cmbMinSizeUnit   = dlg.getById<velo::ComboBox>("cmbMinSizeUnit");
+    auto* txtMaxSize       = dlg.getById<velo::TextBox>("txtMaxSize");
+    auto* cmbMaxSizeUnit   = dlg.getById<velo::ComboBox>("cmbMaxSizeUnit");
+    auto* cmbTimeSpan      = dlg.getById<velo::ComboBox>("cmbTimeSpan");
+    auto* txtTimeDays      = dlg.getById<velo::TextBox>("txtTimeDays");
+    auto* lblSummary       = dlg.getById<velo::Label>("lblFilterSummary");
+    auto* btnFilterDefault = dlg.getById<velo::Button>("btnFilterDefault");
+    auto* btnFilterClear   = dlg.getById<velo::Button>("btnFilterClear");
+
+    struct FilterDraft {
+        std::vector<std::string> excludes;
+        std::vector<std::string> includes;
+        int64_t minSizeValue      = 0;
+        SizeUnit minSizeUnit      = SizeUnit::None;
+        int64_t maxSizeValue      = 0;
+        SizeUnit maxSizeUnit      = SizeUnit::None;
+        TimeSpanKind timeSpanKind = TimeSpanKind::None;
+        int timeSpanDays          = 7;
+    };
+    auto draft          = std::make_shared<FilterDraft>();
+    draft->excludes     = settings_.ignorePatterns;
+    draft->includes     = settings_.includePatterns;
+    draft->minSizeValue = settings_.minSizeValue;
+    draft->minSizeUnit  = settings_.minSizeUnit;
+    draft->maxSizeValue = settings_.maxSizeValue;
+    draft->maxSizeUnit  = settings_.maxSizeUnit;
+    draft->timeSpanKind = settings_.timeSpanKind;
+    draft->timeSpanDays = std::max(1, settings_.timeSpanDays);
+
+    auto parsePositiveInt = [](const std::string& s, int64_t fallback) -> int64_t {
+        if (s.empty()) return fallback;
+        try {
+            int64_t v = std::stoll(s);
+            return v >= 0 ? v : fallback;
+        } catch (...) {
+            return fallback;
+        }
+    };
+
+    auto sizeUnitToIdx = [](SizeUnit u) -> int {
+        switch (u) {
+        case SizeUnit::Bytes: return 1;
+        case SizeUnit::KB:    return 2;
+        case SizeUnit::MB:    return 3;
+        case SizeUnit::GB:    return 4;
+        case SizeUnit::None:
+        default:              return 0;
+        }
+    };
+    auto idxToSizeUnit = [](int idx) -> SizeUnit {
+        switch (idx) {
+        case 1:  return SizeUnit::Bytes;
+        case 2:  return SizeUnit::KB;
+        case 3:  return SizeUnit::MB;
+        case 4:  return SizeUnit::GB;
+        default: return SizeUnit::None;
+        }
+    };
+    auto timeKindToIdx = [](TimeSpanKind k) -> int {
+        switch (k) {
+        case TimeSpanKind::Today:     return 1;
+        case TimeSpanKind::ThisWeek:  return 2;
+        case TimeSpanKind::ThisMonth: return 3;
+        case TimeSpanKind::ThisYear:  return 4;
+        case TimeSpanKind::LastDays:  return 5;
+        case TimeSpanKind::None:
+        default:                      return 0;
+        }
+    };
+    auto idxToTimeKind = [](int idx) -> TimeSpanKind {
+        switch (idx) {
+        case 1:  return TimeSpanKind::Today;
+        case 2:  return TimeSpanKind::ThisWeek;
+        case 3:  return TimeSpanKind::ThisMonth;
+        case 4:  return TimeSpanKind::ThisYear;
+        case 5:  return TimeSpanKind::LastDays;
+        default: return TimeSpanKind::None;
+        }
+    };
+
+    auto presetActive = [draft](const std::vector<std::string>& preset) -> bool {
+        for (const auto& p : preset) {
+            if (std::find(draft->excludes.begin(), draft->excludes.end(), p) == draft->excludes.end()) return false;
+        }
+        return !preset.empty();
+    };
+
+    auto refreshFilterUI = [draft, lvExcl, lvIncl, lblExclCount, lblInclCount, chipWinSys, chipMeta, chipTemp, chipDev,
+                            txtMinSize, txtMaxSize, txtTimeDays, lblSummary, presetActive]() {
+        if (lvExcl) lvExcl->setItemCount(draft->excludes.size());
+        if (lvIncl) lvIncl->setItemCount(draft->includes.size());
+        if (lblExclCount) {
+            lblExclCount->setText(std::to_string(draft->excludes.size()) +
+                                  (draft->excludes.size() == 1 ? " rule" : " rules"));
+        }
+        if (lblInclCount) {
+            lblInclCount->setText(draft->includes.empty()
+                                      ? "All non-excluded"
+                                      : (std::to_string(draft->includes.size()) +
+                                         (draft->includes.size() == 1 ? " override" : " overrides")));
+        }
+        if (chipWinSys) chipWinSys->setChecked(presetActive(windowsSystemIgnorePatterns()));
+        if (chipMeta) chipMeta->setChecked(presetActive(osMetadataIgnorePatterns()));
+        if (chipTemp) chipTemp->setChecked(presetActive(tempFilesIgnorePatterns()));
+        if (chipDev) chipDev->setChecked(presetActive(devArtifactsIgnorePatterns()));
+
+        if (txtMinSize) txtMinSize->setEnabled(draft->minSizeUnit != SizeUnit::None);
+        if (txtMaxSize) txtMaxSize->setEnabled(draft->maxSizeUnit != SizeUnit::None);
+        if (txtTimeDays) txtTimeDays->setEnabled(draft->timeSpanKind == TimeSpanKind::LastDays);
+
+        if (lblSummary) {
+            std::ostringstream oss;
+            oss << draft->excludes.size() << (draft->excludes.size() == 1 ? " exclude rule" : " exclude rules");
+            if (!draft->includes.empty()) {
+                oss << "\n" << draft->includes.size()
+                    << (draft->includes.size() == 1 ? " include override" : " include overrides");
+            }
+            auto minB = sizeFilterToBytes(draft->minSizeValue, draft->minSizeUnit);
+            auto maxB = sizeFilterToBytes(draft->maxSizeValue, draft->maxSizeUnit);
+            if (minB || maxB) {
+                oss << "\nSize: ";
+                if (minB && maxB) oss << formatBytes(*minB) << " to " << formatBytes(*maxB);
+                else if (minB) oss << ">= " << formatBytes(*minB);
+                else oss << "<= " << formatBytes(*maxB);
+            } else {
+                oss << "\nSize: Any";
+            }
+            switch (draft->timeSpanKind) {
+            case TimeSpanKind::Today:     oss << "\nModified: Today"; break;
+            case TimeSpanKind::ThisWeek:  oss << "\nModified: This week"; break;
+            case TimeSpanKind::ThisMonth: oss << "\nModified: This month"; break;
+            case TimeSpanKind::ThisYear:  oss << "\nModified: This year"; break;
+            case TimeSpanKind::LastDays:
+                oss << "\nModified: Last " << draft->timeSpanDays << (draft->timeSpanDays == 1 ? " day" : " days");
+                break;
+            case TimeSpanKind::None:
+            default:                      oss << "\nModified: Any date"; break;
+            }
+            lblSummary->setText(oss.str());
+        }
+    };
+
+    auto wireRuleList = [refreshFilterUI](velo::ListView* lv, std::vector<std::string>* listPtr, bool isInclude) {
+        if (!lv) return;
+        lv->cellText = [listPtr](size_t row, int) -> std::string_view {
+            return row < listPtr->size() ? std::string_view((*listPtr)[row]) : std::string_view{};
+        };
+        lv->cellRender = [listPtr, isInclude](const velo::ListView::CellDraw& draw) {
+            if (draw.row >= listPtr->size()) return false;
+            return renderFilterRuleCell(draw, (*listPtr)[draw.row], isInclude);
+        };
+        lv->rowToolTip = [listPtr](size_t row) -> std::string_view {
+            return row < listPtr->size() ? std::string_view((*listPtr)[row]) : std::string_view{};
+        };
+        lv->onItemPressed = [lv, listPtr, refreshFilterUI](const velo::ListView::ItemPress& press) {
+            if (press.row >= listPtr->size()) return false;
+            SDL_Rect cell = lv->cellRect(press.row, 0);
+            if (press.at.x >= cell.x + cell.w - 28) {
+                listPtr->erase(listPtr->begin() + static_cast<ptrdiff_t>(press.row));
+                lv->clearSelection();
+                refreshFilterUI();
+                return true;
+            }
+            return false;
+        };
+    };
+    wireRuleList(lvExcl, &draft->excludes, false);
+    wireRuleList(lvIncl, &draft->includes, true);
+
+    if (btnAddExcl) {
+        btnAddExcl->onClick = [txtNewExcl, draft, refreshFilterUI]() {
+            if (!txtNewExcl) return;
+            std::string pat = normalizeFilterRule(txtNewExcl->getText());
+            if (!pat.empty() && std::find(draft->excludes.begin(), draft->excludes.end(), pat) == draft->excludes.end()) {
+                draft->excludes.push_back(std::move(pat));
+            }
+            txtNewExcl->setText("");
+            refreshFilterUI();
+        };
+    }
+    if (btnAddIncl) {
+        btnAddIncl->onClick = [txtNewIncl, draft, refreshFilterUI]() {
+            if (!txtNewIncl) return;
+            std::string pat = normalizeFilterRule(txtNewIncl->getText());
+            if (!pat.empty() && std::find(draft->includes.begin(), draft->includes.end(), pat) == draft->includes.end()) {
+                draft->includes.push_back(std::move(pat));
+            }
+            txtNewIncl->setText("");
+            refreshFilterUI();
+        };
+    }
+
+    auto wirePresetChip = [draft, refreshFilterUI](velo::FilterChip* chip, std::vector<std::string> patterns) {
+        if (!chip) return;
+        chip->onClick = [chip, draft, patterns = std::move(patterns), refreshFilterUI]() {
+            if (chip->isChecked()) {
+                for (const auto& p : patterns) {
+                    if (std::find(draft->excludes.begin(), draft->excludes.end(), p) == draft->excludes.end()) {
+                        draft->excludes.push_back(p);
+                    }
+                }
+            } else {
+                for (const auto& p : patterns) {
+                    draft->excludes.erase(std::remove(draft->excludes.begin(), draft->excludes.end(), p),
+                                          draft->excludes.end());
+                }
+            }
+            refreshFilterUI();
+        };
+    };
+    wirePresetChip(chipWinSys, windowsSystemIgnorePatterns());
+    wirePresetChip(chipMeta, osMetadataIgnorePatterns());
+    wirePresetChip(chipTemp, tempFilesIgnorePatterns());
+    wirePresetChip(chipDev, devArtifactsIgnorePatterns());
+
+    if (btnExamples) {
+        btnExamples->onClick = [&dlg]() {
+            velo::showMessageBox(
+                dlg, "Filter Pattern Examples",
+                "You can type simple wildcards/paths (auto-converted to Unison rules) or full Unison syntax:\n\n"
+                "  *.tmp               Exclude all .tmp files everywhere (Name *.tmp)\n"
+                "  thumbs.db           Exclude files named thumbs.db everywhere (Name thumbs.db)\n"
+                "  node_modules        Exclude any folder named node_modules (Name node_modules)\n"
+                "  \\build\\             Exclude the top-level 'build' folder (Path build)\n"
+                "  docs/drafts         Exclude a specific relative subpath (Path docs/drafts)\n"
+                "  Regex .*\\.bak$      Regular expression match on relative path\n\n"
+                "Tip: Use 'Include (Override Exclusions)' to rescue specific files from an Exclude rule.",
+                {"Got it"});
+        };
+    }
+
+    const std::vector<std::string> sizeUnits = {"(None)", "Bytes", "KB", "MB", "GB"};
+    if (cmbMinSizeUnit) {
+        cmbMinSizeUnit->setItems(sizeUnits);
+        cmbMinSizeUnit->setSelectedIndex(sizeUnitToIdx(draft->minSizeUnit));
+        cmbMinSizeUnit->onSelectionChanged = [cmbMinSizeUnit, draft, idxToSizeUnit, refreshFilterUI]() {
+            draft->minSizeUnit = idxToSizeUnit(cmbMinSizeUnit->selectedIndex());
+            refreshFilterUI();
+        };
+    }
+    if (cmbMaxSizeUnit) {
+        cmbMaxSizeUnit->setItems(sizeUnits);
+        cmbMaxSizeUnit->setSelectedIndex(sizeUnitToIdx(draft->maxSizeUnit));
+        cmbMaxSizeUnit->onSelectionChanged = [cmbMaxSizeUnit, draft, idxToSizeUnit, refreshFilterUI]() {
+            draft->maxSizeUnit = idxToSizeUnit(cmbMaxSizeUnit->selectedIndex());
+            refreshFilterUI();
+        };
+    }
+    if (txtMinSize) {
+        txtMinSize->setText(std::to_string(draft->minSizeValue));
+        txtMinSize->onTextChanged = [txtMinSize, draft, parsePositiveInt, refreshFilterUI]() {
+            draft->minSizeValue = parsePositiveInt(txtMinSize->getText(), 0);
+            refreshFilterUI();
+        };
+    }
+    if (txtMaxSize) {
+        txtMaxSize->setText(std::to_string(draft->maxSizeValue));
+        txtMaxSize->onTextChanged = [txtMaxSize, draft, parsePositiveInt, refreshFilterUI]() {
+            draft->maxSizeValue = parsePositiveInt(txtMaxSize->getText(), 0);
+            refreshFilterUI();
+        };
+    }
+
+    if (cmbTimeSpan) {
+        cmbTimeSpan->setItems({"(None)", "Today", "This week", "This month", "This year", "Last X days"});
+        cmbTimeSpan->setSelectedIndex(timeKindToIdx(draft->timeSpanKind));
+        cmbTimeSpan->onSelectionChanged = [cmbTimeSpan, draft, idxToTimeKind, refreshFilterUI]() {
+            draft->timeSpanKind = idxToTimeKind(cmbTimeSpan->selectedIndex());
+            refreshFilterUI();
+        };
+    }
+    if (txtTimeDays) {
+        txtTimeDays->setText(std::to_string(draft->timeSpanDays));
+        txtTimeDays->onTextChanged = [txtTimeDays, draft, parsePositiveInt, refreshFilterUI]() {
+            draft->timeSpanDays = std::max(1, static_cast<int>(parsePositiveInt(txtTimeDays->getText(), 1)));
+            refreshFilterUI();
+        };
+    }
+
+    if (btnFilterDefault) {
+        btnFilterDefault->onClick = [draft, cmbMinSizeUnit, cmbMaxSizeUnit, cmbTimeSpan, txtMinSize, txtMaxSize,
+                                     txtTimeDays, refreshFilterUI]() {
+            draft->excludes     = defaultIgnorePatterns();
+            draft->includes.clear();
+            draft->minSizeValue = 0;
+            draft->minSizeUnit  = SizeUnit::None;
+            draft->maxSizeValue = 0;
+            draft->maxSizeUnit  = SizeUnit::None;
+            draft->timeSpanKind = TimeSpanKind::None;
+            draft->timeSpanDays = 7;
+            if (cmbMinSizeUnit) cmbMinSizeUnit->setSelectedIndex(0);
+            if (cmbMaxSizeUnit) cmbMaxSizeUnit->setSelectedIndex(0);
+            if (cmbTimeSpan) cmbTimeSpan->setSelectedIndex(0);
+            if (txtMinSize) txtMinSize->setText("0");
+            if (txtMaxSize) txtMaxSize->setText("0");
+            if (txtTimeDays) txtTimeDays->setText("7");
+            refreshFilterUI();
+        };
+    }
+    if (btnFilterClear) {
+        btnFilterClear->onClick = [draft, cmbMinSizeUnit, cmbMaxSizeUnit, cmbTimeSpan, txtMinSize, txtMaxSize,
+                                   txtTimeDays, refreshFilterUI]() {
+            draft->excludes.clear();
+            draft->includes.clear();
+            draft->minSizeValue = 0;
+            draft->minSizeUnit  = SizeUnit::None;
+            draft->maxSizeValue = 0;
+            draft->maxSizeUnit  = SizeUnit::None;
+            draft->timeSpanKind = TimeSpanKind::None;
+            draft->timeSpanDays = 7;
+            if (cmbMinSizeUnit) cmbMinSizeUnit->setSelectedIndex(0);
+            if (cmbMaxSizeUnit) cmbMaxSizeUnit->setSelectedIndex(0);
+            if (cmbTimeSpan) cmbTimeSpan->setSelectedIndex(0);
+            if (txtMinSize) txtMinSize->setText("0");
+            if (txtMaxSize) txtMaxSize->setText("0");
+            if (txtTimeDays) txtTimeDays->setText("7");
+            refreshFilterUI();
+        };
+    }
+
+    refreshFilterUI();
+
+    // ---- Tab 1: Synchronization widgets ----
+    auto* cmbSyncMode       = dlg.getById<velo::ComboBox>("cmbSyncMode");
+    auto* chkSyncTimes      = dlg.getById<velo::CheckBox>("chkSyncTimes");
+    auto* chkIgnoreArch     = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
+    auto* chkBigDel         = dlg.getById<velo::CheckBox>("chkBigDel");
+    auto* chkMerge          = dlg.getById<velo::CheckBox>("chkConfirmMerge");
+    auto* chkAuto           = dlg.getById<velo::CheckBox>("chkAutoAccept");
+    auto* lblArchiveDir     = dlg.getById<velo::Label>("lblArchiveDir");
+    auto* btnOpenArchiveDir = dlg.getById<velo::Button>("btnOpenArchiveDir");
+    auto* btnOk             = dlg.getById<velo::Button>("dlgSetOk");
+    auto* btnCancel         = dlg.getById<velo::Button>("dlgSetCancel");
 
     if (cmbSyncMode) {
         cmbSyncMode->setItems({
@@ -2112,7 +2831,24 @@ void VeloSyncView::openSettingsDialog() {
 
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
-        btnOk->onClick = [this, &dlg, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkBigDel, chkMerge, chkAuto]() {
+        btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkBigDel, chkMerge, chkAuto,
+                          txtNewExcl, txtNewIncl]() {
+            // If user typed a rule without clicking Add, capture it automatically so nothing is lost
+            if (txtNewExcl && !txtNewExcl->getText().empty()) {
+                std::string pat = normalizeFilterRule(txtNewExcl->getText());
+                if (!pat.empty() &&
+                    std::find(draft->excludes.begin(), draft->excludes.end(), pat) == draft->excludes.end()) {
+                    draft->excludes.push_back(std::move(pat));
+                }
+            }
+            if (txtNewIncl && !txtNewIncl->getText().empty()) {
+                std::string pat = normalizeFilterRule(txtNewIncl->getText());
+                if (!pat.empty() &&
+                    std::find(draft->includes.begin(), draft->includes.end(), pat) == draft->includes.end()) {
+                    draft->includes.push_back(std::move(pat));
+                }
+            }
+
             SyncSettings next = settings_;
             if (cmbSyncMode) {
                 switch (cmbSyncMode->selectedIndex()) {
@@ -2128,69 +2864,14 @@ void VeloSyncView::openSettingsDialog() {
             next.confirmBigDeletes = chkBigDel ? chkBigDel->isChecked() : true;
             next.confirmMerge      = chkMerge ? chkMerge->isChecked() : false;
             next.autoAccept        = chkAuto ? chkAuto->isChecked() : false;
-            dlg.close();
-            if (onSettingsChanged) onSettingsChanged(next);
-        };
-    }
-}
-
-void VeloSyncView::openFilterDialog() {
-    velo::Window& dlg = window_.openDialog(kFilterDialogMarkup);
-    auto* txtNew      = dlg.getById<velo::TextBox>("dlgNewPattern");
-    auto* btnAdd      = dlg.getById<velo::Button>("dlgAddPattern");
-    auto* lvPatterns  = dlg.getById<velo::ListView>("dlgPatternList");
-    auto* btnRemove   = dlg.getById<velo::Button>("dlgRemovePattern");
-    auto* btnResetDef = dlg.getById<velo::Button>("dlgResetDefaults");
-    auto* btnOk       = dlg.getById<velo::Button>("dlgFiltOk");
-    auto* btnCancel   = dlg.getById<velo::Button>("dlgFiltCancel");
-
-    auto patterns = std::make_shared<std::vector<std::string>>(settings_.ignorePatterns);
-    if (lvPatterns) {
-        lvPatterns->cellText = [patterns](size_t row, int) -> std::string_view {
-            return row < patterns->size() ? std::string_view((*patterns)[row]) : std::string_view{};
-        };
-        lvPatterns->setItemCount(patterns->size());
-        lvPatterns->onSelectionChanged = [lvPatterns, btnRemove]() {
-            if (btnRemove) btnRemove->setEnabled(lvPatterns->selectedCount() > 0);
-        };
-    }
-    if (btnAdd) {
-        btnAdd->onClick = [txtNew, lvPatterns, patterns]() {
-            if (!txtNew || txtNew->getText().empty()) return;
-            std::string pat = txtNew->getText();
-            if (std::find(patterns->begin(), patterns->end(), pat) == patterns->end()) {
-                patterns->push_back(std::move(pat));
-            }
-            txtNew->setText("");
-            if (lvPatterns) lvPatterns->setItemCount(patterns->size());
-        };
-    }
-    if (btnRemove) {
-        btnRemove->onClick = [lvPatterns, btnRemove, patterns]() {
-            if (!lvPatterns || lvPatterns->selectedRanges().empty()) return;
-            size_t idx = lvPatterns->selectedRanges().front().first;
-            if (idx < patterns->size()) {
-                patterns->erase(patterns->begin() + static_cast<ptrdiff_t>(idx));
-                lvPatterns->setItemCount(patterns->size());
-                btnRemove->setEnabled(false);
-            }
-        };
-    }
-    if (btnResetDef) {
-        btnResetDef->onClick = [lvPatterns, btnRemove, patterns]() {
-            *patterns = defaultIgnorePatterns();
-            if (lvPatterns) {
-                lvPatterns->clearSelection();
-                lvPatterns->setItemCount(patterns->size());
-            }
-            if (btnRemove) btnRemove->setEnabled(false);
-        };
-    }
-    if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
-    if (btnOk) {
-        btnOk->onClick = [this, &dlg, patterns]() {
-            SyncSettings next   = settings_;
-            next.ignorePatterns = *patterns;
+            next.ignorePatterns    = draft->excludes;
+            next.includePatterns   = draft->includes;
+            next.minSizeValue      = draft->minSizeValue;
+            next.minSizeUnit       = draft->minSizeUnit;
+            next.maxSizeValue      = draft->maxSizeValue;
+            next.maxSizeUnit       = draft->maxSizeUnit;
+            next.timeSpanKind      = draft->timeSpanKind;
+            next.timeSpanDays      = draft->timeSpanDays;
             dlg.close();
             if (onSettingsChanged) onSettingsChanged(next);
         };

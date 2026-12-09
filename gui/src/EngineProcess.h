@@ -41,7 +41,7 @@ public:
     void openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override;
     void closeProfile(std::function<void()> onOk, ErrorFn onErr) override;
-    void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) override;
+    void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, const ScanFilterParams& filter = {}) override;
     void setDirection(const std::vector<int>& indices, const std::string& direction,
                       std::function<void(DirectionResult)> onOk, ErrorFn onErr) override;
     void ignoreItem(int index, const std::string& mode, std::function<void(IgnoreResult)> onOk,

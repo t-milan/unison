@@ -43,13 +43,20 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (info.pairs.empty() && info.roots.size() >= 2) {
         info.pairs.push_back(FolderPair{info.roots[0], info.roots[1]});
     }
-    info.settings.ignorePatterns = parseStringArray(v.get("ignore"));
+    info.settings.ignorePatterns  = parseStringArray(v.get("ignore"));
+    info.settings.includePatterns = parseStringArray(v.get("ignorenot"));
     if (auto* b = v.get("confirm_big_deletes")) info.settings.confirmBigDeletes = b->asBool(true);
     if (auto* b = v.get("confirm_merge")) info.settings.confirmMerge = b->asBool(false);
     if (auto* b = v.get("auto")) info.settings.autoAccept = b->asBool(false);
     if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(true);
     if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
+    if (auto* x = v.get("min_size_value")) info.settings.minSizeValue = x->asInt64(0);
+    if (auto* x = v.get("min_size_unit")) info.settings.minSizeUnit = sizeUnitFromString(x->asString());
+    if (auto* x = v.get("max_size_value")) info.settings.maxSizeValue = x->asInt64(0);
+    if (auto* x = v.get("max_size_unit")) info.settings.maxSizeUnit = sizeUnitFromString(x->asString());
+    if (auto* x = v.get("time_span_kind")) info.settings.timeSpanKind = timeSpanKindFromString(x->asString());
+    if (auto* x = v.get("time_span_days")) info.settings.timeSpanDays = std::max(1, x->asInt(7));
     return info;
 }
 
@@ -695,13 +702,24 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(P
     for (const auto& pat : profile.settings.ignorePatterns) {
         if (!pat.empty()) ignArr.emplace_back(pat);
     }
-    params["ignore"]              = std::move(ignArr);
+    params["ignore"] = std::move(ignArr);
+    json::Array incArr;
+    for (const auto& pat : profile.settings.includePatterns) {
+        if (!pat.empty()) incArr.emplace_back(pat);
+    }
+    params["ignorenot"]           = std::move(incArr);
     params["confirm_big_deletes"] = profile.settings.confirmBigDeletes;
     params["confirm_merge"]       = profile.settings.confirmMerge;
     params["auto"]                = profile.settings.autoAccept;
     params["sync_times"]          = profile.settings.syncTimes;
     params["ignore_archives"]     = profile.settings.ignoreArchives;
     params["sync_mode"]           = syncModeToString(profile.settings.syncMode);
+    params["min_size_value"]      = profile.settings.minSizeValue;
+    params["min_size_unit"]       = sizeUnitToString(profile.settings.minSizeUnit);
+    params["max_size_value"]      = profile.settings.maxSizeValue;
+    params["max_size_unit"]       = sizeUnitToString(profile.settings.maxSizeUnit);
+    params["time_span_kind"]      = timeSpanKindToString(profile.settings.timeSpanKind);
+    params["time_span_days"]      = profile.settings.timeSpanDays;
     sendRequest(
         "save_profile", std::move(params),
         [cb = std::move(onOk)](const json::Value& res) {
@@ -773,9 +791,13 @@ void EngineProcess::closeProfile(std::function<void()> onOk, ErrorFn onErr) {
         std::move(onErr));
 }
 
-void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) {
+void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, const ScanFilterParams& filter) {
+    json::Object params;
+    if (filter.minSizeBytes) params["min_size_bytes"] = *filter.minSizeBytes;
+    if (filter.maxSizeBytes) params["max_size_bytes"] = *filter.maxSizeBytes;
+    if (filter.minMtime) params["min_mtime"] = *filter.minMtime;
     sendRequest(
-        "scan", {},
+        "scan", std::move(params),
         [cb = std::move(onOk)](const json::Value& res) {
             ScanResult out;
             out.items          = parseReconItems(res.get("items"));

@@ -519,6 +519,9 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
     for (const auto& pat : settings_.ignorePatterns) {
         if (!pat.empty()) prefs.push_back("ignore = " + pat);
     }
+    for (const auto& pat : settings_.includePatterns) {
+        if (!pat.empty()) prefs.push_back("ignorenot = " + pat);
+    }
     prefs.push_back(settings_.confirmBigDeletes ? "confirmbigdel = true" : "confirmbigdel = false");
     prefs.push_back(settings_.confirmMerge ? "confirmmerge = true" : "confirmmerge = false");
     prefs.push_back(settings_.autoAccept ? "auto = true" : "auto = false");
@@ -632,7 +635,8 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                 updateCapabilities();
                 view_.setStatusText("Compare failed: " + msg);
                 view_.showError("Compare Failed", msg);
-            });
+            },
+            settings_.toScanFilter());
     };
 
     auto onOpenErr = [this](const std::string&, const std::string& msg) {
@@ -785,7 +789,8 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
                     view_.setProgress(0.0, false);
                     view_.showError("Synchronization Scan Failed", msg);
                     updateCapabilities();
-                });
+                },
+                settings_.toScanFilter());
         },
         [this](const std::string&, const std::string& msg) {
             state_ = BusyState::Idle;

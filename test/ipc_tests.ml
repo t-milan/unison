@@ -312,10 +312,17 @@ let () =
                      Json.Object [("left", Json.string root2); ("right", Json.string root1)];
                    ] );
                ("ignore", Json.Array [Json.string "Name *.bak"]);
+               ("ignorenot", Json.Array [Json.string "Name keep.bak"]);
                ("confirm_big_deletes", Json.bool true);
                ("sync_mode", Json.string "update_left");
                ("sync_times", Json.bool true);
                ("ignore_archives", Json.bool false);
+               ("min_size_value", Json.int 10);
+               ("min_size_unit", Json.string "kb");
+               ("max_size_value", Json.int 50);
+               ("max_size_unit", Json.string "mb");
+               ("time_span_kind", Json.string "last_days");
+               ("time_span_days", Json.int 14);
              ])
         |> expect_ok "save_profile multi"
       in
@@ -328,6 +335,30 @@ let () =
         (Json.member "sync_mode" saved_multi = Some (Json.String "update_left"));
       check "save_profile preserved sync_times"
         (Json.member "sync_times" saved_multi = Some (Json.Bool true));
+      check "save_profile preserved ignorenot"
+        (Json.member "ignorenot" saved_multi = Some (Json.Array [Json.String "Name keep.bak"]));
+      check "save_profile preserved size and time span filters"
+        (Json.member "min_size_unit" saved_multi = Some (Json.String "kb")
+         && Json.member "max_size_unit" saved_multi = Some (Json.String "mb")
+         && Json.member "time_span_kind" saved_multi = Some (Json.String "last_days")
+         && Json.member "time_span_days" saved_multi = Some (Json.int 14));
+      let listed_multi =
+        call_with_prompt_handler c "list_profiles" (Json.Object [])
+        |> expect_ok "list_profiles multi"
+      in
+      let multi_entry =
+        Json.member "profiles" listed_multi
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+        |> List.find_opt (fun p -> Json.member "name" p = Some (Json.String "multi"))
+      in
+      check "list_profiles reloaded ignorenot and size/time filters"
+        (match multi_entry with
+         | Some p ->
+             Json.member "ignorenot" p = Some (Json.Array [Json.String "Name keep.bak"])
+             && Json.member "min_size_unit" p = Some (Json.String "kb")
+             && Json.member "time_span_kind" p = Some (Json.String "last_days")
+             && Json.member "time_span_days" p = Some (Json.int 14)
+         | None -> false);
       ignore
         (call_with_prompt_handler c "delete_profile"
            (Json.Object [("name", Json.string "multi")])
@@ -494,6 +525,35 @@ let () =
         (not (List.exists (fun it -> Json.member "path" it = Some (Json.String "$RECYCLE.BIN")) recycle_items));
       Unix.unlink (Filename.concat recycle "deleted.dat");
       Unix.rmdir recycle;
+
+      (* 9e. Scan file size and mtime filters exclude out-of-range files *)
+      write_text (Filename.concat root1 "tiny.txt") "hi";
+      write_text (Filename.concat root1 "big.txt") (String.make 500 'X');
+      let scan_sz =
+        call_with_prompt_handler c "scan"
+          (Json.Object [("min_size_bytes", Json.int 100); ("max_size_bytes", Json.int 1000)])
+        |> expect_ok "scan with size filter"
+      in
+      let sz_items =
+        Json.member "items" scan_sz
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "size filter kept big.txt and excluded tiny.txt"
+        (List.exists (fun it -> Json.member "path" it = Some (Json.String "big.txt")) sz_items
+         && not (List.exists (fun it -> Json.member "path" it = Some (Json.String "tiny.txt")) sz_items));
+      let scan_future =
+        call_with_prompt_handler c "scan"
+          (Json.Object [("min_mtime", Json.float (Unix.gettimeofday () +. 3600.0))])
+        |> expect_ok "scan with future min_mtime"
+      in
+      let future_items =
+        Json.member "items" scan_future
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "time span min_mtime excluded older files" (future_items = []);
+      Unix.unlink (Filename.concat root1 "tiny.txt");
+      Unix.unlink (Filename.concat root1 "big.txt");
+
       ignore
         (call_with_prompt_handler c "open_profile"
            (Json.Object [("name", Json.string "work")])

@@ -70,7 +70,7 @@ public:
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
     }
-    void scan(std::function<void(ScanResult)> onOk, ErrorFn) override {
+    void scan(std::function<void(ScanResult)> onOk, ErrorFn, const ScanFilterParams& = {}) override {
         ++scanCalls;
         if (onOk) onOk(scanRes);
     }
@@ -269,13 +269,13 @@ int main() {
         }
     }
 
-    // 11. Settings dialog opens cleanly & theme switching works
-    sdltest::clickCenter(win, "btnSettings");
+    // 11. Unified Settings & Filter modal dialog opens cleanly on Filter (F7) and Synchronization (F8) tabs
+    sdltest::clickCenter(win, "btnFilter");
     fx.app.processEvents();
-    check("Settings modal dialog opened", win.hasDialog());
+    check("Filter button opened unified Settings modal dialog", win.hasDialog());
     fx.app.setTheme(velo::Theme::dark());
     fx.app.processEvents();
-    check("dark theme applied", win.theme().isDark);
+    check("dark theme applied with modern Filter dialog open", win.theme().isDark);
     fx.app.setTheme(velo::Theme::light());
     fx.app.processEvents();
     check("light theme restored", !win.theme().isDark);
