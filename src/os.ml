@@ -368,7 +368,7 @@ let genTempPath fresh fspath path prefix suffix =
           let maxLen = maxFileNameLength - prefixLen - suffixLen in
           let name =
             if nameLen <= maxLen then name else
-              let nameDigest = Digest.MD5.to_hex (Digest.MD5.string name) in
+              let nameDigest = String.sub (Blake3.to_hex (Blake3.string name)) 0 32 in
               let nameDigestLen = String.length nameDigest in
               let maxLen = maxLen - nameDigestLen in
               assert (maxLen>0);

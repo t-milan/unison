@@ -43,7 +43,7 @@ let ignoreArchives =
    representation does not change between unison versions.) *)
 (*FIX: consider changing the way case-sensitivity mode is stored in
   the archive *)
-let archiveFormat = 23
+let archiveFormat = 24
 
 module NameMap = MyMap.Make (Name)
 
@@ -207,7 +207,7 @@ let archiveHash fspath =
   let thisRoot = thisRootsGlobalName fspath in
   let r = Prefs.read rootsName in
   let n = Printf.sprintf "%s;%s;%d" thisRoot r archiveFormat in
-  let d = Digest.MD5.to_hex (Digest.MD5.string n) in
+  let d = String.sub (Blake3.to_hex (Blake3.string n)) 0 32 in
   debugverbose (fun()-> Util.msg "Archive name is %s; hashcode is %s\n" n d);
   if Prefs.read showArchiveName then
     Util.msg "Archive name is %s; hashcode is %s\n" n d;
@@ -236,15 +236,13 @@ let archiveName fspath (v: archiveVersion): string * string =
 (*                             SANITY CHECKS                                 *)
 (*****************************************************************************)
 
-(* [checkArchive] checks the sanity of an archive, and returns its
-   hash-value. 'Sanity' means (1) no repeated name under any path, and (2)
-   NoArchive appears only at root-level (indicated by [top]).  Property: Two
-   archives of the same labeled-tree structure have the same hash-value.
-   NB: [h] is the hash accumulator *)
-(* Note that we build the current path as a list of names, as this is
-   much cheaper than using values of type [Path.t] *)
-let rec checkArchive
-      (top: bool) (path: Name.t list) (arch: archive) (h: int): int =
+(* [checkArchive] checks the sanity of an archive, and returns its 256-bit
+   BLAKE3 structural digest. 'Sanity' means (1) no repeated name under any path,
+   and (2) NoArchive appears only at root-level (indicated by [top]).
+   Property: Two archives of the same labeled-tree structure have the same
+   BLAKE3 digest. *)
+let rec checkArchiveRec
+      (top: bool) (path: Name.t list) (arch: archive) (st: Blake3.state): unit =
   match arch with
     ArchiveDir (desc, children) ->
       begin match NameMap.validate children with
@@ -268,17 +266,33 @@ let rec checkArchive
                            (Name.toString nm) (Name.toString nm')
                            (Path.toString path)));
       end;
-      NameMap.fold
-        (fun n a h ->
-           Uutil.hash2 (Name.hash n)
-                       (checkArchive false (n :: path) a h))
-        children (Props.hash desc h)
-  | ArchiveFile (desc, dig, _, ress) ->
-      Uutil.hash2 (Uutil.hash dig) (Props.hash desc h)
+      Blake3.update_string st "D" 0 1;
+      Blake3.update_int64 st (Int64.of_int (Props.hash desc 0));
+      NameMap.iter
+        (fun n a ->
+           Blake3.update_string st "E" 0 1;
+           Blake3.update_int64 st (Int64.of_int (Name.hash n));
+           checkArchiveRec false (n :: path) a st)
+        children;
+      Blake3.update_string st "/" 0 1
+  | ArchiveFile (desc, dig, _, _ress) ->
+      let dig_s = Os.fullfingerprint_to_string dig in
+      Blake3.update_string st "F" 0 1;
+      Blake3.update_int64 st (Int64.of_int (Props.hash desc 0));
+      Blake3.update_int64 st (Int64.of_int (String.length dig_s));
+      Blake3.update_string st dig_s 0 (String.length dig_s)
   | ArchiveSymlink content ->
-      Uutil.hash2 (Uutil.hash content) h
+      Blake3.update_string st "L" 0 1;
+      Blake3.update_int64 st (Int64.of_int (String.length content));
+      Blake3.update_string st content 0 (String.length content)
   | NoArchive ->
-      135
+      ignore top;
+      Blake3.update_string st "N" 0 1
+
+let checkArchive (top: bool) (path: Name.t list) (arch: archive): string =
+  let st = Blake3.create () in
+  checkArchiveRec top path arch st;
+  Blake3.finalize st
 
 (* [archivesIdentical l] returns true if all elements in [l] are the
    same and distinct from None *)
@@ -307,7 +321,7 @@ let (archiveNameOnRoot
 (* [formatString] and [verboseArchiveName thisRoot] are the verbose forms of
    archiveFormat and root names.  They appear in the header of the archive
    files *)
-let formatString = Printf.sprintf "Unison archive format %d" archiveFormat
+let formatString = Printf.sprintf "Unison archive format %d (BLAKE3)" archiveFormat
 
 let verboseArchiveName thisRoot =
   Printf.sprintf "Archive for root %s synchronizing roots %s"
@@ -321,27 +335,60 @@ let propPathKey : Proplist.t PathMap.t Proplist.key =
   Proplist.register "paths" mpaths
 
 let mpayload = Umarshal.prod4
-                 marchive Umarshal.int Umarshal.string Proplist.m
+                 marchive Umarshal.string Umarshal.string Proplist.m
                  Umarshal.id Umarshal.id
 
-(* Load in the archive in [fspath]; check that archiveFormat (first line)
-   and roots (second line) match skip the third line (time stamp), and read
-   in the archive *)
+let read_all_bytes ic =
+  let buf = Buffer.create 4096 in
+  let tmp = Bytes.create 65536 in
+  let rec loop () =
+    let n = input ic tmp 0 65536 in
+    if n > 0 then begin
+      Buffer.add_subbytes buf tmp 0 n;
+      loop ()
+    end
+  in
+  loop ();
+  Bytes.of_string (Buffer.contents buf)
+
+let find_line_in_bytes data start limit =
+  let rec scan i =
+    if i >= limit then None
+    else if Bytes.get data i = '\n' then Some i
+    else scan (i + 1)
+  in
+  match scan start with
+  | None -> None
+  | Some nl ->
+      let len =
+        if nl > start && Bytes.get data (nl - 1) = '\r' then nl - start - 1
+        else nl - start
+      in
+      Some (Bytes.sub_string data start len, nl + 1)
+
+(* Load in the archive in [fspath]; check archiveFormat (first line), verify
+   the whole-file 256-bit BLAKE3 integrity trailer before deserializing, check
+   roots (second line) and features (third line), and decode payload. *)
 let loadArchiveLocal fspath (thisRoot: string) :
-    (archive * int * string * Proplist.t) option =
+    (archive * string * string * Proplist.t) option =
   debug (fun() ->
     Util.msg "Loading archive from %s\n" (System.fspathToDebugString fspath));
   Util.convertUnixErrorsToFatal "loading archive" (fun () ->
     if System.file_exists fspath then
       let c = System.open_in_bin fspath in
-      let close_on_error f =
-        try f () with e -> close_in_noerr c; raise e
+      let data =
+        Fun.protect ~finally:(fun () -> close_in_noerr c) (fun () -> read_all_bytes c)
       in
-      close_on_error (fun () ->
-      let header = input_line c in
+      let total_len = Bytes.length data in
+      match find_line_in_bytes data 0 total_len with
+      | None ->
+          raise (Util.Fatal (Printf.sprintf
+            "Archive file integrity check failed (empty or truncated archive): %s\n\
+             Use the -ignorearchives option, or throw away archives on both machines and try again."
+            fspath))
+      | Some (header, after_line1) ->
       (* Sanity check on archive format *)
-      if header<>formatString then begin
-        close_in_noerr c;
+      if header <> formatString then begin
         Util.warn
           (Printf.sprintf
              "Archive format mismatch: found\n '%s'\n\
@@ -349,68 +396,100 @@ let loadArchiveLocal fspath (thisRoot: string) :
               I will delete the old archive and start from scratch.\n"
              header formatString);
         None
-      end else
-      let roots = input_line c in
-      (* Sanity check on roots. *)
-      if roots <> verboseArchiveName thisRoot then begin
-        close_in_noerr c;
-        Util.warn
-          (Printf.sprintf
-             "Archive mismatch: found\n '%s'\n\
-              but expected\n '%s'.\n\
-              I will delete the old archive and start from scratch.\n"
-             roots (verboseArchiveName thisRoot));
-        None
-      end else
-        let featrs =
-          match String.split_on_char '\030' (input_line c) with
-          | [] -> [] (* This is not possible, but compiler doesn't know it *)
-          | _ :: rest -> (* Ignore the first part of the timestamp line *)
-              Safelist.filter (fun x -> x <> "") rest
+      end else begin
+        (* Whole-archive BLAKE3 integrity verification before any deserialization *)
+        if total_len < after_line1 + Blake3.digest_length then
+          raise (Util.Fatal (Printf.sprintf
+            "Archive file integrity check failed (truncated archive): %s\n\
+             Use the -ignorearchives option, or throw away archives on both machines and try again."
+            fspath));
+        let body_len = total_len - Blake3.digest_length in
+        let actual_mac = Blake3.subbytes data 0 body_len in
+        let stored_mac = Bytes.sub_string data body_len Blake3.digest_length in
+        if not (String.equal actual_mac stored_mac) then
+          raise (Util.Fatal (Printf.sprintf
+            "Archive file integrity check failed (BLAKE3 checksum mismatch — possible disk corruption or truncation): %s\n\
+             Use the -ignorearchives option, or throw away archives on both machines and try again."
+            fspath));
+        let roots, after_line2 =
+          match find_line_in_bytes data after_line1 body_len with
+          | Some r -> r
+          | None ->
+              raise (Util.Fatal (Printf.sprintf
+                "Archive file seems damaged (missing roots header): %s" fspath))
         in
-        let commonFts = Features.inter featrs (Features.all ()) in
-        if Safelist.length featrs <> Safelist.length commonFts then
-          raise
-            (Util.Fatal ("Archive format mismatch: the archive was stored with \
-                         features that are currently not available.\n\
-                         Missing features: "
-                         ^ (String.concat ", " (Safelist.filter
-                             (fun x -> not (Safelist.mem x commonFts)) featrs))
-                         ^ "\nArchive file: "
-                         ^ fspath ^ "\n\
-                         You should either upgrade Unison or invoke Unison \
-                         once with -ignorearchives flag and then try again."));
-        let negotiatedFts = Features.getEnabled () in
-        Fun.protect ~finally:(fun () -> Features.setEnabled negotiatedFts) (fun () ->
-          try
-            (* Temporarily enable features that were used when storing the archive
-               to make sure the types are correct when loading the archive. *)
-            Features.setEnabled commonFts;
-            (* Load the datastructure *)
-            let ((archive, hash, magic, properties) : archive * int * string * Proplist.t) =
-              Umarshal.from_channel mpayload c in
-            (* "paths" is stored separately to keep the archive file readable
-               for versions <= 2.53.3 *)
-            let properties =
-              try
-                let paths = Umarshal.from_channel mpaths c in
-                Proplist.add propPathKey paths properties
-              with End_of_file -> properties
-            in
-            close_in c;
-            Some (archive, hash, magic, properties)
-          with Failure s | Invalid_argument s | Umarshal.Error s ->
-            raise (Util.Fatal (Printf.sprintf
-              "Archive file seems damaged (%s): \
-               use the -ignorearchives option, or \
-               throw away archives on both machines and try again" s))))
+        (* Sanity check on roots. *)
+        if roots <> verboseArchiveName thisRoot then begin
+          Util.warn
+            (Printf.sprintf
+               "Archive mismatch: found\n '%s'\n\
+                but expected\n '%s'.\n\
+                I will delete the old archive and start from scratch.\n"
+               roots (verboseArchiveName thisRoot));
+          None
+        end else
+          let line3, payload_ofs =
+            match find_line_in_bytes data after_line2 body_len with
+            | Some r -> r
+            | None ->
+                raise (Util.Fatal (Printf.sprintf
+                  "Archive file seems damaged (missing features header): %s" fspath))
+          in
+          let featrs =
+            match String.split_on_char '\030' line3 with
+            | [] -> []
+            | _ :: rest ->
+                Safelist.filter (fun x -> x <> "") rest
+          in
+          let commonFts = Features.inter featrs (Features.all ()) in
+          if Safelist.length featrs <> Safelist.length commonFts then
+            raise
+              (Util.Fatal ("Archive format mismatch: the archive was stored with \
+                           features that are currently not available.\n\
+                           Missing features: "
+                           ^ (String.concat ", " (Safelist.filter
+                               (fun x -> not (Safelist.mem x commonFts)) featrs))
+                           ^ "\nArchive file: "
+                           ^ fspath ^ "\n\
+                           You should either upgrade Unison or invoke Unison \
+                           once with -ignorearchives flag and then try again."));
+          let negotiatedFts = Features.getEnabled () in
+          Fun.protect ~finally:(fun () -> Features.setEnabled negotiatedFts) (fun () ->
+            try
+              Features.setEnabled commonFts;
+              if payload_ofs + Umarshal.header_size > body_len then
+                raise (Umarshal.Error "truncated archive payload header");
+              let payload_data_len = Umarshal.data_size data payload_ofs in
+              let payload_end = payload_ofs + Umarshal.header_size + payload_data_len in
+              if payload_data_len < 0 || payload_end > body_len then
+                raise (Umarshal.Error "truncated archive payload");
+              let ((archive, hash, magic, properties) : archive * string * string * Proplist.t) =
+                Umarshal.from_bytes mpayload data payload_ofs in
+              let properties =
+                if payload_end < body_len then begin
+                  if payload_end + Umarshal.header_size > body_len then
+                    raise (Umarshal.Error "truncated archive paths header");
+                  let paths_data_len = Umarshal.data_size data payload_end in
+                  if paths_data_len < 0 || payload_end + Umarshal.header_size + paths_data_len > body_len then
+                    raise (Umarshal.Error "truncated archive paths payload");
+                  let paths = Umarshal.from_bytes mpaths data payload_end in
+                  Proplist.add propPathKey paths properties
+                end else properties
+              in
+              Some (archive, hash, magic, properties)
+            with Failure s | Invalid_argument s | Umarshal.Error s ->
+              raise (Util.Fatal (Printf.sprintf
+                "Archive file seems damaged (%s): \
+                 use the -ignorearchives option, or \
+                 throw away archives on both machines and try again" s)))
+      end
     else
       (debug (fun() ->
          Util.msg "Archive %s not found\n"
            (System.fspathToDebugString fspath));
       None))
 
-(* Inverse to loadArchiveLocal *)
+(* Inverse to loadArchiveLocal: writes header + Umarshal payload + 32-byte BLAKE3 trailer *)
 let storeArchiveLocal fspath thisRoot archive hash magic properties =
  debug (fun() ->
     Util.msg "Saving archive in %s\n" (System.fspathToDebugString fspath));
@@ -423,28 +502,28 @@ let storeArchiveLocal fspath thisRoot archive hash magic properties =
      try f () with e -> close_out_noerr c; raise e
    in
    close_on_error (fun () ->
-   output_string c formatString;
-   output_string c "\n";
-   output_string c (verboseArchiveName thisRoot);
-   output_string c "\n";
-   (* First part of third line is purely informative *)
-   output_string c (Printf.sprintf "Written at %s - %s mode"
-                      (Util.time2string (Util.time()))
-                      ((Case.ops())#modeDesc));
-   (* Second part of third line is not informative.
-      Record the features that change the archive format and must exist to
-      be able to load the archive later. *)
-   output_string c "\030";
-   output_string c (String.concat "\030" (Features.changingArchiveFormat ()));
-   output_string c "\n";
-   (* "paths" is stored separately to keep the archive file readable
-      for versions <= 2.53.3. Otherwise the older versions would fail
-      with a fatal error "Property lists: paths not yet registered!" *)
+   let st = Blake3.create () in
+   let write_str s =
+     output_string c s;
+     Blake3.update_string st s 0 (String.length s)
+   in
+   write_str formatString;
+   write_str "\n";
+   write_str (verboseArchiveName thisRoot);
+   write_str "\n";
+   write_str (Printf.sprintf "Written at %s - %s mode"
+                (Util.time2string (Util.time()))
+                ((Case.ops())#modeDesc));
+   write_str "\030";
+   write_str (String.concat "\030" (Features.changingArchiveFormat ()));
+   write_str "\n";
    let paths =
      try Proplist.find propPathKey properties with Not_found -> PathMap.empty in
    let properties = Proplist.remove propPathKey properties in
-   Umarshal.to_channel mpayload c (archive, hash, magic, properties);
-   if not (PathMap.is_empty paths) then Umarshal.to_channel mpaths c paths;
+   write_str (Umarshal.to_string mpayload (archive, hash, magic, properties));
+   if not (PathMap.is_empty paths) then
+     write_str (Umarshal.to_string mpaths paths);
+   Blake3.output c (Blake3.finalize st);
    System.fsync_out_channel c;
    close_out c;
    System.fsync_dir (Filename.dirname fspath)))
@@ -833,7 +912,7 @@ let clearArchiveData thisRoot =
     (Proplist.add caseKey (Case.ops ())#modeDesc Proplist.empty);
   internArchivePropsdata Proplist.empty;
   Hashtbl.remove archiveInfoCache thisRoot;
-  Lwt.return (Some (0, ""))
+  Lwt.return (Some ("", ""))
 
 (* Load (main) root archive and cache it on the given server *)
 (* FIXME?
@@ -862,9 +941,9 @@ let clearArchiveData thisRoot =
    Additionally, while not directly conflicting with the situation above, it is
    unfortunate that [clearArchiveData] also returns [Some (0, "")] to signal an
    empty/missing archive. *)
-let loadArchiveOnRoot: Common.root -> bool -> (int * string) option Lwt.t =
+let loadArchiveOnRoot: Common.root -> bool -> (string * string) option Lwt.t =
   Remote.registerRootCmd
-    "loadArchive" Umarshal.bool Umarshal.(option (prod2 int string id id))
+    "loadArchive" Umarshal.bool Umarshal.(option (prod2 string string id id))
     (fun (fspath, optimistic) ->
        let (arcName,thisRoot) = archiveName fspath MainArch in
        let arcFspath = Util.fileInUnisonDir arcName in
@@ -890,7 +969,7 @@ let loadArchiveOnRoot: Common.root -> bool -> (int * string) option Lwt.t =
            if archiveUnchanged thisRoot info then
              (* The archive is unchanged.  So, we don't need to do
                 anything. *)
-             Lwt.return (Some (0, ""))
+             Lwt.return (Some ("", ""))
            else begin
              match loadArchiveLocal arcFspath thisRoot with
                Some archData ->
@@ -2649,7 +2728,7 @@ let prepareCommitLocal (fspath, magic) =
      showArchive archive;
      Format.print_flush();
    **)
-  let archiveHash = checkArchive true [] archive 0 in
+  let archiveHash = checkArchive true [] archive in
   let props = getArchiveProps root in
   let props = purgePropsForPaths archive props in
   let props = externArchivePropsdata archive props in
@@ -2659,7 +2738,7 @@ let prepareCommitLocal (fspath, magic) =
 
 let prepareCommitOnRoot =
    Remote.registerRootCmd "prepareCommit"
-     Umarshal.string Umarshal.(option int)
+     Umarshal.string Umarshal.(option string)
      prepareCommitLocal
 
 (* To really commit, first prepare (write to scratch arch.), then make sure

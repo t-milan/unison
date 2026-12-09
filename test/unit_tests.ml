@@ -315,16 +315,69 @@ let test_clroot () =
 (* 5. Fingerprint, Rsync memoryFootprint & delta transfer, Uutil.quotes      *)
 (* ------------------------------------------------------------------------- *)
 
+let test_blake3_vectors () =
+  let make_pattern n =
+    String.init n (fun i -> Char.chr (i mod 251))
+  in
+  (* Official BLAKE3 v1.0 test vectors *)
+  check "BLAKE3 empty string vector"
+    (Blake3.to_hex (Blake3.string "")
+     = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+  check "BLAKE3 'abc' vector"
+    (Blake3.to_hex (Blake3.string "abc")
+     = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");
+  check "BLAKE3 1025-byte multi-chunk vector"
+    (Blake3.to_hex (Blake3.string (make_pattern 1025))
+     = "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444");
+  let big = make_pattern 102400 in
+  let big_expected =
+    "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085"
+  in
+  check "BLAKE3 102400-byte Merkle tree one-shot vector"
+    (Blake3.to_hex (Blake3.string big) = big_expected);
+
+  (* Streaming incremental update with irregular chunk sizes must match one-shot *)
+  let st = Blake3.create () in
+  let pos = ref 0 in
+  let step = ref 1 in
+  while !pos < String.length big do
+    let take = min !step (String.length big - !pos) in
+    Blake3.update_string st big !pos take;
+    pos := !pos + take;
+    step := (!step * 37 + 13) mod 4099 + 1
+  done;
+  check "BLAKE3 streaming irregular chunk sizes matches one-shot"
+    (Blake3.to_hex (Blake3.finalize st) = big_expected);
+
+  (* Channel hashing (full file & exact subrange) *)
+  with_temp_dir "unison_blake3" (fun dir ->
+    let f = Filename.concat dir "vec.bin" in
+    let oc = open_out_bin f in
+    output_string oc big;
+    close_out oc;
+    let ic = open_in_bin f in
+    let d_all = Blake3.channel ic (-1) in
+    close_in ic;
+    check "BLAKE3 channel EOF matches 102400-byte vector"
+      (Blake3.to_hex d_all = big_expected);
+    let ic2 = open_in_bin f in
+    let d_sub = Blake3.channel ic2 1025 in
+    close_in ic2;
+    check "BLAKE3 channel exact 1025-byte prefix matches 1025-byte vector"
+      (Blake3.to_hex d_sub
+       = "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"))
+
 let test_fingerprint_rsync_quotes () =
+  test_blake3_vectors ();
   let pf = Fingerprint.pseudo (Path.fromString "foo.bin") (Uutil.Filesize.ofInt 12345) in
   check "Fingerprint.pseudo ispseudo = true" (Fingerprint.ispseudo pf);
 
-  (* Construct a 16-byte real MD5 starting with "LEN" via Umarshal *)
-  let fake_md5_raw = "LEN0123456789abc" in
-  assert (String.length fake_md5_raw = 16);
-  let encoded = Umarshal.to_string Umarshal.string fake_md5_raw in
+  (* Construct a 32-byte real BLAKE3 digest starting with "LEN" via Umarshal *)
+  let fake_b3_raw = "LEN0123456789abcdef0123456789abc" in
+  assert (String.length fake_b3_raw = 32);
+  let encoded = Umarshal.to_string Umarshal.string fake_b3_raw in
   let real_fp = Umarshal.from_string Fingerprint.m encoded 0 in
-  check "Fingerprint 16-byte MD5 starting with LEN is NOT pseudo"
+  check "Fingerprint 32-byte BLAKE3 starting with LEN is NOT pseudo"
     (not (Fingerprint.ispseudo real_fp));
 
   (* Rsync memoryFootprint must return KiB, not bytes *)

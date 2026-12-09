@@ -76,7 +76,7 @@ Goal: Separate the sync engine cleanly from UI presentation and ship a modern, i
 
 Goal: Replace legacy 1999–2008 internals with modern cryptography, I/O, and modular session architecture.
 
-- [ ] Upgrade file fingerprints, xattr/ACL dedup, and archive integrity checksums from MD5 + 30-bit `hash_compat` to **BLAKE3 / SHA-256** (bump archive format; add whole-archive checksum verified on load)
+- [x] Upgrade file fingerprints, xattr/ACL dedup, rsync strong checksums, fpcache, and archive integrity checksums from MD5 + 30-bit `hash_compat` to **BLAKE3** (archive format v24 with 256-bit structural tree digest + whole-archive BLAKE3 integrity trailer verified on load; retired `src/hash_compat.c`, [ADR-0006](adr/0006-blake3-and-archive-integrity.md))
 - [ ] Upgrade Unicode tables to modern Unicode (including full non-BMP support for modern NTFS/APFS)
 - [ ] Replace vendored ~2005 `lwt` with modern OCaml I/O (`Eio` or upstream `lwt` / IOCP / `poll`) and drop `select()` 1024-FD / 64-handle Windows limits
 - [ ] Replace obsolete `ubase` stdlib forks (`Safelist`, `MyMap`, `Rx`, `Uarg`) with modern OCaml 5 stdlib + `re`

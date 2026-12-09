@@ -9,3 +9,4 @@ This directory documents significant architectural decisions made for this Uniso
 | [0003](0003-decoupled-ui-and-veloui.md) | Decoupled JSON-RPC Engine and VeloUI Windows Frontend | Accepted |
 | [0004](0004-durability-and-advisory-locking.md) | Archive Durability (`fsync`) and OS Advisory Replica Locking | Accepted |
 | [0005](0005-ipc-json-rpc-protocol.md) | Line-Delimited JSON-RPC Engine Control Protocol (`unison -ui ipc`) | Accepted |
+| [0006](0006-blake3-and-archive-integrity.md) | BLAKE3 Cryptography and Whole-Archive Integrity Checksums | Accepted |

@@ -591,6 +591,53 @@ let () =
       check "root2 preserved after rejecting big deletes"
         (Sys.file_exists (Filename.concat root2 "only_left.txt"));
 
+      (* 10b. Archive whole-file BLAKE3 integrity verification: flip 1 bit in an archive file *)
+      ignore
+        (call_with_prompt_handler c "close_profile" (Json.Object [])
+         |> expect_ok "close_profile before corruption test");
+      let arch_files =
+        Sys.readdir unison_dir |> Array.to_list
+        |> List.filter (fun f -> String.length f >= 2 && String.sub f 0 2 = "ar")
+      in
+      check "v24 BLAKE3 archive files exist on disk" (arch_files <> []);
+      (match arch_files with
+       | first_ar :: _ ->
+           let ar_path = Filename.concat unison_dir first_ar in
+           let ic = open_in_bin ar_path in
+           let n = in_channel_length ic in
+           let b = Bytes.create n in
+           really_input ic b 0 n;
+           close_in ic;
+           (* Flip 1 bit near the end of the archive payload *)
+           let flip_idx = max 0 (n - 40) in
+           Bytes.set b flip_idx (Char.chr (Char.code (Bytes.get b flip_idx) lxor 0x01));
+           let oc = open_out_bin ar_path in
+           output_bytes oc b;
+           close_out oc;
+           ignore
+             (call_with_prompt_handler c "open_profile"
+                (Json.Object [("name", Json.string "work")])
+              |> expect_ok "reopen work for corruption test");
+           let corrupt_scan =
+             call_with_prompt_handler c "scan" (Json.Object [])
+           in
+           expect_err "corrupted archive rejected by BLAKE3 integrity check" "fatal" corrupt_scan;
+           let err_msg =
+             Json.member "error" corrupt_scan
+             |> Option.value ~default:Json.Null
+             |> Json.member "message" |> Option.map Json.as_string |> Option.join
+             |> Option.value ~default:""
+           in
+           check "corrupted archive error mentions BLAKE3 checksum mismatch"
+             (let sub = "BLAKE3" in
+              let sl = String.length sub and el = String.length err_msg in
+              let found = ref false in
+              for i = 0 to el - sl do
+                if String.sub err_msg i sl = sub then found := true
+              done;
+              !found)
+       | [] -> ());
+
       (* 11. Close profile, delete profile, quit *)
       ignore
         (call_with_prompt_handler c "close_profile" (Json.Object [])

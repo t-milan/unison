@@ -24,12 +24,12 @@ let m = Umarshal.string
 let pseudo_prefix = "LEN"
 
 let pseudo path len = pseudo_prefix ^ (Uutil.Filesize.toString len) ^ "@" ^
-                      (Digest.MD5.string (Path.toString path))
+                      (Blake3.string (Path.toString path))
 
-(* Real MD5 fingerprints are always 16 bytes; pseudo fingerprints start with
-   "LEN" and are always > 16 bytes ("LEN<len>@<16-byte-md5>"). Checking length
-   prevents the 1-in-2^24 false positive when a real MD5 begins with "LEN". *)
-let ispseudo f = String.length f <> 16 && Util.startswith f pseudo_prefix
+(* Real BLAKE3 fingerprints are always 32 bytes; pseudo fingerprints start with
+   "LEN" and are always > 32 bytes ("LEN<len>@<32-byte-blake3>"). Checking length
+   prevents the 1-in-2^24 false positive when a real digest begins with "LEN". *)
+let ispseudo f = String.length f <> Blake3.digest_length && Util.startswith f pseudo_prefix
 
 (* Assumes that (fspath, path) is a file and gives its ``digest '', that is  *)
 (* a short string of cryptographic quality representing it.                  *)
@@ -40,7 +40,7 @@ let file fspath path =
     (fun () ->
        let ic = Fs.open_in_bin f in
        try
-         let d = Digest.MD5.channel ic (-1) in
+         let d = Blake3.channel ic (-1) in
          close_in ic;
          d
        with e ->
@@ -60,7 +60,7 @@ let subfile path offset len =
        let inch = Fs.open_in_bin path in
        begin try
          LargeFile.seek_in inch offset;
-         let res = Digest.MD5.channel inch (Uutil.Filesize.toInt len) in
+         let res = Blake3.channel inch (Uutil.Filesize.toInt len) in
          close_in inch;
          res
        with
