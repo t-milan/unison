@@ -162,27 +162,30 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             </Grid>
         </Grid>
 
-        <!-- Row 2: Bottom Toolbar (View Filters + Statistics + Progress) -->
-        <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="10,6">
-            <Grid rows="auto,auto" rowspacing="6">
+        <!-- Row 2: Polished Fluent Bottom Bar (Semantic Filter Chips + Transfer Summary + Status/Progress) -->
+        <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="10,7">
+            <Grid rows="auto,auto,auto" rowspacing="6">
                 <Grid row="0" columns="auto,*,auto" columnspacing="10">
                     <StackPanel column="0" orientation="horizontal" padding="0" spacing="6" valign="center">
-                        <Button id="btnFilterLtoR" text="Left -> Right (0)" width="136" height="28" checkable="true"
-                                checked="true" tooltip="Show/hide items propagating Left to Right" />
-                        <Button id="btnFilterRtoL" text="Right -> Left (0)" width="136" height="28" checkable="true"
-                                checked="true" tooltip="Show/hide items propagating Right to Left" />
-                        <Button id="btnFilterConflict" text="Conflicts (0)" width="110" height="28" checkable="true"
-                                checked="true" tooltip="Show/hide conflicts" />
-                        <Button id="btnFilterDelete" text="Deletes (0)" width="104" height="28" checkable="true"
-                                checked="true" tooltip="Show/hide deletions" />
-                        <Button id="btnFilterExcluded" text="Excluded (0)" width="110" height="28" checkable="true"
-                                checked="true" tooltip="Show/hide excluded/skipped items" />
-                        <Button id="btnFilterEqual" text="Equal (0)" width="96" height="28" checkable="true"
-                                checked="false" tooltip="Show/hide identical matching files" />
+                        <Label text="View" style="caption" color="secondary" valign="center" />
+                        <FilterChip id="btnFilterLtoR" valign="center"
+                                    tooltip="Show or hide items propagating from Left to Right" />
+                        <FilterChip id="btnFilterRtoL" valign="center"
+                                    tooltip="Show or hide items propagating from Right to Left" />
+                        <FilterChip id="btnFilterConflict" valign="center"
+                                    tooltip="Show or hide unresolved conflicts" />
+                        <FilterChip id="btnFilterDelete" valign="center"
+                                    tooltip="Show or hide file and folder deletions" />
+                        <FilterChip id="btnFilterExcluded" valign="center"
+                                    tooltip="Show or hide excluded or skipped items" />
+                        <ChipDivider valign="center" />
+                        <FilterChip id="btnFilterEqual" valign="center"
+                                    tooltip="Show or hide identical matching files" />
                     </StackPanel>
-                    <Label id="lblStats" column="2" text="0 items  |  0 B" style="captionstrong" valign="center" />
+                    <TransferSummary id="summaryStrip" column="2" valign="center" />
                 </Grid>
-                <Grid row="1" columns="*,auto" columnspacing="12">
+                <HDivider row="1" />
+                <Grid row="2" columns="*,auto" columnspacing="12">
                     <Label id="lblStatus" column="0" text="Starting Unison engine..." style="caption"
                            color="secondary" valign="center" />
                     <ProgressBar id="progressBar" column="1" width="220" height="8" valign="center" visible="false" />
@@ -516,6 +519,52 @@ private:
     bool hovered_ = false;
 };
 
+SDL_Color blendOver(SDL_Color bg, SDL_Color fg, float alpha) {
+    auto ch = [alpha](Uint8 b, Uint8 f) -> Uint8 {
+        long v = std::lround(static_cast<double>(b) * (1.0 - alpha) + static_cast<double>(f) * alpha);
+        return static_cast<Uint8>(std::clamp(v, 0L, 255L));
+    };
+    return {ch(bg.r, fg.r), ch(bg.g, fg.g), ch(bg.b, fg.b), 255};
+}
+
+// Slim vertical hairline between filter chip groups
+class ChipDivider : public velo::Widget {
+public:
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const int pad = velo::scaled(5, ctx.scale);
+        const int cx  = bounds.x + bounds.w / 2;
+        const SDL_Color& col = ctx.theme.menuBarLine;
+        SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ctx.renderer, col.r, col.g, col.b, col.a);
+        velo::fillRect(ctx.renderer, {cx, bounds.y + pad, std::max(1, velo::scaled(1, ctx.scale)),
+                                      std::max(1, bounds.h - pad * 2)});
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        return {velo::scaled(7, ctx.scale), velo::scaled(28, ctx.scale)};
+    }
+};
+
+// Subtle 1 px horizontal hairline separator inside cards
+class HDivider : public velo::Widget {
+public:
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        SDL_Color col = ctx.theme.menuBarLine;
+        col.a         = ctx.theme.isDark ? 90 : 120;
+        SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ctx.renderer, col.r, col.g, col.b, col.a);
+        velo::fillRect(ctx.renderer, {bounds.x, bounds.y, bounds.w, std::max(1, velo::scaled(1, ctx.scale))});
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        return {0, std::max(1, velo::scaled(1, ctx.scale))};
+    }
+};
+
 void openDirectoryInShell(const std::string& path) {
     if (path.empty()) return;
 #ifdef _WIN32
@@ -546,6 +595,300 @@ void revealInExplorer(const std::string& rootDir, const std::string& relPath) {
 #endif
 }
 
+} // namespace
+
+// Windows 11 Fluent semantic toggle chip with crisp vector icon, label, and numeric count pill.
+class FilterChip : public velo::ButtonBase {
+public:
+    enum class Kind { LeftToRight, RightToLeft, Conflict, Delete, Excluded, Equal };
+
+    std::function<void()> onClick;
+
+    void configure(Kind kind, std::string label, bool checked) {
+        kind_    = kind;
+        label_   = std::move(label);
+        checked_ = checked;
+        invalidate(true);
+    }
+
+    bool isChecked() const { return checked_; }
+    void setChecked(bool checked) {
+        if (checked_ != checked) {
+            checked_ = checked;
+            invalidate(false);
+        }
+    }
+
+    int count() const { return count_; }
+    void setCount(int count) {
+        if (count_ != count) {
+            count_     = count;
+            countText_ = std::to_string(count);
+            invalidate(true);
+        }
+    }
+
+    void click() override {
+        checked_ = !checked_;
+        invalidate(false);
+        if (onClick) onClick();
+    }
+
+    bool handleKey(const SDL_KeyboardEvent& key) override {
+        if (key.type == SDL_EVENT_KEY_DOWN &&
+            (key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER)) {
+            click();
+            return true;
+        }
+        return velo::ButtonBase::handleKey(key);
+    }
+
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const float sc    = ctx.scale;
+        const auto& theme = ctx.theme;
+        const bool dark   = theme.isDark;
+        const bool active = isEnabled();
+
+        const SDL_Color accent   = accentFor(kind_, dark);
+        const SDL_Color cardBase = dark ? SDL_Color{44, 44, 44, 255} : SDL_Color{255, 255, 255, 255};
+        const int radius         = bounds.h / 2; // Full pill radius
+        const int borderW        = std::max(1, velo::scaled(1, sc));
+
+        SDL_Color fill;
+        SDL_Color border;
+        if (!active) {
+            fill   = theme.controlDisabled;
+            border = theme.borderDisabled;
+        } else if (checked_) {
+            const float tintAlpha =
+                isPressed() ? (dark ? 0.28f : 0.19f) : (isHovered() ? (dark ? 0.22f : 0.15f) : (dark ? 0.15f : 0.09f));
+            fill   = blendOver(cardBase, accent, tintAlpha);
+            border = {accent.r, accent.g, accent.b,
+                      static_cast<Uint8>(isHovered() ? (dark ? 175 : 145) : (dark ? 120 : 95))};
+        } else {
+            fill = isPressed() ? theme.btnActive : (isHovered() ? theme.btnHover : cardBase);
+            border = isHovered() ? (dark ? SDL_Color{255, 255, 255, 58} : SDL_Color{0, 0, 0, 56})
+                                 : (dark ? SDL_Color{255, 255, 255, 32} : SDL_Color{0, 0, 0, 30});
+        }
+
+        velo::fillRoundedRectWithBorder(ctx.renderer, bounds, radius, fill, border, borderW);
+
+        if (ctx.focusVisible && isFocused()) {
+            velo::strokeRoundedRect(ctx.renderer, bounds, radius, theme.focusRing, std::max(1, velo::scaled(2, sc)));
+        }
+
+        const int padL   = velo::scaled(10, sc);
+        const int padR   = velo::scaled(5, sc);
+        const int iconSz = velo::scaled(12, sc);
+        const int gap1   = velo::scaled(6, sc);
+        const int gap2   = velo::scaled(7, sc);
+        const int cy     = bounds.y + bounds.h / 2;
+
+        // 1. Semantic vector icon
+        SDL_Color iconCol = !active ? theme.textDisabled : (checked_ ? accent : theme.textSecondary);
+        if (active && !checked_) iconCol.a = 175;
+        drawChipIcon(ctx.renderer, {bounds.x + padL, cy - iconSz / 2, iconSz, iconSz}, kind_, iconCol, sc);
+
+        // 2. Count badge pill on the right
+        TTF_Font* regularFont = ctx.captionFont ? ctx.captionFont : ctx.font;
+        TTF_Font* strongFont  = (ctx.styleFonts && ctx.styleFonts(velo::TextStyle::CaptionStrong))
+                                    ? ctx.styleFonts(velo::TextStyle::CaptionStrong)
+                                    : regularFont;
+        TTF_Font* labelFont   = (checked_ && count_ > 0) ? strongFont : regularFont;
+
+        int cw = 0, ch = 0;
+        if (strongFont) TTF_GetStringSize(strongFont, countText_.data(), countText_.size(), &cw, &ch);
+        const int badgeH = velo::scaled(18, sc);
+        const int badgeW = std::max(velo::scaled(20, sc), cw + velo::scaled(10, sc));
+        const SDL_Rect badge{bounds.x + bounds.w - padR - badgeW, cy - badgeH / 2, badgeW, badgeH};
+
+        SDL_Color badgeBg;
+        SDL_Color badgeFg;
+        if (!active) {
+            badgeBg = blendOver(fill, theme.textDisabled, 0.14f);
+            badgeFg = theme.textDisabled;
+        } else if (checked_ && count_ > 0) {
+            badgeBg = accent;
+            // High-contrast badge text (dark text on bright dark-mode accents, crisp white on deep light-mode accents)
+            const int luma = (static_cast<int>(accent.r) * 299 + static_cast<int>(accent.g) * 587 +
+                              static_cast<int>(accent.b) * 114) /
+                             1000;
+            badgeFg = (luma > 155) ? SDL_Color{20, 20, 20, 255} : SDL_Color{255, 255, 255, 255};
+        } else {
+            badgeBg = blendOver(fill, dark ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255},
+                                dark ? 0.09f : 0.07f);
+            badgeFg = theme.textSecondary;
+        }
+        velo::fillRoundedRect(ctx.renderer, badge, badgeH / 2, badgeBg);
+        drawClippedText(ctx, (checked_ && count_ > 0) ? strongFont : regularFont, countText_, badgeFg, badge, true);
+
+        // 3. Label between icon and count pill
+        const int labelX  = bounds.x + padL + iconSz + gap1;
+        const int labelW  = std::max(0, badge.x - gap2 - labelX);
+        SDL_Color labelFg = !active ? theme.textDisabled : (checked_ ? theme.textPrimary : theme.textSecondary);
+        drawClippedText(ctx, labelFont, label_, labelFg, {labelX, bounds.y, labelW, bounds.h}, false);
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        const float sc        = ctx.scale;
+        TTF_Font* regularFont = ctx.chromeFont();
+        TTF_Font* strongFont  = (ctx.styleFonts && ctx.styleFonts(velo::TextStyle::CaptionStrong))
+                                    ? ctx.styleFonts(velo::TextStyle::CaptionStrong)
+                                    : regularFont;
+        int lw = 0, lh = 0;
+        if (strongFont) TTF_GetStringSize(strongFont, label_.data(), label_.size(), &lw, &lh);
+        int cw = 0, ch = 0;
+        if (strongFont) TTF_GetStringSize(strongFont, countText_.data(), countText_.size(), &cw, &ch);
+
+        const int badgeW = std::max(velo::scaled(20, sc), cw + velo::scaled(10, sc));
+        const int totalW = velo::scaled(10, sc) + velo::scaled(12, sc) + velo::scaled(6, sc) + lw +
+                           velo::scaled(7, sc) + badgeW + velo::scaled(5, sc);
+        return {totalW, velo::scaled(28, sc)};
+    }
+
+private:
+    static SDL_Color accentFor(Kind k, bool dark) {
+        switch (k) {
+        case Kind::LeftToRight: return dark ? SDL_Color{108, 203, 95, 255} : SDL_Color{16, 124, 16, 255};
+        case Kind::RightToLeft: return dark ? SDL_Color{96, 205, 255, 255} : SDL_Color{0, 95, 184, 255};
+        case Kind::Conflict:    return dark ? SDL_Color{252, 210, 40, 255} : SDL_Color{184, 96, 0, 255};
+        case Kind::Delete:      return dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255};
+        case Kind::Excluded:    return dark ? SDL_Color{168, 176, 188, 255} : SDL_Color{92, 100, 112, 255};
+        case Kind::Equal:
+        default:                return dark ? SDL_Color{156, 164, 176, 255} : SDL_Color{85, 92, 104, 255};
+        }
+    }
+
+    static void drawChipIcon(SDL_Renderer* r, const SDL_Rect& box, Kind k, SDL_Color col, float sc) {
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(r, col.r, col.g, col.b, col.a);
+        const int cy = box.y + box.h / 2;
+        const int cx = box.x + box.w / 2;
+        switch (k) {
+        case Kind::LeftToRight:
+            drawFilledArrow(r, box, true, col, sc * 0.9f);
+            break;
+        case Kind::RightToLeft:
+            drawFilledArrow(r, box, false, col, sc * 0.9f);
+            break;
+        case Kind::Conflict: {
+            const int w = std::max(2, velo::scaled(2, sc));
+            velo::fillRect(r, {cx - w / 2, box.y + velo::scaled(1, sc), w, velo::scaled(6, sc)});
+            velo::fillRect(r, {cx - w / 2, box.y + velo::scaled(9, sc), w, w});
+            break;
+        }
+        case Kind::Delete: {
+            const int p = velo::scaled(2, sc);
+            velo::drawGlyph(r, velo::Glyph::Cross, {box.x + p, box.y + p, box.w - p * 2, box.h - p * 2}, col);
+            break;
+        }
+        case Kind::Excluded: {
+            const int p = velo::scaled(1, sc);
+            SDL_Rect ring{box.x + p, box.y + p, box.w - p * 2, box.h - p * 2};
+            velo::strokeRoundedRect(r, ring, ring.w / 2, col, std::max(1, velo::scaled(1, sc)));
+            velo::drawLine(r, ring.x + velo::scaled(2, sc), ring.y + ring.h - velo::scaled(3, sc),
+                           ring.x + ring.w - velo::scaled(3, sc), ring.y + velo::scaled(2, sc));
+            break;
+        }
+        case Kind::Equal:
+        default: {
+            const int th  = std::max(1, velo::scaled(2, sc));
+            const int off = velo::scaled(2, sc);
+            const int pad = velo::scaled(1, sc);
+            velo::fillRect(r, {box.x + pad, cy - off - th / 2, box.w - pad * 2, th});
+            velo::fillRect(r, {box.x + pad, cy + off - th / 2, box.w - pad * 2, th});
+            break;
+        }
+        }
+    }
+
+    Kind kind_ = Kind::LeftToRight;
+    std::string label_;
+    std::string countText_ = "0";
+    int count_             = 0;
+    bool checked_          = true;
+};
+
+// Right-aligned structured transfer summary strip (e.g. "5 / 5 selected  |  484.3 KB")
+class TransferSummary : public velo::Widget {
+public:
+    void update(int activeItems, int totalItems, int64_t totalBytes, bool hasCompared) {
+        std::string nextSel =
+            hasCompared ? (std::to_string(activeItems) + " / " + std::to_string(totalItems) + " selected")
+                        : "0 items";
+        std::string nextBytes = formatBytes(totalBytes);
+        if (nextSel != selText_ || nextBytes != bytesText_ || hasActive_ != (activeItems > 0)) {
+            selText_   = std::move(nextSel);
+            bytesText_ = std::move(nextBytes);
+            hasActive_ = (activeItems > 0);
+            invalidate(true);
+        }
+    }
+
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const float sc    = ctx.scale;
+        const auto& theme = ctx.theme;
+        const bool dark   = theme.isDark;
+        TTF_Font* regFont = ctx.captionFont ? ctx.captionFont : ctx.font;
+        TTF_Font* strFont = (ctx.styleFonts && ctx.styleFonts(velo::TextStyle::CaptionStrong))
+                                ? ctx.styleFonts(velo::TextStyle::CaptionStrong)
+                                : regFont;
+
+        const SDL_Color cardBase = dark ? SDL_Color{44, 44, 44, 255} : SDL_Color{255, 255, 255, 255};
+        const SDL_Color pillFill =
+            blendOver(cardBase, dark ? SDL_Color{255, 255, 255, 255} : SDL_Color{0, 0, 0, 255}, dark ? 0.05f : 0.03f);
+        const SDL_Color pillBdr = dark ? SDL_Color{255, 255, 255, 28} : SDL_Color{0, 0, 0, 24};
+        velo::fillRoundedRectWithBorder(ctx.renderer, bounds, velo::scaled(6, sc), pillFill, pillBdr,
+                                        std::max(1, velo::scaled(1, sc)));
+
+        int sw = 0, sh = 0, bw = 0, bh = 0;
+        if (regFont) TTF_GetStringSize(regFont, selText_.data(), selText_.size(), &sw, &sh);
+        if (strFont) TTF_GetStringSize(strFont, bytesText_.data(), bytesText_.size(), &bw, &bh);
+
+        const int padX = velo::scaled(10, sc);
+        const int gap  = velo::scaled(9, sc);
+        const int xSel = bounds.x + padX;
+        drawClippedText(ctx, regFont, selText_, theme.textSecondary, {xSel, bounds.y, sw + 2, bounds.h}, false);
+
+        const int xDiv = xSel + sw + gap;
+        const int padY = velo::scaled(6, sc);
+        SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ctx.renderer, theme.menuBarLine.r, theme.menuBarLine.g, theme.menuBarLine.b,
+                               theme.menuBarLine.a);
+        velo::fillRect(ctx.renderer,
+                       {xDiv, bounds.y + padY, std::max(1, velo::scaled(1, sc)), std::max(1, bounds.h - padY * 2)});
+
+        const int xBytes = xDiv + gap;
+        SDL_Color bytesCol = hasActive_ ? theme.textPrimary : theme.textSecondary;
+        drawClippedText(ctx, strFont, bytesText_, bytesCol,
+                        {xBytes, bounds.y, std::max(0, bounds.x + bounds.w - padX - xBytes), bounds.h}, false);
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        const float sc    = ctx.scale;
+        TTF_Font* regFont = ctx.chromeFont();
+        TTF_Font* strFont = (ctx.styleFonts && ctx.styleFonts(velo::TextStyle::CaptionStrong))
+                                ? ctx.styleFonts(velo::TextStyle::CaptionStrong)
+                                : regFont;
+        int sw = 0, sh = 0, bw = 0, bh = 0;
+        if (regFont) TTF_GetStringSize(regFont, selText_.data(), selText_.size(), &sw, &sh);
+        if (strFont) TTF_GetStringSize(strFont, bytesText_.data(), bytesText_.size(), &bw, &bh);
+        const int totalW = velo::scaled(10, sc) * 2 + sw + velo::scaled(9, sc) * 2 + bw + velo::scaled(2, sc);
+        return {totalW, velo::scaled(28, sc)};
+    }
+
+private:
+    std::string selText_   = "0 items";
+    std::string bytesText_ = "0 B";
+    bool hasActive_        = false;
+};
+
+namespace {
+
 void registerCustomWidgets() {
     static bool registered = false;
     if (registered) return;
@@ -554,6 +897,14 @@ void registerCustomWidgets() {
         "PaneDivider", [] { return std::make_unique<PaneDivider>(); }, velo::ElementContent::None);
     velo::UIFactory::registerElement(
         "InfoBadge", [] { return std::make_unique<InfoBadge>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "FilterChip", [] { return std::make_unique<FilterChip>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "ChipDivider", [] { return std::make_unique<ChipDivider>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "HDivider", [] { return std::make_unique<HDivider>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "TransferSummary", [] { return std::make_unique<TransferSummary>(); }, velo::ElementContent::None);
 }
 
 } // namespace
@@ -599,15 +950,22 @@ void VeloSyncView::bindWidgets() {
     lblFooterCenter_ = window_.getById<velo::Label>("lblFooterCenter");
     lblFooterRight_  = window_.getById<velo::Label>("lblFooterRight");
 
-    btnFilterLtoR_     = window_.getById<velo::Button>("btnFilterLtoR");
-    btnFilterRtoL_     = window_.getById<velo::Button>("btnFilterRtoL");
-    btnFilterConflict_ = window_.getById<velo::Button>("btnFilterConflict");
-    btnFilterDelete_   = window_.getById<velo::Button>("btnFilterDelete");
-    btnFilterExcluded_ = window_.getById<velo::Button>("btnFilterExcluded");
-    btnFilterEqual_    = window_.getById<velo::Button>("btnFilterEqual");
-    lblStats_          = window_.getById<velo::Label>("lblStats");
+    btnFilterLtoR_     = window_.getById<FilterChip>("btnFilterLtoR");
+    btnFilterRtoL_     = window_.getById<FilterChip>("btnFilterRtoL");
+    btnFilterConflict_ = window_.getById<FilterChip>("btnFilterConflict");
+    btnFilterDelete_   = window_.getById<FilterChip>("btnFilterDelete");
+    btnFilterExcluded_ = window_.getById<FilterChip>("btnFilterExcluded");
+    btnFilterEqual_    = window_.getById<FilterChip>("btnFilterEqual");
+    summaryStrip_      = window_.getById<TransferSummary>("summaryStrip");
     lblStatus_         = window_.getById<velo::Label>("lblStatus");
     progressBar_       = window_.getById<velo::ProgressBar>("progressBar");
+
+    if (btnFilterLtoR_) btnFilterLtoR_->configure(FilterChip::Kind::LeftToRight, "To Right", true);
+    if (btnFilterRtoL_) btnFilterRtoL_->configure(FilterChip::Kind::RightToLeft, "To Left", true);
+    if (btnFilterConflict_) btnFilterConflict_->configure(FilterChip::Kind::Conflict, "Conflicts", true);
+    if (btnFilterDelete_) btnFilterDelete_->configure(FilterChip::Kind::Delete, "Deletes", true);
+    if (btnFilterExcluded_) btnFilterExcluded_->configure(FilterChip::Kind::Excluded, "Excluded", true);
+    if (btnFilterEqual_) btnFilterEqual_->configure(FilterChip::Kind::Equal, "Equal", false);
 
     mnuNewCfg_     = window_.getById<velo::MenuItem>("mnuNewCfg");
     mnuSaveCfg_    = window_.getById<velo::MenuItem>("mnuSaveCfg");
@@ -1579,33 +1937,30 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
     updatingFilters_ = true;
     if (btnFilterLtoR_) {
         btnFilterLtoR_->setChecked(filters.showLeftToRight);
-        btnFilterLtoR_->setText("Left -> Right (" + std::to_string(stats.countLeftToRight) + ")");
+        btnFilterLtoR_->setCount(stats.countLeftToRight);
     }
     if (btnFilterRtoL_) {
         btnFilterRtoL_->setChecked(filters.showRightToLeft);
-        btnFilterRtoL_->setText("Right -> Left (" + std::to_string(stats.countRightToLeft) + ")");
+        btnFilterRtoL_->setCount(stats.countRightToLeft);
     }
     if (btnFilterConflict_) {
         btnFilterConflict_->setChecked(filters.showConflicts);
-        btnFilterConflict_->setText("Conflicts (" + std::to_string(stats.countConflicts) + ")");
+        btnFilterConflict_->setCount(stats.countConflicts);
     }
     if (btnFilterDelete_) {
         btnFilterDelete_->setChecked(filters.showDeletes);
-        btnFilterDelete_->setText("Deletes (" + std::to_string(stats.countDeletes) + ")");
+        btnFilterDelete_->setCount(stats.countDeletes);
     }
     if (btnFilterExcluded_) {
         btnFilterExcluded_->setChecked(filters.showExcluded);
-        btnFilterExcluded_->setText("Excluded (" + std::to_string(stats.countExcluded) + ")");
+        btnFilterExcluded_->setCount(stats.countExcluded);
     }
     if (btnFilterEqual_) {
         btnFilterEqual_->setChecked(filters.showEqual);
-        btnFilterEqual_->setText("Equal (" + std::to_string(stats.countEqual) + ")");
+        btnFilterEqual_->setCount(stats.countEqual);
     }
-    if (lblStats_) {
-        std::ostringstream oss;
-        oss << stats.activeItems << " / " << stats.totalItems << " items  |  Transfer: "
-            << formatBytes(stats.totalBytes);
-        lblStats_->setText(oss.str());
+    if (summaryStrip_) {
+        summaryStrip_->update(stats.activeItems, stats.totalItems, stats.totalBytes, stats.hasCompared);
     }
     if (lblFooterLeft_) {
         lblFooterLeft_->setText(stats.hasCompared ? formatSideFooter(stats.leftDirs, stats.leftFiles, stats.leftBytes)

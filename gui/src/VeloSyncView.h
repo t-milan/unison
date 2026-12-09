@@ -26,6 +26,9 @@
 
 namespace unison {
 
+class FilterChip;
+class TransferSummary;
+
 class VeloSyncView : public ISyncView {
 public:
     explicit VeloSyncView(velo::Application& app);
@@ -151,16 +154,16 @@ private:
     velo::Label* lblFooterCenter_ = nullptr;
     velo::Label* lblFooterRight_  = nullptr;
 
-    // Bottom bar: View filters + stats + progress
-    velo::Button* btnFilterLtoR_     = nullptr;
-    velo::Button* btnFilterRtoL_     = nullptr;
-    velo::Button* btnFilterConflict_ = nullptr;
-    velo::Button* btnFilterDelete_   = nullptr;
-    velo::Button* btnFilterExcluded_ = nullptr;
-    velo::Button* btnFilterEqual_    = nullptr;
-    velo::Label* lblStats_           = nullptr;
-    velo::Label* lblStatus_          = nullptr;
-    velo::ProgressBar* progressBar_  = nullptr;
+    // Bottom bar: Semantic Fluent filter chips + transfer summary + status/progress
+    FilterChip* btnFilterLtoR_     = nullptr;
+    FilterChip* btnFilterRtoL_     = nullptr;
+    FilterChip* btnFilterConflict_ = nullptr;
+    FilterChip* btnFilterDelete_   = nullptr;
+    FilterChip* btnFilterExcluded_ = nullptr;
+    FilterChip* btnFilterEqual_    = nullptr;
+    TransferSummary* summaryStrip_ = nullptr;
+    velo::Label* lblStatus_        = nullptr;
+    velo::ProgressBar* progressBar_ = nullptr;
 
     // Menu items
     velo::MenuItem* mnuNewCfg_     = nullptr;

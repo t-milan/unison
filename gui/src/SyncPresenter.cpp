@@ -1610,19 +1610,20 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
 
 std::string SyncPresenter::formatSummaryBanner() const {
     std::ostringstream oss;
-    oss << stats_.activeItems << " of " << stats_.totalItems << " items selected";
-    if (stats_.countLeftToRight > 0 || stats_.countRightToLeft > 0) {
-        oss << " (" << stats_.countLeftToRight << " ->, " << stats_.countRightToLeft << " <-";
-        if (stats_.countConflicts > 0) oss << ", " << stats_.countConflicts << " conflict";
-        oss << ")";
+    if (stats_.activeItems > 0) {
+        oss << "Ready to synchronize — " << stats_.activeItems
+            << (stats_.activeItems == 1 ? " action queued" : " actions queued");
+        if (stats_.countConflicts > 0) {
+            oss << ", " << stats_.countConflicts << (stats_.countConflicts == 1 ? " conflict" : " conflicts");
+        }
     } else if (stats_.countConflicts > 0) {
-        oss << " (" << stats_.countConflicts << " conflicts)";
+        oss << stats_.countConflicts
+            << (stats_.countConflicts == 1 ? " conflict requires resolution" : " conflicts require resolution");
+    } else {
+        oss << "No active actions selected";
     }
-    if (stats_.totalBytes > 0) {
-        oss << "  |  Transfer: " << formatBytes(stats_.totalBytes);
-    }
-    if (hasCompared_) {
-        oss << (foundArchives_ ? "  |  Archive active" : "  |  First sync (no archive)");
+    if (hasScanResult_) {
+        oss << (foundArchives_ ? "  •  Unison archive active" : "  •  First-time comparison (no archive)");
     }
     return oss.str();
 }
