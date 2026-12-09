@@ -146,7 +146,7 @@ let runExternalProgramAux ~winProc ~posixProc =
 
 let runExternalProgram cmd =
   runExternalProgramAux
-    ~winProc:(fun () -> openProcessIn ("\"" ^ cmd ^ "\""))
+    ~winProc:(fun () -> openProcessIn ("\"" ^ cmd ^ " 2>&1\""))
     ~posixProc:(fun () -> openProcessFull cmd)
 
 let runExternalProgramArgs cmd args =

@@ -283,6 +283,21 @@ let () =
       check "root1 includes numeric mtime"
         (match Json.member "mtime" r1_obj with Some (Json.Float f) -> f > 0.0 | _ -> false);
 
+      (* Test built-in unified diff on conflict.txt *)
+      let diff_res =
+        call_with_prompt_handler c "diff"
+          (Json.Object [("index", Json.int conflict_idx)])
+        |> expect_ok "diff conflict.txt"
+      in
+      let diff_text =
+        Json.member "text" diff_res
+        |> Option.map Json.as_string |> Option.join |> Option.value ~default:""
+      in
+      check "diff returned unified diff with left line"
+        (Util.findsubstring "-left version" diff_text <> None);
+      check "diff returned unified diff with right line"
+        (Util.findsubstring "+right version" diff_text <> None);
+
       (* Test save_profile with multiple pairs and settings *)
       let saved_multi =
         call_with_prompt_handler c "save_profile"

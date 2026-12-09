@@ -151,8 +151,8 @@ int main() {
     auto* lvLeft      = win.getById<velo::ListView>("lvLeft");
     auto* lvCenter    = win.getById<velo::ListView>("lvCenter");
     auto* lvRight     = win.getById<velo::ListView>("lvRight");
-    auto* btnFiltLtoR = win.getById<velo::ButtonBase>("btnFilterLtoR");
-    auto* btnFiltEq   = win.getById<velo::ButtonBase>("btnFilterEqual");
+    auto* btnFiltLtoR = win.getById<velo::FilterChip>("btnFilterLtoR");
+    auto* btnFiltEq   = win.getById<velo::FilterChip>("btnFilterEqual");
     check("all key dual-pane widgets exist",
           btnCompare && btnSync && btnSettings && lvConfigs && lvOverview && lvLeft && lvCenter && lvRight &&
               btnFiltLtoR && btnFiltEq);

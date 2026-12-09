@@ -961,6 +961,210 @@ let replaceSubstringsSinglePass s pairs =
   loop 0;
   Buffer.contents buf
 
+let builtinUnifiedDiff fspath1 fspath2 =
+  let p1 = Fspath.toString fspath1 in
+  let p2 = Fspath.toString fspath2 in
+  let max_bytes = 2 * 1024 * 1024 in
+  let read_capped path =
+    let ic = System.open_in_bin path in
+    Fun.protect
+      ~finally:(fun () -> close_in_noerr ic)
+      (fun () ->
+        let len = in_channel_length ic in
+        if len > max_bytes then (len, None)
+        else
+          let s = really_input_string ic len in
+          (len, Some s))
+  in
+  let is_binary s =
+    let check_len = min (String.length s) 8192 in
+    let rec loop i =
+      if i >= check_len then false
+      else if s.[i] = '\000' then true
+      else loop (i + 1)
+    in
+    loop 0
+  in
+  let split_lines s =
+    if s = "" then [||]
+    else
+      let raw = String.split_on_char '\n' s in
+      (* Drop trailing empty element caused by final newline *)
+      let trimmed =
+        match List.rev raw with
+        | "" :: rest -> List.rev rest
+        | _ -> raw
+      in
+      Array.of_list
+        (List.map
+           (fun line ->
+             let n = String.length line in
+             if n > 0 && line.[n - 1] = '\r' then String.sub line 0 (n - 1)
+             else line)
+           trimmed)
+  in
+  let len1, opt1 = read_capped p1 in
+  let len2, opt2 = read_capped p2 in
+  match (opt1, opt2) with
+  | None, _ | _, None ->
+      Printf.sprintf
+        "Files are too large for inline text diff (> 2 MB).\n  Left:  %s (%d bytes)\n  Right: %s (%d bytes)"
+        p1 len1 p2 len2
+  | Some s1, Some s2 ->
+      if s1 = s2 then
+        Printf.sprintf
+          "Files have identical contents (only metadata or timestamps differ).\n  Left:  %s (%d bytes)\n  Right: %s (%d bytes)"
+          p1 len1 p2 len2
+      else if is_binary s1 || is_binary s2 then
+        Printf.sprintf
+          "Binary files differ.\n  Left:  %s (%d bytes)\n  Right: %s (%d bytes)"
+          p1 len1 p2 len2
+      else
+        let a = split_lines s1 in
+        let b = split_lines s2 in
+        if a = b then
+          Printf.sprintf
+            "Files differ only in line endings (CRLF vs LF).\n  Left:  %s (%d bytes)\n  Right: %s (%d bytes)"
+            p1 len1 p2 len2
+        else
+          let na = Array.length a in
+          let nb = Array.length b in
+          (* Trim common prefix and suffix in O(N) *)
+          let prefix = ref 0 in
+          while !prefix < na && !prefix < nb && a.(!prefix) = b.(!prefix) do
+            incr prefix
+          done;
+          let suffix = ref 0 in
+          while
+            !suffix < na - !prefix
+            && !suffix < nb - !prefix
+            && a.(na - 1 - !suffix) = b.(nb - 1 - !suffix)
+          do
+            incr suffix
+          done;
+          let ma = na - !prefix - !suffix in
+          let mb = nb - !prefix - !suffix in
+          let buf = Buffer.create 1024 in
+          Buffer.add_string buf (Printf.sprintf "--- %s\n+++ %s\n" p1 p2);
+          (* Build edit script: (`Eq, line) | (`Del, line) | (`Add, line) *)
+          let ops =
+            if ma * mb <= 4_000_000 then begin
+              let dp = Array.make_matrix (ma + 1) (mb + 1) 0 in
+              for i = ma - 1 downto 0 do
+                let ai = a.(!prefix + i) in
+                let row = dp.(i) in
+                let next_row = dp.(i + 1) in
+                for j = mb - 1 downto 0 do
+                  if ai = b.(!prefix + j) then row.(j) <- next_row.(j + 1) + 1
+                  else
+                    let d1 = next_row.(j) in
+                    let d2 = row.(j + 1) in
+                    row.(j) <- (if d1 >= d2 then d1 else d2)
+                done
+              done;
+              let acc = ref [] in
+              for k = 0 to !prefix - 1 do
+                acc := (`Eq, a.(k)) :: !acc
+              done;
+              let i = ref 0 and j = ref 0 in
+              while !i < ma && !j < mb do
+                if a.(!prefix + !i) = b.(!prefix + !j) then begin
+                  acc := (`Eq, a.(!prefix + !i)) :: !acc;
+                  incr i;
+                  incr j
+                end else if dp.(!i + 1).(!j) >= dp.(!i).(!j + 1) then begin
+                  acc := (`Del, a.(!prefix + !i)) :: !acc;
+                  incr i
+                end else begin
+                  acc := (`Add, b.(!prefix + !j)) :: !acc;
+                  incr j
+                end
+              done;
+              while !i < ma do
+                acc := (`Del, a.(!prefix + !i)) :: !acc;
+                incr i
+              done;
+              while !j < mb do
+                acc := (`Add, b.(!prefix + !j)) :: !acc;
+                incr j
+              done;
+              for k = na - !suffix to na - 1 do
+                acc := (`Eq, a.(k)) :: !acc
+              done;
+              Array.of_list (List.rev !acc)
+            end else begin
+              (* Fallback for very large changed regions: show prefix/suffix context + replacement block *)
+              let acc = ref [] in
+              for k = 0 to !prefix - 1 do
+                acc := (`Eq, a.(k)) :: !acc
+              done;
+              for k = 0 to ma - 1 do
+                acc := (`Del, a.(!prefix + k)) :: !acc
+              done;
+              for k = 0 to mb - 1 do
+                acc := (`Add, b.(!prefix + k)) :: !acc
+              done;
+              for k = na - !suffix to na - 1 do
+                acc := (`Eq, a.(k)) :: !acc
+              done;
+              Array.of_list (List.rev !acc)
+            end
+          in
+          (* Emit unified diff hunks with 3 lines of context *)
+          let nops = Array.length ops in
+          let ctx = 3 in
+          let is_change k = match fst ops.(k) with `Eq -> false | _ -> true in
+          (* Track 1-based line numbers for each op index *)
+          let line_a = Array.make (nops + 1) 1 in
+          let line_b = Array.make (nops + 1) 1 in
+          for k = 0 to nops - 1 do
+            line_a.(k + 1) <-
+              line_a.(k) + (match fst ops.(k) with `Add -> 0 | _ -> 1);
+            line_b.(k + 1) <-
+              line_b.(k) + (match fst ops.(k) with `Del -> 0 | _ -> 1)
+          done;
+          let idx = ref 0 in
+          while !idx < nops do
+            if not (is_change !idx) then incr idx
+            else begin
+              let h_start = max 0 (!idx - ctx) in
+              let h_end = ref (min nops (!idx + 1 + ctx)) in
+              let scan = ref (!idx + 1) in
+              while !scan < nops do
+                if is_change !scan then begin
+                  if !scan - ctx <= !h_end then begin
+                    h_end := min nops (!scan + 1 + ctx);
+                    incr scan
+                  end else scan := nops
+                end else if !scan > !h_end + ctx then scan := nops
+                else incr scan
+              done;
+              let start_a = line_a.(h_start) in
+              let start_b = line_b.(h_start) in
+              let count_a = line_a.(!h_end) - start_a in
+              let count_b = line_b.(!h_end) - start_b in
+              Buffer.add_string buf
+                (Printf.sprintf "@@ -%d,%d +%d,%d @@\n" start_a count_a start_b count_b);
+              for k = h_start to !h_end - 1 do
+                match ops.(k) with
+                | `Eq, l ->
+                    Buffer.add_char buf ' ';
+                    Buffer.add_string buf l;
+                    Buffer.add_char buf '\n'
+                | `Del, l ->
+                    Buffer.add_char buf '-';
+                    Buffer.add_string buf l;
+                    Buffer.add_char buf '\n'
+                | `Add, l ->
+                    Buffer.add_char buf '+';
+                    Buffer.add_string buf l;
+                    Buffer.add_char buf '\n'
+              done;
+              idx := !h_end
+            end
+          done;
+          Buffer.contents buf
+
 let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
   debug (fun () ->
     Util.msg
@@ -969,28 +1173,37 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
       (root2string root2) (Path.toString path2));
   let (desc1, fp1, ress1, desc2, fp2, ress2) = Common.fileInfos ui1 ui2 in
   let displayDiff fspath1 fspath2 =
-    let cmd =
-      if Util.findsubstring "NEWER" (Prefs.read diffCmd) <> None then
-        let newer1 = (Props.time desc1) > (Props.time desc2) in
-        let (newer, older) = if newer1 then
-          (fspath1, fspath2)
+    let pref = String.trim (Prefs.read diffCmd) in
+    if pref = "" || pref = "diff -u OLDER NEWER" then begin
+      let title =
+        Printf.sprintf "Diff: %s" (Path.toString path1)
+      in
+      let diffResult = builtinUnifiedDiff fspath1 fspath2 in
+      if diffResult <> "" then showDiff title diffResult
+    end else begin
+      let cmd =
+        if Util.findsubstring "NEWER" pref <> None then
+          let newer1 = (Props.time desc1) > (Props.time desc2) in
+          let (newer, older) = if newer1 then
+            (fspath1, fspath2)
+          else
+            (fspath2, fspath1)
+          in
+          replaceSubstringsSinglePass pref
+            ["OLDER", Fspath.quotes older;
+             "NEWER", Fspath.quotes newer]
+        else if Util.findsubstring "CURRENT1" pref = None then
+            pref
+          ^ " " ^ (Fspath.quotes fspath1)
+          ^ " " ^ (Fspath.quotes fspath2)
         else
-          (fspath2, fspath1)
-        in
-        replaceSubstringsSinglePass (Prefs.read diffCmd)
-          ["OLDER", Fspath.quotes older;
-           "NEWER", Fspath.quotes newer]
-      else if Util.findsubstring "CURRENT1" (Prefs.read diffCmd) = None then
-          (Prefs.read diffCmd)
-        ^ " " ^ (Fspath.quotes fspath1)
-        ^ " " ^ (Fspath.quotes fspath2)
-      else
-        replaceSubstringsSinglePass (Prefs.read diffCmd)
-          ["CURRENT1", Fspath.quotes fspath1;
-           "CURRENT2", Fspath.quotes fspath2] in
-    let _, diffResult = Lwt_unix.run (External.runExternalProgram cmd) in
-    if diffResult <> "" then
-      showDiff cmd diffResult
+          replaceSubstringsSinglePass pref
+            ["CURRENT1", Fspath.quotes fspath1;
+             "CURRENT2", Fspath.quotes fspath2] in
+      let _, diffResult = Lwt_unix.run (External.runExternalProgram cmd) in
+      if diffResult <> "" then
+        showDiff cmd diffResult
+    end
   in
   match root1,root2 with
     (Local,fspath1),(Local,fspath2) ->

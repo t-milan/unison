@@ -6,6 +6,7 @@
 #include <velo/Application.h>
 #include <velo/Border.h>
 #include <velo/ComboBox.h>
+#include <velo/FilterChip.h>
 #include <velo/Grid.h>
 #include <velo/GridSplitter.h>
 #include <velo/IconButton.h>
@@ -26,7 +27,6 @@
 
 namespace unison {
 
-class FilterChip;
 class TransferSummary;
 
 class VeloSyncView : public ISyncView {
@@ -155,13 +155,13 @@ private:
     velo::Label* lblFooterRight_  = nullptr;
 
     // Bottom bar: Semantic Fluent filter chips + transfer summary + status/progress
-    FilterChip* btnFilterLtoR_     = nullptr;
-    FilterChip* btnFilterRtoL_     = nullptr;
-    FilterChip* btnFilterConflict_ = nullptr;
-    FilterChip* btnFilterDelete_   = nullptr;
-    FilterChip* btnFilterExcluded_ = nullptr;
-    FilterChip* btnFilterEqual_    = nullptr;
-    TransferSummary* summaryStrip_ = nullptr;
+    velo::FilterChip* btnFilterLtoR_     = nullptr;
+    velo::FilterChip* btnFilterRtoL_     = nullptr;
+    velo::FilterChip* btnFilterConflict_ = nullptr;
+    velo::FilterChip* btnFilterDelete_   = nullptr;
+    velo::FilterChip* btnFilterExcluded_ = nullptr;
+    velo::FilterChip* btnFilterEqual_    = nullptr;
+    TransferSummary* summaryStrip_       = nullptr;
     velo::Label* lblStatus_        = nullptr;
     velo::ProgressBar* progressBar_ = nullptr;
 
