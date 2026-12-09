@@ -153,6 +153,7 @@ void SyncPresenter::wireEngineCallbacks() {
     engine_.onReady = [this](const EngineReadyInfo& info) {
         engineVersion_ = info.unisonVersion;
         view_.setWindowTitle("Unison " + engineVersion_);
+        view_.setArchiveDir(info.unisonDir);
         view_.setStatusText("Ready — loading configurations...");
         refreshConfigs();
     };

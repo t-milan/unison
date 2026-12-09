@@ -207,18 +207,56 @@ constexpr std::string_view kSaveConfigDialogMarkup = R"xaml(
 )xaml";
 
 constexpr std::string_view kSettingsDialogMarkup = R"xaml(
-<Window title="Synchronization Settings" width="480" height="400" resizable="false">
-    <Grid rows="auto,auto,auto,auto,auto,auto,auto,auto,*,auto" padding="20" rowspacing="9">
-        <Label row="0" text="Synchronization Mode" style="bodystrong" />
+<Window title="Synchronization Settings" width="540" height="496" resizable="false">
+    <Grid rows="auto,auto,auto,auto,auto,auto,auto,auto,auto,auto,auto,*,auto" padding="20" rowspacing="8">
+        <Grid row="0" columns="*,auto" columnspacing="6">
+            <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
+            <InfoBadge id="infoSyncMode" column="1" valign="center" />
+        </Grid>
         <ComboBox id="cmbSyncMode" row="1" placeholder="Select synchronization mode" />
+
         <Label row="2" text="Compare and Archive" style="bodystrong" />
-        <CheckBox id="chkSyncTimes" row="3" text="Synchronize file modification times (times = true)" checked="false" />
-        <CheckBox id="chkIgnoreArchives" row="4" text="Ignore saved Unison archive (treat as first-time sync)" checked="false" />
+        <Grid row="3" columns="*,auto" columnspacing="6">
+            <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times (times = true)"
+                      checked="false" valign="center" />
+            <InfoBadge id="infoSyncTimes" column="1" valign="center" />
+        </Grid>
+        <Grid row="4" columns="*,auto" columnspacing="6">
+            <CheckBox id="chkIgnoreArchives" column="0" text="Ignore saved Unison archive (treat as first-time sync)"
+                      checked="false" valign="center" />
+            <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
+        </Grid>
+
         <Label row="5" text="Safety and Reconciliation" style="bodystrong" />
-        <CheckBox id="chkBigDel" row="6" text="Confirm before large deletions (root emptied)" checked="true" />
-        <CheckBox id="chkConfirmMerge" row="7" text="Confirm merge results before committing" checked="false" />
-        <CheckBox id="chkAutoAccept" row="8" text="Auto-accept non-conflicting actions" checked="false" />
-        <StackPanel row="9" orientation="horizontal" halign="right" padding="0" spacing="8">
+        <Grid row="6" columns="*,auto" columnspacing="6">
+            <CheckBox id="chkBigDel" column="0" text="Confirm before large deletions (root emptied)"
+                      checked="true" valign="center" />
+            <InfoBadge id="infoBigDel" column="1" valign="center" />
+        </Grid>
+        <Grid row="7" columns="*,auto" columnspacing="6">
+            <CheckBox id="chkConfirmMerge" column="0" text="Confirm merge results before committing"
+                      checked="false" valign="center" />
+            <InfoBadge id="infoConfirmMerge" column="1" valign="center" />
+        </Grid>
+        <Grid row="8" columns="*,auto" columnspacing="6">
+            <CheckBox id="chkAutoAccept" column="0" text="Auto-accept non-conflicting actions"
+                      checked="false" valign="center" />
+            <InfoBadge id="infoAutoAccept" column="1" valign="center" />
+        </Grid>
+
+        <Grid row="9" columns="*,auto" columnspacing="6">
+            <Label column="0" text="Archive and Profiles Location" style="bodystrong" valign="center" />
+            <InfoBadge id="infoArchiveDir" column="1" valign="center" />
+        </Grid>
+        <Grid row="10" columns="*,auto" columnspacing="8">
+            <Border column="0" background="card" borderbrush="card" cornerradius="4" padding="8,6">
+                <Label id="lblArchiveDir" text="(Connecting to engine...)" style="caption" color="secondary"
+                       valign="center" />
+            </Border>
+            <Button id="btnOpenArchiveDir" column="1" text="Open Folder" width="108" height="30" valign="center" />
+        </Grid>
+
+        <StackPanel row="12" orientation="horizontal" halign="right" padding="0" spacing="8">
             <Button id="dlgSetCancel" text="Cancel" width="90" height="32" cancel="true" />
             <Button id="dlgSetOk" text="Apply" width="96" height="32" default="true" />
         </StackPanel>
@@ -421,18 +459,82 @@ protected:
     }
 };
 
-void registerPaneDivider() {
+// Hoverable circled 'i' info icon that displays a detailed tooltip on hover
+class InfoBadge : public velo::Widget {
+public:
+    void setIcon(std::shared_ptr<velo::Image> icon) { icon_ = std::move(icon); }
+
+    bool handleEvent(const SDL_Event& e) override {
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            bool now = velo::contains(bounds, static_cast<int>(e.motion.x), static_cast<int>(e.motion.y));
+            if (now != hovered_) {
+                hovered_ = now;
+                invalidate(false);
+            }
+        }
+        return false;
+    }
+
+    void render(velo::RenderContext& ctx) override {
+        if (bounds.w <= 0 || bounds.h <= 0) return;
+        const float sc = ctx.scale;
+        if (hovered_) {
+            SDL_Color bg = ctx.theme.isDark ? SDL_Color{255, 255, 255, 22} : SDL_Color{0, 0, 0, 14};
+            velo::fillRoundedRect(ctx.renderer, bounds, bounds.h / 2, bg);
+        }
+        const int sz = velo::scaled(15, sc);
+        const SDL_Rect dst{bounds.x + (bounds.w - sz) / 2, bounds.y + (bounds.h - sz) / 2, sz, sz};
+        const SDL_Color fg = hovered_ ? ctx.theme.accentNormal : ctx.theme.textSecondary;
+        if (icon_) {
+            icon_->drawMask(ctx.renderer, dst, fg);
+        } else {
+            // Fallback geometric 'i' if SVG wasn't loaded
+            SDL_SetRenderDrawBlendMode(ctx.renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(ctx.renderer, fg.r, fg.g, fg.b, fg.a);
+            velo::drawRect(ctx.renderer, dst);
+            const int cx = dst.x + dst.w / 2;
+            const int w  = std::max(1, velo::scaled(2, sc));
+            velo::fillRect(ctx.renderer, {cx - w / 2, dst.y + velo::scaled(3, sc), w, w});
+            velo::fillRect(ctx.renderer, {cx - w / 2, dst.y + velo::scaled(7, sc), w, velo::scaled(5, sc)});
+        }
+    }
+
+protected:
+    SDL_Point measureContent(const velo::LayoutContext& ctx, SDL_Point) override {
+        const int s = velo::scaled(22, ctx.scale);
+        return {s, s};
+    }
+
+private:
+    std::shared_ptr<velo::Image> icon_;
+    bool hovered_ = false;
+};
+
+void openDirectoryInShell(const std::string& path) {
+    if (path.empty()) return;
+#ifdef _WIN32
+    int needed = MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), nullptr, 0);
+    if (needed <= 0) return;
+    std::wstring w(needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), w.data(), needed);
+    ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+}
+
+void registerCustomWidgets() {
     static bool registered = false;
     if (registered) return;
     registered = true;
     velo::UIFactory::registerElement(
         "PaneDivider", [] { return std::make_unique<PaneDivider>(); }, velo::ElementContent::None);
+    velo::UIFactory::registerElement(
+        "InfoBadge", [] { return std::make_unique<InfoBadge>(); }, velo::ElementContent::None);
 }
 
 } // namespace
 
 VeloSyncView::VeloSyncView(velo::Application& app)
-    : app_(app), window_((registerPaneDivider(), app.createWindow(kMainWindowMarkup))) {
+    : app_(app), window_((registerCustomWidgets(), app.createWindow(kMainWindowMarkup))) {
     bindWidgets();
     wireEvents();
     configureDualPanes();
@@ -1317,6 +1419,13 @@ std::optional<size_t> VeloSyncView::primarySelectedRow() const {
 
 void VeloSyncView::setWindowTitle(const std::string& title) { window_.setTitle(title); }
 
+void VeloSyncView::setArchiveDir(const std::string& path) {
+    archiveDir_ = path;
+    if (lblFooterCenter_ && !archiveDir_.empty()) {
+        lblFooterCenter_->setToolTip("Unison archive and profiles directory:\n" + archiveDir_);
+    }
+}
+
 void VeloSyncView::setConfigurations(const std::vector<ProfileInfo>& configs, const std::string& activeName) {
     configs_      = configs;
     activeConfig_ = activeName;
@@ -1553,15 +1662,66 @@ void VeloSyncView::showSaveConfigDialog(const std::string& suggestedName, const 
 }
 
 void VeloSyncView::openSettingsDialog() {
-    velo::Window& dlg      = window_.openDialog(kSettingsDialogMarkup);
-    auto* cmbSyncMode      = dlg.getById<velo::ComboBox>("cmbSyncMode");
-    auto* chkSyncTimes     = dlg.getById<velo::CheckBox>("chkSyncTimes");
-    auto* chkIgnoreArch    = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
-    auto* chkBigDel        = dlg.getById<velo::CheckBox>("chkBigDel");
-    auto* chkMerge         = dlg.getById<velo::CheckBox>("chkConfirmMerge");
-    auto* chkAuto          = dlg.getById<velo::CheckBox>("chkAutoAccept");
-    auto* btnOk            = dlg.getById<velo::Button>("dlgSetOk");
-    auto* btnCancel        = dlg.getById<velo::Button>("dlgSetCancel");
+    velo::Window& dlg        = window_.openDialog(kSettingsDialogMarkup);
+    auto* cmbSyncMode        = dlg.getById<velo::ComboBox>("cmbSyncMode");
+    auto* chkSyncTimes       = dlg.getById<velo::CheckBox>("chkSyncTimes");
+    auto* chkIgnoreArch      = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
+    auto* chkBigDel          = dlg.getById<velo::CheckBox>("chkBigDel");
+    auto* chkMerge           = dlg.getById<velo::CheckBox>("chkConfirmMerge");
+    auto* chkAuto            = dlg.getById<velo::CheckBox>("chkAutoAccept");
+    auto* lblArchiveDir      = dlg.getById<velo::Label>("lblArchiveDir");
+    auto* btnOpenArchiveDir  = dlg.getById<velo::Button>("btnOpenArchiveDir");
+    auto* btnOk              = dlg.getById<velo::Button>("dlgSetOk");
+    auto* btnCancel          = dlg.getById<velo::Button>("dlgSetCancel");
+
+    auto infoIcon = tryLoadIcon("icons/info.svg");
+    auto wireInfo = [&](const char* id, const char* tip) {
+        if (auto* badge = dlg.getById<InfoBadge>(id)) {
+            badge->setIcon(infoIcon);
+            badge->setToolTip(tip);
+        }
+    };
+
+    wireInfo(
+        "infoSyncMode",
+        "Controls how changes propagate between Left and Right:\n"
+        "- Two-way: Tracks changes on both sides using Unison's saved archive. Edits and deletions propagate both ways.\n"
+        "- Mirror (L -> R / R -> L): Makes the target an exact copy of the source, including deleting extra files on the target.\n"
+        "- Update (L -> R / R -> L): Copies new and modified files to the target without ever deleting anything on the target.");
+
+    wireInfo(
+        "infoSyncTimes",
+        "Copies each file's last-modified timestamp alongside its contents (Unison's 'times = true' preference).\n\n"
+        "Why it exists: By default Unison does not sync timestamps, so newly copied files get the current time. "
+        "Enabling this preserves original file dates (useful for photos, backups, and interoperability with tools like FreeFileSync). "
+        "Files with identical contents but different timestamps will appear as property updates on the next compare.");
+
+    wireInfo(
+        "infoIgnoreArchives",
+        "Ignores Unison's stored sync history for this comparison (Unison's 'ignorearchives = true' preference).\n\n"
+        "Implications: Treats both folders like a first-time sync — files present on only one side are copied instead of deleted, "
+        "and every file's content is re-checked rather than using fast incremental scanning. "
+        "Helpful when merging folders without propagating past deletions, but slower on large trees.");
+
+    wireInfo(
+        "infoBigDel",
+        "Asks for explicit confirmation before syncing if an entire folder root would be emptied (Unison's 'confirmbigdel' safety guard).\n\n"
+        "Why it exists: Protects against accidentally wiping a replica if an external drive, network share, or mount point is temporarily disconnected.");
+
+    wireInfo(
+        "infoConfirmMerge",
+        "Pauses after running an external merge tool so you can review and approve the merged output before Unison commits it to both replicas.");
+
+    wireInfo(
+        "infoAutoAccept",
+        "Automatically accepts Unison's default recommended direction for all non-conflicting changes ('auto = true'). Conflicts still require your decision.");
+
+    wireInfo(
+        "infoArchiveDir",
+        "Unison stores two things in this directory:\n"
+        "- Sync archives (ar* files): Compact snapshots of the last synced state of each folder pair, used for fast scans and two-way deletion/conflict detection.\n"
+        "- Saved configurations (.prf files): Your saved job definitions and ignore rules.\n\n"
+        "To change where Unison stores archives, set the UNISON environment variable before launching.");
 
     if (cmbSyncMode) {
         cmbSyncMode->setItems({
@@ -1587,6 +1747,17 @@ void VeloSyncView::openSettingsDialog() {
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
     if (chkMerge) chkMerge->setChecked(settings_.confirmMerge);
     if (chkAuto) chkAuto->setChecked(settings_.autoAccept);
+
+    if (lblArchiveDir) {
+        lblArchiveDir->setText(archiveDir_.empty() ? "(Engine not ready)" : archiveDir_);
+        if (!archiveDir_.empty()) lblArchiveDir->setToolTip(archiveDir_);
+    }
+    if (btnOpenArchiveDir) {
+        btnOpenArchiveDir->setEnabled(!archiveDir_.empty());
+        btnOpenArchiveDir->setToolTip("Open the Unison archive and profiles folder in File Explorer");
+        btnOpenArchiveDir->onClick = [this]() { openDirectoryInShell(archiveDir_); };
+    }
+
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
         btnOk->onClick = [this, &dlg, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkBigDel, chkMerge, chkAuto]() {

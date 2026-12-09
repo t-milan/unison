@@ -147,6 +147,7 @@ public:
 
     // View updates pushed by Presenter
     virtual void setWindowTitle(const std::string& title)                                       = 0;
+    virtual void setArchiveDir(const std::string& path)                                         = 0;
     virtual void setConfigurations(const std::vector<ProfileInfo>& configs,
                                    const std::string& activeName)                               = 0;
     virtual void setFolderPairs(const std::vector<FolderPair>& pairs)                           = 0;

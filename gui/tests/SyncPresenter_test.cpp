@@ -171,6 +171,7 @@ public:
 class FakeSyncView : public ISyncView {
 public:
     std::string title;
+    std::string archiveDir;
     std::vector<ProfileInfo> configs;
     std::string activeConfig;
     std::vector<FolderPair> pairs;
@@ -189,6 +190,7 @@ public:
     bool askedSaveAs = false;
 
     void setWindowTitle(const std::string& t) override { title = t; }
+    void setArchiveDir(const std::string& p) override { archiveDir = p; }
     void setConfigurations(const std::vector<ProfileInfo>& c, const std::string& a) override {
         configs      = c;
         activeConfig = a;
@@ -262,6 +264,7 @@ int main() {
     check("initialize succeeds", presenter.initialize(err));
     engine.emitReady();
     check("ready updated title", view.title == "Unison 2.54.0-fork");
+    check("ready populated archive directory", view.archiveDir == "C:/tmp/unison");
     check("saved configurations listed", view.configs.size() == 1 && view.configs[0].name == "work");
     check("compare initially disabled with empty paths", !view.caps.canCompare);
 
