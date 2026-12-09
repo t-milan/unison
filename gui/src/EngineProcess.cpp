@@ -47,7 +47,7 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("confirm_big_deletes")) info.settings.confirmBigDeletes = b->asBool(true);
     if (auto* b = v.get("confirm_merge")) info.settings.confirmMerge = b->asBool(false);
     if (auto* b = v.get("auto")) info.settings.autoAccept = b->asBool(false);
-    if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(false);
+    if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(true);
     if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
     return info;

@@ -60,7 +60,7 @@ struct SyncSettings {
     bool confirmBigDeletes = true;
     bool confirmMerge      = false;
     bool autoAccept        = false;
-    bool syncTimes         = false;
+    bool syncTimes         = true;
     bool ignoreArchives    = false;
     std::vector<std::string> ignorePatterns;
 };

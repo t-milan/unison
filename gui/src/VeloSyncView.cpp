@@ -217,8 +217,8 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
 
         <Label row="2" text="Compare and Archive" style="bodystrong" />
         <Grid row="3" columns="*,auto" columnspacing="6">
-            <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times (times = true)"
-                      checked="false" valign="center" />
+            <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times"
+                      checked="true" valign="center" />
             <InfoBadge id="infoSyncTimes" column="1" valign="center" />
         </Grid>
         <Grid row="4" columns="*,auto" columnspacing="6">
@@ -922,7 +922,7 @@ void VeloSyncView::configureOverviewList() {
 void VeloSyncView::updateModeIndicators() {
     if (lblModeBadge_) {
         std::string txt = syncModeLabel(settings_.syncMode);
-        if (settings_.syncTimes) txt += "  |  Times";
+        if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
         lblModeBadge_->setText(txt);
     }
@@ -1691,10 +1691,9 @@ void VeloSyncView::openSettingsDialog() {
 
     wireInfo(
         "infoSyncTimes",
-        "Copies each file's last-modified timestamp alongside its contents (Unison's 'times = true' preference).\n\n"
-        "Why it exists: By default Unison does not sync timestamps, so newly copied files get the current time. "
-        "Enabling this preserves original file dates (useful for photos, backups, and interoperability with tools like FreeFileSync). "
-        "Files with identical contents but different timestamps will appear as property updates on the next compare.");
+        "Copies each file's last-modified timestamp alongside its contents (enabled by default).\n\n"
+        "Why it exists: Preserves original file dates for photos, documents, backups, and interoperability with other sync tools. "
+        "You would only uncheck this in specialized cases such as source trees built with 'make', where newly synced files should receive the current time to trigger rebuilds.");
 
     wireInfo(
         "infoIgnoreArchives",
@@ -1771,7 +1770,7 @@ void VeloSyncView::openSettingsDialog() {
                 default: next.syncMode = SyncMode::TwoWay; break;
                 }
             }
-            next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : false;
+            next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
             next.confirmBigDeletes = chkBigDel ? chkBigDel->isChecked() : true;
             next.confirmMerge      = chkMerge ? chkMerge->isChecked() : false;

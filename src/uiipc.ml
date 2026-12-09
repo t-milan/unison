@@ -359,7 +359,7 @@ let parse_extra_profile_metadata name =
   let confirm_big = ref true in
   let confirm_merge = ref false in
   let auto_pref = ref false in
-  let sync_times = ref false in
+  let sync_times = ref true in
   let ignore_archives = ref false in
   let sync_mode = ref "two_way" in
   (try
@@ -776,7 +776,7 @@ let handle_save_profile params =
   let confirm_big = opt_bool params "confirm_big_deletes" true in
   let confirm_merge = opt_bool params "confirm_merge" false in
   let auto_pref = opt_bool params "auto" false in
-  let sync_times = opt_bool params "sync_times" false in
+  let sync_times = opt_bool params "sync_times" true in
   let ignore_archives = opt_bool params "ignore_archives" false in
   let sync_mode =
     match opt_string params "sync_mode" with
@@ -813,7 +813,7 @@ let handle_save_profile params =
       if not confirm_big then output_string ch "confirmbigdel = false\n";
       if confirm_merge then output_string ch "confirmmerge = true\n";
       if auto_pref then output_string ch "auto = true\n";
-      if sync_times then output_string ch "times = true\n";
+      Printf.fprintf ch "times = %b\n" sync_times;
       if ignore_archives then output_string ch "ignorearchives = true\n";
       flush ch;
       System.fsync_out_channel ch);
