@@ -391,6 +391,13 @@ let () =
       check "scan 2 has 0 items" (items_clean = []);
       check "scan 2 found_archives=true"
         (Json.member "found_archives" scan2 = Some (Json.Bool true));
+      check "scan 2 reported 3 equal files"
+        (Json.member "equal_count" scan2 = Some (Json.int 3));
+      let eq_list =
+        Json.member "equal_items" scan2
+        |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
+      in
+      check "scan 2 serialized 3 equal_items" (List.length eq_list = 3);
 
       (* 9b. New directory exposes recursive children in scan JSON *)
       let subdir = Filename.concat root1 "sub" in

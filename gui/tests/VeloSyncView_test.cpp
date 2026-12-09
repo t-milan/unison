@@ -152,9 +152,10 @@ int main() {
     auto* lvCenter    = win.getById<velo::ListView>("lvCenter");
     auto* lvRight     = win.getById<velo::ListView>("lvRight");
     auto* btnFiltLtoR = win.getById<velo::Button>("btnFilterLtoR");
+    auto* btnFiltEq   = win.getById<velo::Button>("btnFilterEqual");
     check("all key dual-pane widgets exist",
           btnCompare && btnSync && btnSettings && lvConfigs && lvOverview && lvLeft && lvCenter && lvRight &&
-              btnFiltLtoR);
+              btnFiltLtoR && btnFiltEq);
     check("Configuration panel lists 1 saved job", lvConfigs->itemCount() == 1);
 
     // 1. Drag-and-drop folders onto Left and Right panes sets Pair 0 paths and enables Compare

@@ -899,6 +899,70 @@ let handle_close_profile () =
   current_state := Idle;
   Json.Object [("closed", Json.bool true)]
 
+let collect_equal_items items_arr =
+  let diff_paths = Hashtbl.create (max 16 (Array.length items_arr * 2)) in
+  Array.iter
+    (fun ri ->
+      Hashtbl.replace diff_paths (Path.toString ri.path1) ();
+      Hashtbl.replace diff_paths (Path.toString ri.path2) ())
+    items_arr;
+  let equal_count = ref 0 in
+  let equal_bytes = ref 0L in
+  let budget = ref 5000 in
+  let acc = ref [] in
+  let rec walk prefix cmap =
+    let entries =
+      Update.NameMap.fold (fun nm sub lst -> (nm, sub) :: lst) cmap []
+      |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
+    in
+    Safelist.iter
+      (fun (nm, sub) ->
+        let name_str = Name.toString nm in
+        let full = if prefix = "" then name_str else prefix ^ "/" ^ name_str in
+        if not (Hashtbl.mem diff_paths full) then
+          match sub with
+          | Update.ArchiveFile (desc, _, _, _) ->
+              let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+              incr equal_count;
+              equal_bytes := Int64.add !equal_bytes sz;
+              if !budget > 0 then begin
+                decr budget;
+                acc :=
+                  Json.Object
+                    [
+                      ("path", Json.string full);
+                      ("type", Json.string "file");
+                      ("size_bytes", Json.int64 sz);
+                      ("mtime", mtime_json desc);
+                    ]
+                  :: !acc
+              end
+          | Update.ArchiveSymlink _ ->
+              incr equal_count;
+              if !budget > 0 then begin
+                decr budget;
+                acc :=
+                  Json.Object
+                    [
+                      ("path", Json.string full);
+                      ("type", Json.string "symlink");
+                      ("size_bytes", Json.int64 0L);
+                      ("mtime", Json.Null);
+                    ]
+                  :: !acc
+              end
+          | Update.ArchiveDir (_, submap) ->
+              walk full submap
+          | Update.NoArchive -> ())
+      entries
+  in
+  (try
+     match Update.getSubArchiveLocal Path.empty with
+     | Update.ArchiveDir (_, cmap) -> walk "" cmap
+     | _ -> ()
+   with _ -> ());
+  (Json.Array (List.rev !acc), !equal_count, !equal_bytes)
+
 let handle_scan params =
   let profile =
     match !current_state with
@@ -934,6 +998,7 @@ let handle_scan params =
       raise e
   in
   let items_arr = Array.of_list res.items in
+  let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
   if Array.length items_arr = 0 then begin
     Uicommon.Session.unlock_archives ();
     current_state := Open { profile }
@@ -954,6 +1019,9 @@ let handle_scan params =
       ( "dangerous_paths",
         Json.Array (Safelist.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
       ("found_archives", Json.bool res.found_archives);
+      ("equal_items", equal_json);
+      ("equal_count", Json.int equal_count);
+      ("equal_bytes", Json.int64 equal_bytes);
     ]
 
 let parse_direction = function

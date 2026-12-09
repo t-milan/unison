@@ -236,6 +236,7 @@ void SyncPresenter::wireViewCallbacks() {
 
     view_.onAddFolderPair    = [this]() { addFolderPair(); };
     view_.onRemoveFolderPair = [this](size_t idx) { removeFolderPair(idx); };
+    view_.onSwapFolderPair   = [this](size_t idx) { swapFolderPair(idx); };
     view_.onFolderPathChanged = [this](size_t idx, bool isRight, const std::string& path) {
         setFolderPath(idx, isRight, path);
     };
@@ -317,6 +318,9 @@ void SyncPresenter::newConfig() {
     pairs_    = {FolderPair{"", ""}};
     settings_ = SyncSettings{};
     allItems_.clear();
+    equalItems_.clear();
+    equalCount_ = 0;
+    equalBytes_ = 0;
     visibleToAll_.clear();
     visibleRowRefs_.clear();
     selectedVisibleRows_.clear();
@@ -324,6 +328,7 @@ void SyncPresenter::newConfig() {
     multiPairOverrides_.clear();
     filters_.folderFilter.clear();
     hasCompared_      = false;
+    hasScanResult_    = false;
     foundArchives_    = false;
     activeEnginePair_ = -1;
 
@@ -349,6 +354,9 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             if (pairs_.empty()) pairs_.push_back(FolderPair{"", ""});
             settings_ = cfg.settings;
             allItems_.clear();
+            equalItems_.clear();
+            equalCount_ = 0;
+            equalBytes_ = 0;
             visibleToAll_.clear();
             visibleRowRefs_.clear();
             selectedVisibleRows_.clear();
@@ -356,6 +364,7 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             multiPairOverrides_.clear();
             filters_.folderFilter.clear();
             hasCompared_      = false;
+            hasScanResult_    = false;
             foundArchives_    = false;
             activeEnginePair_ = -1;
 
@@ -446,6 +455,17 @@ void SyncPresenter::removeFolderPair(size_t pairIndex) {
     if (state_ != BusyState::Idle || pairs_.size() <= 1 || pairIndex >= pairs_.size()) return;
     pairs_.erase(pairs_.begin() + static_cast<ptrdiff_t>(pairIndex));
     hasCompared_      = false;
+    hasScanResult_    = false;
+    activeEnginePair_ = -1;
+    view_.setFolderPairs(pairs_);
+    updateCapabilities();
+}
+
+void SyncPresenter::swapFolderPair(size_t pairIndex) {
+    if (state_ != BusyState::Idle || pairIndex >= pairs_.size()) return;
+    std::swap(pairs_[pairIndex].left, pairs_[pairIndex].right);
+    hasCompared_      = false;
+    hasScanResult_    = false;
     activeEnginePair_ = -1;
     view_.setFolderPairs(pairs_);
     updateCapabilities();
@@ -512,9 +532,13 @@ void SyncPresenter::runCompare() {
 
     state_            = BusyState::Comparing;
     hasCompared_      = false;
+    hasScanResult_    = false;
     foundArchives_    = false;
     activeEnginePair_ = -1;
     allItems_.clear();
+    equalItems_.clear();
+    equalCount_ = 0;
+    equalBytes_ = 0;
     visibleToAll_.clear();
     visibleRowRefs_.clear();
     selectedVisibleRows_.clear();
@@ -543,6 +567,12 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
         engine_.scan(
             [this, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
                 if (res.foundArchives) foundArchives_ = true;
+                equalCount_ += res.equalCount;
+                equalBytes_ += res.equalBytes;
+                for (auto& eq : res.equalItems) {
+                    eq.pairIndex = static_cast<int>(pairIdx);
+                    equalItems_.push_back(std::move(eq));
+                }
                 for (auto& item : res.items) {
                     item.pairIndex = static_cast<int>(pairIdx);
                     allItems_.push_back(std::move(item));
@@ -573,12 +603,17 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
 }
 
 void SyncPresenter::finishCompare(bool anyEqualUpdates) {
-    state_       = BusyState::Idle;
-    hasCompared_ = !allItems_.empty();
+    state_         = BusyState::Idle;
+    hasScanResult_ = true;
+    hasCompared_   = !allItems_.empty();
     rebuildAll();
     if (allItems_.empty()) {
-        view_.setStatusText(anyEqualUpdates ? "Folders are in sync (changed identically since last sync)."
-                                            : "Folders are in sync — no differences found.");
+        std::string eqNote =
+            equalCount_ > 0 ? (" (" + std::to_string(equalCount_) + (equalCount_ == 1 ? " matching file)" : " matching files)"))
+                            : "";
+        view_.setStatusText((anyEqualUpdates ? "Folders are in sync (changed identically since last sync)"
+                                             : "Folders are in sync — no differences found") +
+                            eqNote + ".");
     } else {
         view_.setStatusText(formatSummaryBanner());
     }
@@ -887,7 +922,9 @@ bool SyncPresenter::itemIsExcluded(const ReconItem& item) {
 void SyncPresenter::computeStats() {
     ViewStats st;
     st.totalItems    = static_cast<int>(allItems_.size());
-    st.hasCompared   = hasCompared_;
+    st.countEqual    = equalCount_;
+    st.equalBytes    = equalBytes_;
+    st.hasCompared   = hasScanResult_;
     st.foundArchives = foundArchives_;
 
     auto tallySide = [](const std::optional<ReplicaState>& rs, int& dirs, int& files, int64_t& bytes) {
@@ -1250,8 +1287,88 @@ void SyncPresenter::rebuildVisibleRows() {
         rows[r].checked = anyChecked;
     }
 
+    // Optionally append unchanged/equal files when the Equal (=) filter is enabled
+    if (filters_.showEqual && !equalItems_.empty()) {
+        std::string activeEqFolder;
+        for (const auto& eq : equalItems_) {
+            // Apply overview folder filter
+            if (!filters_.folderFilter.empty()) {
+                if (filters_.folderFilter == "::files") {
+                    if (eq.path.find('/') != std::string::npos) continue;
+                } else {
+                    const std::string& f = filters_.folderFilter;
+                    if (eq.path != f && !(eq.path.size() > f.size() && eq.path.compare(0, f.size(), f) == 0 &&
+                                          eq.path[f.size()] == '/')) {
+                        continue;
+                    }
+                }
+            }
+            if (!filters_.searchText.empty() && !containsInsensitive(eq.path, filters_.searchText)) continue;
+
+            std::string dir, name;
+            splitRelPath(eq.path, dir, name);
+            int indent = 0;
+            if (groupedPathMode && !dir.empty()) {
+                if (dir != activeEqFolder) {
+                    activeEqFolder = dir;
+                    DualPaneRow grp;
+                    grp.engineIndex      = -1;
+                    grp.pairIndex        = eq.pairIndex;
+                    grp.indentDepth      = 0;
+                    grp.isFolderHeader   = true;
+                    grp.isSyntheticGroup = true;
+                    grp.isEqual          = true;
+                    grp.relPath          = dir;
+                    grp.leftName         = dir;
+                    grp.rightName        = dir;
+                    grp.leftType         = "dir";
+                    grp.rightType        = "dir";
+                    grp.leftExists       = true;
+                    grp.rightExists      = true;
+                    grp.checkable        = false;
+                    grp.dimmed           = true;
+                    grp.reason           = CompareReason::Equal;
+                    grp.action           = SyncActionIcon::None;
+                    grp.tooltip          = dir + "  (matching folder)";
+                    rows.push_back(std::move(grp));
+                    visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}});
+                }
+                indent = 1;
+            }
+
+            DualPaneRow eqRow;
+            eqRow.engineIndex = -1;
+            eqRow.pairIndex   = eq.pairIndex;
+            eqRow.indentDepth = indent;
+            eqRow.isEqual     = true;
+            eqRow.relPath     = eq.path;
+            eqRow.leftExists  = true;
+            eqRow.rightExists = true;
+            eqRow.leftName    = name;
+            eqRow.rightName   = name;
+            eqRow.leftType    = eq.type;
+            eqRow.rightType   = eq.type;
+            std::string sz    = (eq.type == "file") ? formatBytes(eq.sizeBytes) : "<LINK>";
+            std::string dt    = formatTimestamp(eq.mtime);
+            eqRow.leftSize    = sz;
+            eqRow.rightSize   = sz;
+            eqRow.leftDate    = dt;
+            eqRow.rightDate   = dt;
+            eqRow.checkable   = false;
+            eqRow.checked     = false;
+            eqRow.dimmed      = true;
+            eqRow.reason      = CompareReason::Equal;
+            eqRow.action      = SyncActionIcon::None;
+            eqRow.actionText  = "=";
+            eqRow.statusText  = "Equal";
+            eqRow.tooltip     = eq.path + "\nIdentical on both sides (unchanged)";
+            rows.push_back(std::move(eqRow));
+            visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}});
+        }
+    }
+
     stats_.visibleRows = static_cast<int>(rows.size());
-    stats_.totalRows   = stats_.visibleRows;
+    stats_.totalRows   = stats_.visibleRows + (filters_.showEqual ? 0 : equalCount_);
     view_.setRows(std::move(rows));
 }
 
@@ -1288,6 +1405,7 @@ CompareReason SyncPresenter::compareReasonFor(const ReconItem& item) {
 
 const char* SyncPresenter::compareReasonText(CompareReason reason) {
     switch (reason) {
+    case CompareReason::Equal:         return "Identical on both sides";
     case CompareReason::LeftOnly:      return "Only on Left (new)";
     case CompareReason::RightOnly:     return "Only on Right (new)";
     case CompareReason::DeletedLeft:   return "Deleted on Left since last sync";

@@ -35,6 +35,7 @@ enum class SyncActionIcon {
 
 enum class CompareReason {
     Unknown,
+    Equal,
     LeftOnly,
     RightOnly,
     DeletedLeft,
@@ -53,6 +54,7 @@ struct DualPaneRow {
     bool isFolderHeader   = false;
     bool isSubItem        = false;
     bool isSyntheticGroup = false;
+    bool isEqual          = false;
     std::string relPath;
 
     std::string leftRelDir;
@@ -100,6 +102,7 @@ struct ViewFilterState {
     bool showConflicts   = true;
     bool showDeletes     = true;
     bool showExcluded    = true;
+    bool showEqual       = false;
     std::string searchText;
     std::string folderFilter;
 };
@@ -110,6 +113,8 @@ struct ViewStats {
     int countConflicts   = 0;
     int countDeletes     = 0;
     int countExcluded    = 0;
+    int countEqual       = 0;
+    int64_t equalBytes   = 0;
     int totalItems       = 0;
     int activeItems      = 0;
     int64_t bytesToRight = 0;
@@ -178,6 +183,7 @@ public:
 
     std::function<void()> onAddFolderPair;
     std::function<void(size_t pairIndex)> onRemoveFolderPair;
+    std::function<void(size_t pairIndex)> onSwapFolderPair;
     std::function<void(size_t pairIndex, bool isRight, const std::string& path)> onFolderPathChanged;
 
     std::function<void(const SyncSettings& settings)> onSettingsChanged;

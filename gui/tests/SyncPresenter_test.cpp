@@ -351,6 +351,26 @@ int main() {
     check("selecting Files in Overview shows only root file", view.rows.size() == 1);
     view.onOverviewFolderSelected("");
 
+    // 6c. Equal items hidden by default, shown when showEqual toggled on; Swap pair swaps Left & Right
+    engine.nextScan.equalItems = {EqualItem{0, "same.png", "file", 4096, 1733700000.0}};
+    engine.nextScan.equalCount = 1;
+    engine.nextScan.equalBytes = 4096;
+    view.onCompare();
+    check("equal item counted in stats while hidden by default",
+          view.stats.countEqual == 1 && view.rows.size() == 4);
+    auto feq      = view.filters;
+    feq.showEqual = true;
+    view.onFiltersChanged(feq);
+    check("enabling showEqual appended matching file row",
+          view.rows.size() == 5 && view.rows.back().isEqual && view.rows.back().leftName == "same.png");
+    feq.showEqual = false;
+    view.onFiltersChanged(feq);
+
+    view.onSwapFolderPair(0);
+    check("swapFolderPair exchanged Left and Right paths",
+          view.pairs[0].left == "C:/Right" && view.pairs[0].right == "C:/Left");
+    view.onSwapFolderPair(0);
+
     // 7. Add & remove extra folder pair + Save configuration
     view.onAddFolderPair();
     check("added second folder pair", view.pairs.size() == 2);

@@ -42,7 +42,15 @@ target_link_libraries(unison-gui PRIVATE unison_gui_view)
 velo_copy_runtime_dlls(unison-gui)
 add_custom_command(TARGET unison-gui POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison-gui>/icons)
+        ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison-gui>/icons
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/../_build/default/src/linktext${CMAKE_EXECUTABLE_SUFFIX}
+        -DDST=$<TARGET_FILE_DIR:unison-gui>/unison${CMAKE_EXECUTABLE_SUFFIX}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_exists.cmake
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/../_build/default/src/fsmonitor/windows/watcher${CMAKE_EXECUTABLE_SUFFIX}
+        -DDST=$<TARGET_FILE_DIR:unison-gui>/unison-fsmonitor${CMAKE_EXECUTABLE_SUFFIX}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_exists.cmake)
 
 if(UNISON_GUI_BUILD_TESTS)
     enable_testing()

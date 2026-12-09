@@ -42,6 +42,7 @@ private:
 
     void addFolderPair();
     void removeFolderPair(size_t pairIndex);
+    void swapFolderPair(size_t pairIndex);
     void setFolderPath(size_t pairIndex, bool isRight, const std::string& path);
 
     void runCompare();
@@ -97,10 +98,14 @@ private:
 
     BusyState state_       = BusyState::Idle;
     bool hasCompared_      = false;
+    bool hasScanResult_    = false;
     bool foundArchives_    = false;
     int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
 
     std::vector<ReconItem> allItems_;
+    std::vector<EqualItem> equalItems_;
+    int equalCount_     = 0;
+    int64_t equalBytes_ = 0;
     std::vector<size_t> visibleToAll_;
     std::vector<VisibleRowRef> visibleRowRefs_;
     std::vector<size_t> selectedVisibleRows_;

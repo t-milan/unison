@@ -66,6 +66,7 @@ private:
         velo::TextBox* txtLeft     = nullptr;
         velo::TextBox* txtRight    = nullptr;
         velo::Button* btnBrowseL   = nullptr;
+        velo::IconButton* btnSwap  = nullptr;
         velo::Button* btnBrowseR   = nullptr;
         velo::IconButton* btnPair  = nullptr;
     };
@@ -156,6 +157,7 @@ private:
     velo::Button* btnFilterConflict_ = nullptr;
     velo::Button* btnFilterDelete_   = nullptr;
     velo::Button* btnFilterExcluded_ = nullptr;
+    velo::Button* btnFilterEqual_    = nullptr;
     velo::Label* lblStats_           = nullptr;
     velo::Label* lblStatus_          = nullptr;
     velo::ProgressBar* progressBar_  = nullptr;

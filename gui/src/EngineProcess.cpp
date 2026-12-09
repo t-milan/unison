@@ -755,6 +755,20 @@ void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr) {
             out.dangerousPaths = parseStringArray(res.get("dangerous_paths"));
             if (auto* x = res.get("any_equal_updates")) out.anyEqualUpdates = x->asBool();
             if (auto* x = res.get("found_archives")) out.foundArchives = x->asBool(true);
+            if (auto* x = res.get("equal_count")) out.equalCount = x->asInt(0);
+            if (auto* x = res.get("equal_bytes")) out.equalBytes = x->asInt64(0);
+            if (auto* eq = res.get("equal_items"); eq && eq->isArray()) {
+                out.equalItems.reserve(eq->asArray().size());
+                for (const auto& el : eq->asArray()) {
+                    if (!el.isObject()) continue;
+                    EqualItem ei;
+                    if (auto* p = el.get("path")) ei.path = p->asString();
+                    if (auto* t = el.get("type")) ei.type = t->asString();
+                    if (auto* sz = el.get("size_bytes")) ei.sizeBytes = sz->asInt64();
+                    if (auto* mt = el.get("mtime"); mt && mt->isNumber()) ei.mtime = mt->asDouble();
+                    out.equalItems.push_back(std::move(ei));
+                }
+            }
             if (cb) cb(std::move(out));
         },
         std::move(onErr));

@@ -177,6 +177,8 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                                 checked="true" tooltip="Show/hide deletions" />
                         <Button id="btnFilterExcluded" text="Excluded (0)" width="110" height="28" checkable="true"
                                 checked="true" tooltip="Show/hide excluded/skipped items" />
+                        <Button id="btnFilterEqual" text="Equal (0)" width="96" height="28" checkable="true"
+                                checked="false" tooltip="Show/hide identical matching files" />
                     </StackPanel>
                     <Label id="lblStats" column="2" text="0 items  |  0 B" style="captionstrong" valign="center" />
                 </Grid>
@@ -388,6 +390,10 @@ void drawCompareReasonIcon(SDL_Renderer* r, const SDL_Rect& box, CompareReason r
     };
 
     switch (reason) {
+    case CompareReason::Equal:
+        drawDoc(rL, mutedFill, false);
+        drawDoc(rR, mutedFill, false);
+        break;
     case CompareReason::LeftOnly:
         drawDoc(rL, green, false);
         drawDoc(rR, ghostBorder, true);
@@ -521,6 +527,25 @@ void openDirectoryInShell(const std::string& path) {
 #endif
 }
 
+void revealInExplorer(const std::string& rootDir, const std::string& relPath) {
+    if (rootDir.empty()) return;
+    std::string full = rootDir;
+    if (!relPath.empty()) {
+        if (!full.empty() && full.back() != '\\' && full.back() != '/') full.push_back('\\');
+        for (char c : relPath) full.push_back(c == '/' ? '\\' : c);
+    }
+#ifdef _WIN32
+    std::string arg = "/select,\"" + full + "\"";
+    int needed      = MultiByteToWideChar(CP_UTF8, 0, arg.data(), static_cast<int>(arg.size()), nullptr, 0);
+    if (needed <= 0) return;
+    std::wstring w(needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, arg.data(), static_cast<int>(arg.size()), w.data(), needed);
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", w.c_str(), nullptr, SW_SHOWNORMAL);
+#else
+    (void)full;
+#endif
+}
+
 void registerCustomWidgets() {
     static bool registered = false;
     if (registered) return;
@@ -579,6 +604,7 @@ void VeloSyncView::bindWidgets() {
     btnFilterConflict_ = window_.getById<velo::Button>("btnFilterConflict");
     btnFilterDelete_   = window_.getById<velo::Button>("btnFilterDelete");
     btnFilterExcluded_ = window_.getById<velo::Button>("btnFilterExcluded");
+    btnFilterEqual_    = window_.getById<velo::Button>("btnFilterEqual");
     lblStats_          = window_.getById<velo::Label>("lblStats");
     lblStatus_         = window_.getById<velo::Label>("lblStatus");
     progressBar_       = window_.getById<velo::ProgressBar>("progressBar");
@@ -726,6 +752,7 @@ void VeloSyncView::wireEvents() {
         if (btnFilterConflict_) next.showConflicts = btnFilterConflict_->isChecked();
         if (btnFilterDelete_) next.showDeletes = btnFilterDelete_->isChecked();
         if (btnFilterExcluded_) next.showExcluded = btnFilterExcluded_->isChecked();
+        if (btnFilterEqual_) next.showEqual = btnFilterEqual_->isChecked();
         onFiltersChanged(next);
     };
     if (txtSearch_) txtSearch_->onTextChanged = emitFilters;
@@ -734,6 +761,7 @@ void VeloSyncView::wireEvents() {
     if (btnFilterConflict_) btnFilterConflict_->onClick = emitFilters;
     if (btnFilterDelete_) btnFilterDelete_->onClick = emitFilters;
     if (btnFilterExcluded_) btnFilterExcluded_->onClick = emitFilters;
+    if (btnFilterEqual_) btnFilterEqual_->onClick = emitFilters;
 
     // Drag-and-drop folders from OS Explorer onto path fields or left/right panes
     window_.onFileDropped = [this](const std::string& path, SDL_Point at) { handleFileDrop(path, at); };
@@ -770,6 +798,28 @@ void VeloSyncView::configureDualPanes() {
         });
         add("Ignore files with this _extension", [this]() {
             if (auto r = primarySelectedRow(); r && onIgnoreItem) onIgnoreItem(*r, "ext");
+        });
+        menu->addItem(velo::MenuItem::separator());
+        add("Reveal in Explorer (Left)", [this]() {
+            if (auto r = primarySelectedRow(); r && *r < rows_.size()) {
+                const auto& row = rows_[*r];
+                if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
+                    revealInExplorer(pairs_[row.pairIndex].left, row.relPath);
+                }
+            }
+        });
+        add("Reveal in Explorer (Right)", [this]() {
+            if (auto r = primarySelectedRow(); r && *r < rows_.size()) {
+                const auto& row = rows_[*r];
+                if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
+                    revealInExplorer(pairs_[row.pairIndex].right, row.relPath);
+                }
+            }
+        });
+        add("Copy Relative Path", [this]() {
+            if (auto r = primarySelectedRow(); r && *r < rows_.size() && !rows_[*r].relPath.empty()) {
+                SDL_SetClipboardText(rows_[*r].relPath.c_str());
+            }
         });
         lv->setContextMenu(std::move(menu));
     };
@@ -1237,6 +1287,7 @@ void VeloSyncView::rebuildFolderPairWidgets() {
 
     auto plusIcon   = tryLoadIcon("icons/plus.svg");
     auto minusIcon  = tryLoadIcon("icons/minus.svg");
+    auto swapIcon   = tryLoadIcon("icons/swap.svg");
     auto folderIcon = tryLoadIcon("icons/folder.svg");
 
     for (size_t i = 0; i < pairs_.size(); ++i) {
@@ -1245,7 +1296,7 @@ void VeloSyncView::rebuildFolderPairWidgets() {
             velo::GridLength::autoSize(),
             velo::GridLength::star(1),
             velo::GridLength::autoSize(),
-            velo::GridLength::pixels(18),
+            velo::GridLength::autoSize(),
             velo::GridLength::star(1),
             velo::GridLength::autoSize(),
         });
@@ -1318,13 +1369,21 @@ void VeloSyncView::rebuildFolderPairWidgets() {
         pw.btnBrowseL = btnBrowseL.get();
         rowGrid->addChild(std::move(btnBrowseL));
 
-        // Col 3: Separator indicator
-        auto sep = std::make_unique<velo::Label>("<->", velo::Label::Tone::Secondary);
-        sep->setTextStyle(velo::TextStyle::Caption);
-        sep->setHAlign(velo::Align::Center);
-        sep->setVAlign(velo::Align::Center);
-        sep->setCell({0, 3, 1, 1});
-        rowGrid->addChild(std::move(sep));
+        // Col 3: Swap Left <-> Right button
+        auto btnSwap = std::make_unique<velo::IconButton>(swapIcon);
+        btnSwap->setIconSize(14);
+        btnSwap->setMonochrome(true);
+        btnSwap->setVAlign(velo::Align::Center);
+        btnSwap->setCell({0, 3, 1, 1});
+        btnSwap->setEnabled(!busy_);
+        btnSwap->setToolTip("Swap Left and Right folders");
+        btnSwap->onClick = [this, i]() {
+            app_.post([this, i]() {
+                if (onSwapFolderPair) onSwapFolderPair(i);
+            });
+        };
+        pw.btnSwap = btnSwap.get();
+        rowGrid->addChild(std::move(btnSwap));
 
         // Col 4: Right path field
         auto txtRight = std::make_unique<velo::TextBox>(pairs_[i].right);
@@ -1538,6 +1597,10 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
         btnFilterExcluded_->setChecked(filters.showExcluded);
         btnFilterExcluded_->setText("Excluded (" + std::to_string(stats.countExcluded) + ")");
     }
+    if (btnFilterEqual_) {
+        btnFilterEqual_->setChecked(filters.showEqual);
+        btnFilterEqual_->setText("Equal (" + std::to_string(stats.countEqual) + ")");
+    }
     if (lblStats_) {
         std::ostringstream oss;
         oss << stats.activeItems << " / " << stats.totalItems << " items  |  Transfer: "
@@ -1551,8 +1614,12 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
     if (lblFooterCenter_) {
         if (stats.hasCompared) {
             std::ostringstream mid;
-            mid << "Showing " << stats.visibleRows << (stats.visibleRows == 1 ? " row" : " rows")
-                << (stats.foundArchives ? "  |  Archive active" : "  |  First sync");
+            if (stats.totalRows > stats.visibleRows) {
+                mid << "Showing " << stats.visibleRows << " of " << stats.totalRows << " rows";
+            } else {
+                mid << "Showing " << stats.visibleRows << (stats.visibleRows == 1 ? " row" : " rows");
+            }
+            mid << (stats.foundArchives ? "  |  Archive active" : "  |  First sync");
             lblFooterCenter_->setText(mid.str());
         } else {
             lblFooterCenter_->setText("");
@@ -1606,6 +1673,7 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
         setEn(pw.txtLeft, !caps.busy);
         setEn(pw.txtRight, !caps.busy);
         setEn(pw.btnBrowseL, !caps.busy);
+        setEn(pw.btnSwap, !caps.busy);
         setEn(pw.btnBrowseR, !caps.busy);
         setEn(pw.btnPair, !caps.busy);
     }

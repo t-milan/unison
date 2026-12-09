@@ -140,12 +140,23 @@ struct SyncSummary {
     int64_t totalBytes   = 0;
 };
 
+struct EqualItem {
+    int pairIndex = 0;
+    std::string path;
+    std::string type; // "file", "symlink"
+    int64_t sizeBytes = 0;
+    double mtime      = 0.0;
+};
+
 struct ScanResult {
     std::vector<ReconItem> items;
     SyncSummary summary;
     bool anyEqualUpdates = false;
     std::vector<std::string> dangerousPaths;
     bool foundArchives = true;
+    std::vector<EqualItem> equalItems;
+    int equalCount     = 0;
+    int64_t equalBytes = 0;
 };
 
 struct DirectionResult {
