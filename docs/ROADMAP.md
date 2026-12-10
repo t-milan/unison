@@ -104,7 +104,9 @@ Goal: Eliminate syscall amplification, redundant hashing/I/O, algorithmic UI/IPC
 - [ ] Compute BLAKE3 inline during local copy and remote receive to eliminate the separate `paranoidCheck` full-file re-read pass (`copy.ml`, `transfer.ml`)
 - [ ] Add a fast C-side NTFS local copy+hash path with larger buffers (256 KiB–1 MiB), `FILE_FLAG_SEQUENTIAL_SCAN`, pre-allocated file size, and runtime lock release (`copy_stubs.c`, `copy.ml`)
 - [ ] Optimize `Umarshal`: hoist `rec1` combinators, eliminate per-primitive `Bytes.create` allocations, single-pass `marshal_to_bytearray`, bulk `int32bigarray` marshaling, O(k) sorted `NameMap` load, and remove hex formatting in `checkArchive` (`umarshal.ml`, `update.ml`)
-- [ ] Avoid `NameMap.mapii` full-tree rebuild-and-discard on unchanged directories (`update.ml`)
+- [x] Avoid `NameMap.mapii` full-tree rebuild-and-discard on unchanged directories (`update.ml`)
+  - Both directory scan paths start with the archived child map and replace entries as changes are found. A case-only rename replaces the stored key so the archive retains the filesystem spelling.
+  - The Windows SSD benchmark on 2026-12-11 compared the intermediate patch-list implementation with direct updates. Both already reused unchanged maps. Warm comparison of 2,008 files took 251.4 ms with patch lists and 293.8 ms with direct updates. Comparison after 104 changes took 235.5 ms and 240.5 ms respectively. Both runs found the expected item counts and finished with zero transfer failures. One run per version leaves the timing difference unresolved.
 - [ ] Support multiple concurrent sessions in `Uiipc` so multi-pair GUI syncs reuse already-scanned sessions instead of double-scanning (`uiipc.ml`, `gui/src/SyncPresenter.cpp`)
 
 ### Phase 4.3 — Architectural Wins (Batched Win32 Enumeration, Multicore Domains, 1-RTT Small-File RPC)

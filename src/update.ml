@@ -1927,7 +1927,7 @@ let rec buildUpdateChildren
       (None, [], false, false)
     end else begin
       let updates = ref [] in
-      let archUpdated = ref false in
+      let children = ref archChi in
       let handleChild nm archive =
         let path' = Path.child path nm in
         debugverbose (fun () -> Util.msg
@@ -1938,8 +1938,7 @@ let rec buildUpdateChildren
              reach this point for files that exists on the filesystem
              ([hasIgnoredChildren] below would have been true). *)
           debugignore (fun()->Util.msg "buildUpdateChildren: ignoring path %s\n"
-                                (Path.toString path'));
-          archive
+                                (Path.toString path'))
         end else begin
           showStatus scanInfo path';
           let (arch,uiChild) =
@@ -1947,20 +1946,22 @@ let rec buildUpdateChildren
           if uiChild <> NoUpdates then
             updates := (nm, uiChild) :: !updates;
           match arch with
-            None      -> archive
-          | Some arch -> archUpdated := true; arch
+            None      -> ()
+          | Some arch -> children := NameMap.add nm arch !children
         end in
-      let newChi = NameMap.mapi handleChild archChi in
+      NameMap.iter handleChild archChi;
+      let newChiOpt =
+        if !children == archChi then None else Some !children
+      in
       (* The Recon module relies on the updates to be sorted *)
-      ((if !archUpdated then Some newChi else None),
-       List.rev !updates, false, false)
+      (newChiOpt, List.rev !updates, false, false)
     end
   end else
   let curChildren = ref (getChildren fspath path) in
   let emptied = not (NameMap.is_empty archChi) && !curChildren = [] in
   let hasIgnoredChildren = ref false in
   let updates = ref [] in
-  let archUpdated = ref false in
+  let children = ref archChi in
   let handleChild nm archive status =
     let path' = Path.child path nm in
     if Globals.shouldIgnore path' then begin
@@ -1987,7 +1988,7 @@ let rec buildUpdateChildren
               updates := (nm, uiChild) :: !updates;
             match arch with
               None      -> archive
-            | Some arch -> archUpdated := true; arch
+            | Some arch -> arch
           end
       | `Dup ->
           let uiChild =
@@ -2015,19 +2016,25 @@ let rec buildUpdateChildren
           archive
     end
   in
+  let updateChild oldName name archive status =
+    let child = handleChild name archive status in
+    if oldName <> name then
+      children := NameMap.add name child (NameMap.remove oldName !children)
+    else if child != archive then
+      children := NameMap.add oldName child !children
+  in
   let rec matchChild nm archive =
     match !curChildren with
       [] ->
-        (nm, handleChild nm archive `Abs)
+        updateChild nm nm archive `Abs
     | (nm', st) :: rem ->
         let c = Name.compare nm nm' in
         if c < 0 then
-          (nm, handleChild nm archive `Abs)
+          updateChild nm nm archive `Abs
         else begin
           curChildren := rem;
           if c = 0 then begin
-            if nm <> nm' then archUpdated := true;
-            (nm', handleChild nm' archive st)
+            updateChild nm nm' archive st
           end else begin
             let arch = handleChild nm' NoArchive st in
             assert (arch = NoArchive);
@@ -2035,15 +2042,15 @@ let rec buildUpdateChildren
           end
         end
   in
-  let newChi = NameMap.mapii matchChild archChi in
+  NameMap.iter matchChild archChi;
   List.iter
     (fun (nm, st) ->
        let arch = handleChild nm NoArchive st in
        assert (arch = NoArchive))
     !curChildren;
+  let newChiOpt = if !children == archChi then None else Some !children in
   (* The Recon module relies on the updates to be sorted *)
-  ((if !archUpdated then Some newChi else None),
-   List.rev !updates, emptied, !hasIgnoredChildren)
+  (newChiOpt, List.rev !updates, emptied, !hasIgnoredChildren)
 
 and buildUpdateRec archive currfspath path scanInfo =
   try
