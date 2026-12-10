@@ -119,34 +119,58 @@ let newItem ri =
     | _ -> false
   in newItem1 ri || newItem2 ri
 
-(* Should these go somewhere else? *)
-let rec combineCmp = function
-    [] -> 0
-  | c::cs -> if c<>0 then c else combineCmp cs
-let invertCmp c = c * -1
+let cmp_bool_true_first b1 b2 =
+  if b1 = b2 then 0 else if b1 then -1 else 1
 
 let compareReconItems () =
   let newfirst = Prefs.read newfirst in
+  let bysize = Prefs.read bysize in
   fun ri1 ri2 ->
-    let pred p =
-      let b1 = p ri1 in let b2 = p ri2 in
-      if b1 && b2 then 0 else if b1 then -1 else if b2 then 1 else 0 in
+    let c = cmp_bool_true_first (problematic ri1) (problematic ri2) in
+    let c = if c <> 0 then c else cmp_bool_true_first (partiallyProblematic ri1) (partiallyProblematic ri2) in
+    let c = if c <> 0 then c else cmp_bool_true_first (shouldSortFirst ri1) (shouldSortFirst ri2) in
+    let c = if c <> 0 then c else cmp_bool_true_first (shouldSortLast ri2) (shouldSortLast ri1) in
+    let c = if c <> 0 || not newfirst then c else cmp_bool_true_first (newItem ri1) (newItem ri2) in
+    let c =
+      if c <> 0 || not bysize then c
+      else compare (Common.riLength ri1) (Common.riLength ri2)
+    in
     let cmp =
-      combineCmp [
-        pred problematic;
-        pred partiallyProblematic;
-        pred shouldSortFirst;
-        invertCmp (pred shouldSortLast);
-        if newfirst then pred newItem else 0;
-        (if Prefs.read bysize then
-          let l1 = Common.riLength ri1 in
-          let l2 = Common.riLength ri2 in
-          if l1<l2 then -1 else if l2<l1 then 1 else 0
-         else 0);
-        (compare (Path.toString ri1.path1) (Path.toString ri2.path1))
-      ] in
+      if c <> 0 then c
+      else String.compare (Path.toString ri1.path1) (Path.toString ri2.path1)
+    in
     dbgsort (fun() -> Util.msg "%s <= %s --> %d\n"
                (Path.toString ri1.path1) (Path.toString ri2.path1) cmp);
     cmp
 
-let sortReconItems items = List.stable_sort (compareReconItems()) items
+let sortReconItems items =
+  let newfirst = Prefs.read newfirst in
+  let bysize = Prefs.read bysize in
+  (* Precompute sort keys once per item (O(M)) instead of re-evaluating
+     Pred.test / Path.toString / Common.riLength on every O(M log M) compare. *)
+  let keyed =
+    List.map
+      (fun ri ->
+        let path_str = Path.toString ri.path1 in
+        let rank =
+          (if problematic ri then 0 else 1) lsl 4
+          lor ((if partiallyProblematic ri then 0 else 1) lsl 3)
+          lor ((if Pred.test sortfirst path_str then 0 else 1) lsl 2)
+          lor ((if Pred.test sortlast path_str then 1 else 0) lsl 1)
+          lor (if newfirst && newItem ri then 0 else 1)
+        in
+        let len = if bysize then Common.riLength ri else Uutil.Filesize.zero in
+        (rank, len, path_str, ri))
+      items
+  in
+  let sorted =
+    List.stable_sort
+      (fun (r1, l1, p1, _) (r2, l2, p2, _) ->
+        let c = Int.compare r1 r2 in
+        let c = if c <> 0 || not bysize then c else compare l1 l2 in
+        let cmp = if c <> 0 then c else String.compare p1 p2 in
+        dbgsort (fun () -> Util.msg "%s <= %s --> %d\n" p1 p2 cmp);
+        cmp)
+      keyed
+  in
+  List.map (fun (_, _, _, ri) -> ri) sorted

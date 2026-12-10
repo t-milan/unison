@@ -82,6 +82,13 @@ struct Value {
         return it == obj.end() ? nullptr : &it->second;
     }
 
+    Value* get(const std::string& key) {
+        if (!isObject()) return nullptr;
+        auto& obj = std::get<Object>(data);
+        auto it   = obj.find(key);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+
     bool operator==(const Value& o) const { return data == o.data; }
     bool operator!=(const Value& o) const { return !(*this == o); }
 };

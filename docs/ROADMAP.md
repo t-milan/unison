@@ -82,3 +82,32 @@ Goal: Replace legacy 1999–2008 internals with modern cryptography, I/O, and mo
 - [x] Replace obsolete `ubase` stdlib forks (`Safelist`, `MyMap`, `Rx`, `Uarg`) with modern OCaml 5 stdlib (`List`, `Map.Make`) + `re` ([ADR-0008](adr/0008-retire-ubase-stdlib-forks.md))
 - [x] Eliminate process-global mutable state (`Prefs`, `Update`, `Xferhint`, `Fpcache`, `Remote`, `Globals`, `Abort`, `Recon`, `Moves`, `Copy`, `Pred` cache) in favor of explicit `Context.t` / `Prefs.Config.t` contexts backed by OCaml 5 `Domain.DLS` + `Atomic`, wired into `Uiipc` and `Remote` server sessions ([ADR-0010](adr/0010-explicit-session-context.md))
 - [ ] Harden or replace `-socket` mode with authenticated/encrypted transport and server-side root allowlisting
+
+---
+
+## Phase 4 — Comparison, Sync & UI Performance Optimization
+
+Goal: Eliminate syscall amplification, redundant hashing/I/O, algorithmic UI/IPC bottlenecks, and unlock OCaml 5 multicore parallelism built on Phase 3's `Context.t` / `Domain.DLS` isolation.
+
+### Phase 4.1 — Quick Wins (Syscalls, CPU Churn, IPC & UI Scaling) *(Completed)*
+- [x] Drop redundant `GetFileInformationByHandle` call in `win_stat` when `NtQueryInformationFile` succeeds (`system_win_stubs.c`) and skip redundant second directory `lstat` in `directoryCheckContentUnchanged` when `dirFastCheck` is disabled (`update.ml`)
+- [x] Cache per-root-pair `copy_file` `ENOSYS` fallback in `Copy.State` (`copy.ml`) so NTFS copies avoid two `GetVolumeInformationByHandleW` syscalls per file
+- [x] Short-circuit empty `Pred.test` before `Unicode.normalize` allocation (`pred.ml`), avoid regexes on Windows path hot paths (`fspath.ml`, `system_win.ml`), and precompute sort keys in `Sortri.sortReconItems` (`sortri.ml`)
+- [x] Add a read cursor to `Remote.grabRec` / `sendOutput` (`remote.ml`) to eliminate per-field `Bytes.blit` shifts and increase I/O buffer size to 64 KiB
+- [x] Track per-root `archiveDirty` state and skip unnecessary `commitUpdates` full-archive rewrites on clean 0-change runs when archives are unmodified (`update.ml`)
+- [x] Fix `Uiipc` sync progress throttle bypass, buffer `item_done` flushes, fix `stdin_buf` scanning, and remove `collect_equal_items` / `collect_archive_children` redundant sorts & subtree re-walks (`uiipc.ml`)
+- [x] Fix `EngineProcess::readerLoop` $O(L^2)$ newline scan, increase pipe/read buffer to 64 KiB, move parsed JSON instead of deep-copying, and parse `ScanResult` / `DirectionResult` off the UI thread (`gui/src/EngineProcess.cpp`, `gui/src/Json.h`)
+- [x] Fix `SyncPresenter::onItemDone` $O(N^2 \log N)$ `rebuildVisibleRows()` loop to update rows in place via `VeloSyncView::updateRow`, fix $O(G \cdot N)$ folder-header aggregation, and eliminate comparator string allocations (`gui/src/SyncPresenter.cpp`, `gui/src/SyncPresenter.h`)
+
+### Phase 4.2 — Medium Lifts (SIMD BLAKE3, Single-Pass Copy, Umarshal, Multi-Session IPC)
+- [ ] Upgrade `src/blake3_stubs.c` with multi-chunk SSE4.1/AVX2 SIMD + runtime CPUID dispatch and fd-level hashing with `caml_release_runtime_system()` (zero external deps, per ADR-0006)
+- [ ] Compute BLAKE3 inline during local copy and remote receive to eliminate the separate `paranoidCheck` full-file re-read pass (`copy.ml`, `transfer.ml`)
+- [ ] Add a fast C-side NTFS local copy+hash path with larger buffers (256 KiB–1 MiB), `FILE_FLAG_SEQUENTIAL_SCAN`, pre-allocated file size, and runtime lock release (`copy_stubs.c`, `copy.ml`)
+- [ ] Optimize `Umarshal`: hoist `rec1` combinators, eliminate per-primitive `Bytes.create` allocations, single-pass `marshal_to_bytearray`, bulk `int32bigarray` marshaling, O(k) sorted `NameMap` load, and remove hex formatting in `checkArchive` (`umarshal.ml`, `update.ml`)
+- [ ] Avoid `NameMap.mapii` full-tree rebuild-and-discard on unchanged directories (`update.ml`)
+- [ ] Support multiple concurrent sessions in `Uiipc` so multi-pair GUI syncs reuse already-scanned sessions instead of double-scanning (`uiipc.ml`, `gui/src/SyncPresenter.cpp`)
+
+### Phase 4.3 — Architectural Wins (Batched Win32 Enumeration, Multicore Domains, 1-RTT Small-File RPC)
+- [ ] Implement batched Windows directory enumeration via `NtQueryDirectoryFile` (`FileIdFullDirectoryInformation`) to retrieve name, attributes, size, mtime, `ChangeTime`, 64-bit `FileId`, and reparse tag without per-file `CreateFileW` (`system_win_stubs.c`, `update.ml`)
+- [ ] Introduce an OCaml 5 `Domain` worker pool (leveraging `Context.t` / `Domain.DLS`) for parallel local-root scanning, parallel cold BLAKE3 hashing, and concurrent local-to-local file copies (`update.ml`, `transport.ml`, `copy.ml`)
+- [ ] Add a 1-RTT inline RPC fast path for small remote files (≤ 64 KiB) and tune rsync threshold / transfer buffers (`files.ml`, `copy.ml`, `transfer.ml`)

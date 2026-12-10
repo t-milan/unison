@@ -202,18 +202,36 @@ let extern_associated_strings p =
 (********************************************************************)
 
 let test p s =
-  let c = recompile_if_needed p in
-  let res = Re.execp c.compiled ((Case.ops())#normalizeMatchedString s) in
-  debug (fun() -> Util.msg "%s '%s' = %b\n" p.name s res);
-  res
+  if p.default = [] && Prefs.read p.pref = [] then
+    false
+  else begin
+    let c = recompile_if_needed p in
+    let res = Re.execp c.compiled ((Case.ops())#normalizeMatchedString s) in
+    debug (fun() -> Util.msg "%s '%s' = %b\n" p.name s res);
+    res
+  end
 
 let assoc p s =
-  let c = recompile_if_needed p in
-  let s = (Case.ops())#normalizeMatchedString s in
-  snd (List.find (fun (re,_) -> Re.execp re s) c.associated_strings)
+  if p.default = [] && Prefs.read p.pref = [] then
+    raise Not_found
+  else begin
+    let c = recompile_if_needed p in
+    match c.associated_strings with
+    | [] -> raise Not_found
+    | assoc_list ->
+        let s = (Case.ops())#normalizeMatchedString s in
+        snd (List.find (fun (re,_) -> Re.execp re s) assoc_list)
+  end
 
 let assoc_all p s =
-  let c = recompile_if_needed p in
-  let s = (Case.ops())#normalizeMatchedString s in
-  List.map snd
-    (List.filter (fun (re,_) -> Re.execp re s) c.associated_strings)
+  if p.default = [] && Prefs.read p.pref = [] then
+    []
+  else begin
+    let c = recompile_if_needed p in
+    match c.associated_strings with
+    | [] -> []
+    | assoc_list ->
+        let s = (Case.ops())#normalizeMatchedString s in
+        List.map snd
+          (List.filter (fun (re,_) -> Re.execp re s) assoc_list)
+  end

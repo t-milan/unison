@@ -3,8 +3,10 @@
 #include "IEngineClient.h"
 #include "ISyncView.h"
 
+#include <cstdint>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -87,7 +89,14 @@ private:
         std::optional<size_t> allIdx;
         std::string syntheticFolderKey;
         std::string relPath;
+        int indentDepth = 0;
+        bool isSubItem  = false;
     };
+
+    static uint64_t itemLookupKey(int pairIndex, int engineIndex) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(pairIndex)) << 32) |
+               static_cast<uint32_t>(engineIndex);
+    }
 
     IEngineClient& engine_;
     ISyncView& view_;
@@ -112,6 +121,8 @@ private:
     int64_t equalBytes_ = 0;
     std::vector<size_t> visibleToAll_;
     std::vector<VisibleRowRef> visibleRowRefs_;
+    std::unordered_map<uint64_t, size_t> itemIndexMap_;
+    std::unordered_map<size_t, std::vector<size_t>> allIdxToVisRows_;
     std::vector<size_t> selectedVisibleRows_;
     std::map<std::pair<int, std::string>, std::string> prevDirBeforeSkip_;
     std::map<std::pair<int, std::string>, std::string> multiPairOverrides_;

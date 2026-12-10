@@ -59,11 +59,14 @@ public:
 private:
     struct PendingCall {
         std::function<void(const json::Value&)> onResult;
+        std::function<void(json::Value&&)> onResultWorker;
         ErrorFn onError;
     };
 
     void sendRequest(const std::string& method, json::Object params,
                      std::function<void(const json::Value&)> onResult, ErrorFn onErr);
+    void sendRequestWorker(const std::string& method, json::Object params,
+                           std::function<void(json::Value&&)> onResultWorker, ErrorFn onErr);
     bool writeLine(const std::string& line);
     void readerLoop();
 #ifdef _WIN32

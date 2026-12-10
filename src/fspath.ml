@@ -47,11 +47,24 @@ let winRootRe =
     (Re.whole_string
        (Re.Posix.re ~opts:[`NoSub]
           "(([a-zA-Z]:)?/|//[^?/]+/[^/]+/|//[?]/[Uu][Nn][Cc]/[^/]+/[^/]+/)|//[?]/([^Uu][^/]*|[Uu]|[Uu][^Nn][^/]*|[Uu][Nn]|[Uu][Nn][^Cc][^/]*|[Uu][Nn][Cc][^/]+)/"))
-(* FIX I think we could just check the last character of [d]. *)
+let is_ascii_alpha c =
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
 let isRootDir d =
 (* We assume all path separators are slashes in d                            *)
-  d="/" ||
-  (winStylePaths && Re.execp winRootRe d)
+  let len = String.length d in
+  if len = 0 || String.unsafe_get d (len - 1) <> '/' then
+    false
+  else if len = 1 then
+    true
+  else if not winStylePaths then
+    false
+  else if len = 3 && String.unsafe_get d 1 = ':' && is_ascii_alpha (String.unsafe_get d 0) then
+    true
+  else if len >= 4 && String.unsafe_get d 0 = '/' && String.unsafe_get d 1 = '/' then
+    Re.execp winRootRe d
+  else
+    false
 (* Here, backslashes are allowed as path separators in Windows               *)
 let isRootDirLocalString d =
   let d =

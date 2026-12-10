@@ -161,6 +161,7 @@ module State = struct
     archiveInfoCache : (string, Unix.LargeFile.stats option) Hashtbl.t;
     archiveCache : (string, archive) Hashtbl.t;
     archivePropCache : (string, Proplist.t) Hashtbl.t;
+    archiveDirty : (string, bool) Hashtbl.t;
     heldLocks : (string, bool) Hashtbl.t;
     mutable locked : bool;
     mutable fileLength : int;
@@ -173,6 +174,7 @@ module State = struct
     archiveInfoCache = Hashtbl.create 7;
     archiveCache = Hashtbl.create 7;
     archivePropCache = Hashtbl.create 7;
+    archiveDirty = Hashtbl.create 7;
     heldLocks = Hashtbl.create 4;
     locked = false;
     fileLength = 0;
@@ -199,6 +201,7 @@ module State = struct
     Hashtbl.clear st.archiveInfoCache;
     Hashtbl.clear st.archiveCache;
     Hashtbl.clear st.archivePropCache;
+    Hashtbl.clear st.archiveDirty;
     st.fileLength <- 0;
     st.t0 <- 0.;
     Hashtbl.clear st.previousFindOptions
@@ -713,7 +716,9 @@ let postCommitArchiveLocal (fspath,())
        System.rename ftmp fto;
        System.fsync_dir (Filename.dirname fto);
        let arcFspath = Util.fileInUnisonDir toname in
-       Hashtbl.replace (State.current ()).archiveInfoCache thisRoot (getArchiveInfo arcFspath)))
+       let st = State.current () in
+       Hashtbl.replace st.archiveInfoCache thisRoot (getArchiveInfo arcFspath);
+       Hashtbl.replace st.archiveDirty thisRoot false))
 
 (* [postCommitArchiveOnRoot root v] invokes [postCommitArchive fspath v] on
    the server, where [fspath] is the path to root on the server *)
@@ -733,7 +738,14 @@ let getArchive (thisRoot: string): archive =
 let setArchiveLocal (thisRoot: string) (archive: archive) =
   (* Also this: *)
   debug (fun () -> Printf.eprintf "Setting archive for %s\n" thisRoot);
-  Hashtbl.replace (State.current ()).archiveCache thisRoot archive
+  let st = State.current () in
+  let changed =
+    match Hashtbl.find_opt st.archiveCache thisRoot with
+    | Some prev -> prev != archive
+    | None -> true
+  in
+  Hashtbl.replace st.archiveCache thisRoot archive;
+  if changed then Hashtbl.replace st.archiveDirty thisRoot true
 
 (* Retrieve an archive property list from the cache *)
 let getArchiveProps (thisRoot: string): Proplist.t =
@@ -741,7 +753,15 @@ let getArchiveProps (thisRoot: string): Proplist.t =
 
 (* Update the property list cache. *)
 let setArchivePropsLocal (thisRoot: string) (props: Proplist.t) =
-  Hashtbl.replace (State.current ()).archivePropCache thisRoot props
+  let st = State.current () in
+  let changed =
+    match Hashtbl.find_opt st.archivePropCache thisRoot with
+    | Some prev ->
+        prev != props && not (try prev = props with Invalid_argument _ -> false)
+    | None -> true
+  in
+  Hashtbl.replace st.archivePropCache thisRoot props;
+  if changed then Hashtbl.replace st.archiveDirty thisRoot true
 
 let fileUnchanged oldInfo newInfo =
   match oldInfo, newInfo with
@@ -986,7 +1006,9 @@ let setArchiveData thisRoot fspath (arch, hash, magic, properties) info =
   setArchiveLocal thisRoot arch;
   setArchivePropsLocal thisRoot properties;
   internArchivePropsdata properties;
-  Hashtbl.replace (State.current ()).archiveInfoCache thisRoot info;
+  let st = State.current () in
+  Hashtbl.replace st.archiveInfoCache thisRoot info;
+  Hashtbl.replace st.archiveDirty thisRoot (archMode <> curMode);
   if archMode <> curMode then populateCacheFromArchive fspath arch;
   Lwt.return (Some (hash, magic))
 
@@ -995,7 +1017,9 @@ let clearArchiveData thisRoot =
   setArchivePropsLocal thisRoot
     (Proplist.add caseKey (Case.ops ())#modeDesc Proplist.empty);
   internArchivePropsdata Proplist.empty;
-  Hashtbl.remove (State.current ()).archiveInfoCache thisRoot;
+  let st = State.current () in
+  Hashtbl.remove st.archiveInfoCache thisRoot;
+  Hashtbl.replace st.archiveDirty thisRoot true;
   Lwt.return (Some ("", ""))
 
 (* Load (main) root archive and cache it on the given server *)
@@ -1664,7 +1688,9 @@ let rec noChildChange childUpdates =
    the archive *)
 let directoryCheckContentUnchanged
       currfspath path info archDesc childUpdates scanInfo =
-  if
+  if not scanInfo.dirFastCheck then
+    Props.setDirChangeFlag archDesc Props.changedDirStamp 0
+  else if
     noChildChange childUpdates
       &&
     let (info', dataUnchanged, ressUnchanged) =
@@ -2694,6 +2720,10 @@ let mergePropsdataOnRoot =
   Remote.registerRootCmd "propsdata" Props.Data.m Props.Data.m
   (fun (fspath, propsdata) ->
      Props.Data.merge propsdata;
+     if Props.Data.enabled () then begin
+       let (_, thisRoot) = archiveName fspath MainArch in
+       Hashtbl.replace (State.current ()).archiveDirty thisRoot true
+     end;
      Lwt.return (Props.Data.extern `New))
 
 let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
@@ -2814,12 +2844,30 @@ let prepareCommitOnRoot =
      Umarshal.string Umarshal.(option string)
      prepareCommitLocal
 
+let isArchiveDirtyLocal (fspath, ()) =
+  let (_, thisRoot) = archiveName fspath MainArch in
+  let dirty =
+    match Hashtbl.find_opt (State.current ()).archiveDirty thisRoot with
+    | Some d -> d
+    | None -> true
+  in
+  Lwt.return dirty
+
+let isArchiveDirtyOnRoot =
+  Remote.registerRootCmd "isArchiveDirty" Umarshal.unit Umarshal.bool
+    isArchiveDirtyLocal
+
 (* To really commit, first prepare (write to scratch arch.), then make sure
    the checksum on all archives are equal, finally flip scratch to main.  In
    the event of checksum mismatch, dump archives on all roots and fail *)
 let commitUpdates () =
   Lwt_main.run
-    (debug (fun() -> Util.msg "Updating archives\n");
+    (Globals.allRootsMap (fun r -> isArchiveDirtyOnRoot r ()) >>= fun dirties ->
+     if foundArchives () && List.for_all not dirties then begin
+       debug (fun () -> Util.msg "Archives unchanged; skipping commit\n");
+       unlockArchives ()
+     end else begin
+     debug (fun() -> Util.msg "Updating archives\n");
      lockArchives () >>= (fun () ->
      Remote.Thread.unwindProtect
        (fun () ->
@@ -2862,7 +2910,8 @@ let commitUpdates () =
                    ))))
           end))
        (fun _ -> unlockArchives ()) >>= (fun () ->
-     unlockArchives ())))
+     unlockArchives ()))
+     end)
 
 (*****************************************************************************)
 (*                            MARKING UPDATES                                *)

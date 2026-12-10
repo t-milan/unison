@@ -19,16 +19,27 @@ let setup_ipc_channels () =
   ipc_out_ref := Some ch;
   Trace.sendLogMsgsToStderr := true
 
-let send_json (v : Json.t) =
+let send_json_buffered (v : Json.t) =
   match !ipc_out_ref with
   | None -> ()
   | Some ch ->
       output_string ch (Json.to_string v);
-      output_char ch '\n';
-      flush ch
+      output_char ch '\n'
+
+let flush_ipc () =
+  match !ipc_out_ref with
+  | None -> ()
+  | Some ch -> flush ch
+
+let send_json (v : Json.t) =
+  send_json_buffered v;
+  flush_ipc ()
 
 let emit_event name data =
   send_json (Json.Object [("event", Json.string name); ("data", data)])
+
+let emit_event_buffered name data =
+  send_json_buffered (Json.Object [("event", Json.string name); ("data", data)])
 
 let send_result id result =
   send_json (Json.Object [("id", id); ("result", result)])
@@ -45,30 +56,45 @@ let send_error id code message =
 
 (* Line-buffered raw FD stdin reader so non-blocking PeekNamedPipe/select
    stays in sync with already-read bytes. *)
-let stdin_buf = Buffer.create 4096
+let stdin_buf = Buffer.create 65536
+let stdin_scan_pos = ref 0
+let stdin_read_tmp = Bytes.create 65536
 let stdin_eof = ref false
 
 let pop_line_from_buf () =
-  let s = Buffer.contents stdin_buf in
-  match String.index_opt s '\n' with
-  | None -> None
-  | Some idx ->
-      let raw = String.sub s 0 idx in
-      let line =
-        if String.length raw > 0 && raw.[String.length raw - 1] = '\r' then
-          String.sub raw 0 (String.length raw - 1)
-        else raw
+  let len = Buffer.length stdin_buf in
+  if !stdin_scan_pos >= len then None
+  else
+    let rec find_nl i =
+      if i >= len then -1
+      else if Buffer.nth stdin_buf i = '\n' then i
+      else find_nl (i + 1)
+    in
+    let idx = find_nl !stdin_scan_pos in
+    if idx < 0 then (
+      stdin_scan_pos := len;
+      None)
+    else begin
+      let line_len =
+        if idx > 0 && Buffer.nth stdin_buf (idx - 1) = '\r' then idx - 1 else idx
       in
+      let line = Buffer.sub stdin_buf 0 line_len in
       let rest_start = idx + 1 in
-      let rest_len = String.length s - rest_start in
-      Buffer.clear stdin_buf;
-      if rest_len > 0 then Buffer.add_substring stdin_buf s rest_start rest_len;
+      let rest_len = len - rest_start in
+      if rest_len = 0 then
+        Buffer.clear stdin_buf
+      else begin
+        let rest = Buffer.sub stdin_buf rest_start rest_len in
+        Buffer.clear stdin_buf;
+        Buffer.add_string stdin_buf rest
+      end;
+      stdin_scan_pos := 0;
       Some line
+    end
 
 let read_more_stdin () =
-  let tmp = Bytes.create 4096 in
   let rec do_read () =
-    try Unix.read Unix.stdin tmp 0 4096
+    try Unix.read Unix.stdin stdin_read_tmp 0 (Bytes.length stdin_read_tmp)
     with Unix.Unix_error (Unix.EINTR, _, _) -> do_read ()
   in
   let n = do_read () in
@@ -76,7 +102,7 @@ let read_more_stdin () =
     stdin_eof := true;
     false)
   else (
-    Buffer.add_subbytes stdin_buf tmp 0 n;
+    Buffer.add_subbytes stdin_buf stdin_read_tmp 0 n;
     true)
 
 let rec read_line_blocking () =
@@ -130,25 +156,40 @@ let mtime_json desc =
 
 let rec collect_ui_children ~budget ~truncated kids =
   let acc = ref [] in
+  let total_cnt = ref 0 in
+  let total_sz = ref 0L in
   List.iter
     (fun (nm, child_ui) ->
-      if !budget <= 0 then incr truncated
-      else
+      if !budget <= 0 then begin
+        incr truncated;
+        let cnt, sz = Update.updateSize Path.empty child_ui in
+        total_cnt := !total_cnt + cnt;
+        total_sz := Int64.add !total_sz (Uutil.Filesize.toInt64 sz)
+      end else
         match child_ui with
-        | Updates (File (desc, _), _) ->
+        | Updates (File (desc, cont), _) ->
             decr budget;
-            let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+            let data_sz = Uutil.Filesize.toInt64 (Props.length desc) in
+            let ress_sz =
+              match cont with
+              | ContentsUpdated (_, _, ress) ->
+                  Uutil.Filesize.toInt64 (Osx.ressLength ress)
+              | ContentsSame -> 0L
+            in
+            incr total_cnt;
+            total_sz := Int64.add !total_sz (Int64.add data_sz ress_sz);
             acc :=
               Json.Object
                 [
                   ("name", Json.string (Name.toString nm));
                   ("type", Json.string "file");
-                  ("size_bytes", Json.int64 sz);
+                  ("size_bytes", Json.int64 data_sz);
                   ("mtime", mtime_json desc);
                 ]
               :: !acc
         | Updates (Symlink _, _) ->
             decr budget;
+            incr total_cnt;
             acc :=
               Json.Object
                 [
@@ -160,14 +201,18 @@ let rec collect_ui_children ~budget ~truncated kids =
               :: !acc
         | Updates (Dir (desc, subkids, _, _), _) ->
             decr budget;
-            let sub_json = collect_ui_children ~budget ~truncated subkids in
-            let item_cnt, total_sz = Update.updateSize Path.empty child_ui in
+            let sub_json, sub_cnt, sub_sz =
+              collect_ui_children ~budget ~truncated subkids
+            in
+            let item_cnt = 1 + sub_cnt in
+            total_cnt := !total_cnt + item_cnt;
+            total_sz := Int64.add !total_sz sub_sz;
             acc :=
               Json.Object
                 [
                   ("name", Json.string (Name.toString nm));
                   ("type", Json.string "dir");
-                  ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 total_sz));
+                  ("size_bytes", Json.int64 sub_sz);
                   ("item_count", Json.int item_cnt);
                   ("mtime", mtime_json desc);
                   ("children", Json.Array sub_json);
@@ -175,7 +220,7 @@ let rec collect_ui_children ~budget ~truncated kids =
               :: !acc
         | _ -> ())
     kids;
-  List.rev !acc
+  (List.rev !acc, !total_cnt, !total_sz)
 
 let rec archive_stats = function
   | Update.ArchiveFile (desc, _, _, _) -> (1, Uutil.Filesize.toInt64 (Props.length desc))
@@ -189,21 +234,26 @@ let rec archive_stats = function
   | Update.NoArchive -> (0, 0L)
 
 let rec collect_archive_children ~budget ~truncated prefix cmap =
-  let entries =
-    Update.NameMap.fold (fun nm sub acc -> (nm, sub) :: acc) cmap []
-    |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
-  in
   let acc = ref [] in
-  List.iter
-    (fun (nm, sub) ->
+  let total_cnt = ref 0 in
+  let total_sz = ref 0L in
+  (* Update.NameMap is Map.Make(Name), already ordered by Name.compare. *)
+  Update.NameMap.iter
+    (fun nm sub ->
       let child_path = Path.child prefix nm in
       if Globals.shouldIgnore child_path then ()
-      else if !budget <= 0 then incr truncated
-      else
+      else if !budget <= 0 then begin
+        incr truncated;
+        let sc, ss = archive_stats sub in
+        total_cnt := !total_cnt + sc;
+        total_sz := Int64.add !total_sz ss
+      end else
         match sub with
         | Update.ArchiveFile (desc, _, _, _) ->
             decr budget;
             let sz = Uutil.Filesize.toInt64 (Props.length desc) in
+            incr total_cnt;
+            total_sz := Int64.add !total_sz sz;
             acc :=
               Json.Object
                 [
@@ -215,6 +265,7 @@ let rec collect_archive_children ~budget ~truncated prefix cmap =
               :: !acc
         | Update.ArchiveSymlink _ ->
             decr budget;
+            incr total_cnt;
             acc :=
               Json.Object
                 [
@@ -226,22 +277,26 @@ let rec collect_archive_children ~budget ~truncated prefix cmap =
               :: !acc
         | Update.ArchiveDir (desc, submap) ->
             decr budget;
-            let sub_json = collect_archive_children ~budget ~truncated child_path submap in
-            let item_cnt, total_sz = archive_stats sub in
+            let sub_json, sub_cnt, sub_sz =
+              collect_archive_children ~budget ~truncated child_path submap
+            in
+            let item_cnt = 1 + sub_cnt in
+            total_cnt := !total_cnt + item_cnt;
+            total_sz := Int64.add !total_sz sub_sz;
             acc :=
               Json.Object
                 [
                   ("name", Json.string (Name.toString nm));
                   ("type", Json.string "dir");
-                  ("size_bytes", Json.int64 total_sz);
+                  ("size_bytes", Json.int64 sub_sz);
                   ("item_count", Json.int item_cnt);
                   ("mtime", mtime_json desc);
                   ("children", Json.Array sub_json);
                 ]
               :: !acc
         | Update.NoArchive -> ())
-    entries;
-  List.rev !acc
+    cmap;
+  (List.rev !acc, !total_cnt, !total_sz)
 
 let replica_content_to_json ~budget path rc errors =
   let status_str, moved_path = status_to_string_and_moved rc.status in
@@ -256,12 +311,16 @@ let replica_content_to_json ~budget path rc errors =
     else
       match rc.ui with
       | Updates (Dir (_, kids, _, _), _) ->
-          collect_ui_children ~budget ~truncated kids
+          let cs, _, _ = collect_ui_children ~budget ~truncated kids in
+          cs
       | NoUpdates -> (
           try
             match Update.getSubArchiveLocal path with
             | Update.ArchiveDir (_, cmap) ->
-                collect_archive_children ~budget ~truncated path cmap
+                let cs, _, _ =
+                  collect_archive_children ~budget ~truncated path cmap
+                in
+                cs
             | _ -> []
           with _ -> [])
       | _ -> []
@@ -1137,12 +1196,9 @@ let collect_equal_items items_arr =
   let budget = ref 5000 in
   let acc = ref [] in
   let rec walk prefix cmap =
-    let entries =
-      Update.NameMap.fold (fun nm sub lst -> (nm, sub) :: lst) cmap []
-      |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
-    in
-    List.iter
-      (fun (nm, sub) ->
+    (* Update.NameMap is Map.Make(Name), already ordered by Name.compare. *)
+    Update.NameMap.iter
+      (fun nm sub ->
         let name_str = Name.toString nm in
         let full = if prefix = "" then name_str else prefix ^ "/" ^ name_str in
         let full_path = Path.fromString full in
@@ -1183,7 +1239,7 @@ let collect_equal_items items_arr =
           | Update.ArchiveDir (_, submap) ->
               walk full submap
           | Update.NoArchive -> ())
-      entries
+      cmap
   in
   (try
      match Update.getSubArchiveLocal Path.empty with
@@ -1486,17 +1542,28 @@ let handle_sync params =
           ]
       end else begin
         let last_progress_t = ref 0. in
-        let last_items_done = ref (-1) in
+        let last_flush_t = ref 0. in
+        let last_abort_t = ref 0. in
+        let sent_final_progress = ref false in
+        let maybe_poll_abort now =
+          if now -. !last_abort_t >= 0.05 then begin
+            last_abort_t := now;
+            poll_abort_during_sync ()
+          end
+        in
         let on_progress (ev : Uicommon.Session.progress_event) =
-          poll_abort_during_sync ();
           let now = Unix.gettimeofday () in
-          if
-            now -. !last_progress_t >= 0.05
-            || !last_items_done <> ev.total_items_transferred
-            || ev.percent >= 100.
-          then begin
+          maybe_poll_abort now;
+          let is_final =
+            not !sent_final_progress
+            && (ev.percent >= 100.
+                || (ev.total_items_to_transfer > 0
+                    && ev.total_items_transferred >= ev.total_items_to_transfer))
+          in
+          if now -. !last_progress_t >= 0.05 || is_final then begin
             last_progress_t := now;
-            last_items_done := ev.total_items_transferred;
+            last_flush_t := now;
+            if is_final then sent_final_progress := true;
             emit_event "transfer_progress"
               (Json.Object
                  [
@@ -1519,17 +1586,24 @@ let handle_sync params =
         in
         let on_item_done = function
           | Uicommon.Session.ItemSucceeded { index; path; partial } ->
-              poll_abort_during_sync ();
-              emit_event "item_done"
+              let now = Unix.gettimeofday () in
+              maybe_poll_abort now;
+              emit_event_buffered "item_done"
                 (Json.Object
                    [
                      ("index", Json.int index);
                      ("path", Json.string (Path.toString path));
                      ("status", Json.string (if partial then "partial" else "ok"));
                      ("error", Json.Null);
-                   ])
+                   ]);
+              if now -. !last_flush_t >= 0.05 then begin
+                last_flush_t := now;
+                flush_ipc ()
+              end
           | Uicommon.Session.ItemFailed { index; path; error } ->
-              poll_abort_during_sync ();
+              let now = Unix.gettimeofday () in
+              maybe_poll_abort now;
+              last_flush_t := now;
               emit_event "item_done"
                 (Json.Object
                    [
@@ -1557,6 +1631,7 @@ let handle_sync params =
         let res =
           Fun.protect
             ~finally:(fun () ->
+              flush_ipc ();
               (try Uicommon.Session.unlock_archives () with _ -> ());
               current_state := Open { profile = s.profile; ctx = s.ctx })
             (fun () ->

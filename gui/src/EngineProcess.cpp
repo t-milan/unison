@@ -278,11 +278,12 @@ bool EngineProcess::start(std::string& errorOut) {
 
     HANDLE childStdinR = nullptr, childStdinW = nullptr;
     HANDLE childStdoutR = nullptr, childStdoutW = nullptr;
-    if (!CreatePipe(&childStdinR, &childStdinW, &sa, 0)) {
+    constexpr DWORD kPipeBufferBytes = 65536;
+    if (!CreatePipe(&childStdinR, &childStdinW, &sa, kPipeBufferBytes)) {
         errorOut = "CreatePipe(stdin) failed";
         return false;
     }
-    if (!CreatePipe(&childStdoutR, &childStdoutW, &sa, 0)) {
+    if (!CreatePipe(&childStdoutR, &childStdoutW, &sa, kPipeBufferBytes)) {
         CloseHandle(childStdinR);
         CloseHandle(childStdinW);
         errorOut = "CreatePipe(stdout) failed";
@@ -478,7 +479,42 @@ void EngineProcess::sendRequest(const std::string& method, json::Object params,
 #else
         std::lock_guard<std::mutex> lk(sync_->pendingMu);
 #endif
-        pending_[id] = PendingCall{std::move(onResult), std::move(onErr)};
+        pending_[id] = PendingCall{std::move(onResult), nullptr, std::move(onErr)};
+    }
+    json::Object req;
+    req["id"]     = id;
+    req["method"] = method;
+    req["params"] = json::Value(std::move(params));
+    if (!writeLine(json::stringify(json::Value(std::move(req))))) {
+        PendingCall call;
+        {
+#ifdef _WIN32
+            ScopedLock lk(sync_->pendingCs);
+#else
+            std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+            auto it = pending_.find(id);
+            if (it != pending_.end()) {
+                call = std::move(it->second);
+                pending_.erase(it);
+            }
+        }
+        if (call.onError) {
+            post_([err = std::move(call.onError)] { err("io_error", "Failed to write to Unison engine stdin"); });
+        }
+    }
+}
+
+void EngineProcess::sendRequestWorker(const std::string& method, json::Object params,
+                                      std::function<void(json::Value&&)> onResultWorker, ErrorFn onErr) {
+    int64_t id = nextId_.fetch_add(1);
+    {
+#ifdef _WIN32
+        ScopedLock lk(sync_->pendingCs);
+#else
+        std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+        pending_[id] = PendingCall{nullptr, std::move(onResultWorker), std::move(onErr)};
     }
     json::Object req;
     req["id"]     = id;
@@ -506,27 +542,42 @@ void EngineProcess::sendRequest(const std::string& method, json::Object params,
 
 void EngineProcess::readerLoop() {
     std::string buf;
-    char chunk[4096];
+    buf.reserve(65536);
+    std::vector<char> chunk(65536);
     while (true) {
+        size_t prevSize = buf.size();
 #ifdef _WIN32
         DWORD n = 0;
-        if (!stdoutRead_ || !ReadFile(static_cast<HANDLE>(stdoutRead_), chunk, sizeof(chunk), &n, nullptr) ||
+        if (!stdoutRead_ ||
+            !ReadFile(static_cast<HANDLE>(stdoutRead_), chunk.data(), static_cast<DWORD>(chunk.size()), &n, nullptr) ||
             n == 0) {
             break;
         }
-        buf.append(chunk, n);
+        buf.append(chunk.data(), n);
 #else
         if (stdoutRead_ < 0) break;
-        ssize_t n = read(stdoutRead_, chunk, sizeof(chunk));
+        ssize_t n = read(stdoutRead_, chunk.data(), chunk.size());
         if (n <= 0) break;
-        buf.append(chunk, static_cast<size_t>(n));
+        buf.append(chunk.data(), static_cast<size_t>(n));
 #endif
-        size_t nl = std::string::npos;
-        while ((nl = buf.find('\n')) != std::string::npos) {
-            std::string line = buf.substr(0, nl);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            buf.erase(0, nl + 1);
-            if (!line.empty()) handleLine(line);
+        size_t lineStart = 0;
+        size_t searchPos = prevSize;
+        size_t nl        = std::string::npos;
+        while ((nl = buf.find('\n', searchPos)) != std::string::npos) {
+            size_t lineLen = nl - lineStart;
+            if (lineLen > 0 && buf[nl - 1] == '\r') --lineLen;
+            if (lineLen > 0) {
+                handleLine(buf.substr(lineStart, lineLen));
+            }
+            lineStart = nl + 1;
+            searchPos = lineStart;
+        }
+        if (lineStart > 0) {
+            if (lineStart == buf.size()) {
+                buf.clear();
+            } else {
+                buf.erase(0, lineStart);
+            }
         }
     }
     running_.store(false);
@@ -562,11 +613,11 @@ void EngineProcess::handleLine(const std::string& line) {
     if (!msg.isObject()) return;
 
     if (auto* ev = msg.get("event"); ev && ev->isString()) {
-        const json::Value* data = msg.get("data");
-        json::Value dataCopy    = data ? *data : json::Value(nullptr);
-        std::string evName      = ev->asString();
-        post_([this, evName = std::move(evName), dataCopy = std::move(dataCopy)] {
-            dispatchEvent(evName, dataCopy);
+        json::Value* data = msg.get("data");
+        auto dataPtr      = std::make_shared<json::Value>(data ? std::move(*data) : json::Value(nullptr));
+        std::string evName = ev->asString();
+        post_([this, evName = std::move(evName), dataPtr = std::move(dataPtr)] {
+            dispatchEvent(evName, *dataPtr);
         });
         return;
     }
@@ -594,9 +645,11 @@ void EngineProcess::handleLine(const std::string& line) {
                 });
             }
         } else if (auto* res = msg.get("result")) {
-            json::Value resCopy = *res;
-            if (call.onResult) {
-                post_([cb = std::move(call.onResult), resCopy = std::move(resCopy)] { cb(resCopy); });
+            if (call.onResultWorker) {
+                call.onResultWorker(std::move(*res));
+            } else if (call.onResult) {
+                auto resPtr = std::make_shared<json::Value>(std::move(*res));
+                post_([cb = std::move(call.onResult), resPtr = std::move(resPtr)] { cb(*resPtr); });
             }
         }
     }
@@ -796,20 +849,22 @@ void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, co
     if (filter.minSizeBytes) params["min_size_bytes"] = *filter.minSizeBytes;
     if (filter.maxSizeBytes) params["max_size_bytes"] = *filter.maxSizeBytes;
     if (filter.minMtime) params["min_mtime"] = *filter.minMtime;
-    sendRequest(
+    sendRequestWorker(
         "scan", std::move(params),
-        [cb = std::move(onOk)](const json::Value& res) {
-            ScanResult out;
-            out.items          = parseReconItems(res.get("items"));
-            out.summary        = parseSummary(res.get("summary"));
-            out.dangerousPaths = parseStringArray(res.get("dangerous_paths"));
-            if (auto* x = res.get("any_equal_updates")) out.anyEqualUpdates = x->asBool();
-            if (auto* x = res.get("found_archives")) out.foundArchives = x->asBool(true);
-            if (auto* x = res.get("equal_count")) out.equalCount = x->asInt(0);
-            if (auto* x = res.get("equal_bytes")) out.equalBytes = x->asInt64(0);
-            if (auto* x = res.get("aborted")) out.aborted = x->asBool(false);
-            out.equalItems = parseEqualItems(res.get("equal_items"));
-            if (cb) cb(std::move(out));
+        [this, cb = std::move(onOk)](json::Value&& res) {
+            auto out            = std::make_shared<ScanResult>();
+            out->items          = parseReconItems(res.get("items"));
+            out->summary        = parseSummary(res.get("summary"));
+            out->dangerousPaths = parseStringArray(res.get("dangerous_paths"));
+            if (auto* x = res.get("any_equal_updates")) out->anyEqualUpdates = x->asBool();
+            if (auto* x = res.get("found_archives")) out->foundArchives = x->asBool(true);
+            if (auto* x = res.get("equal_count")) out->equalCount = x->asInt(0);
+            if (auto* x = res.get("equal_bytes")) out->equalBytes = x->asInt64(0);
+            if (auto* x = res.get("aborted")) out->aborted = x->asBool(false);
+            out->equalItems = parseEqualItems(res.get("equal_items"));
+            if (cb) {
+                post_([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+            }
         },
         std::move(onErr));
 }
@@ -817,18 +872,21 @@ void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, co
 void EngineProcess::setDirection(const std::vector<int>& indices, const std::string& direction,
                                  std::function<void(DirectionResult)> onOk, ErrorFn onErr) {
     json::Array arr;
+    arr.reserve(indices.size());
     for (int idx : indices) arr.emplace_back(idx);
     json::Object params;
     params["indices"]   = std::move(arr);
     params["direction"] = direction;
-    sendRequest(
+    sendRequestWorker(
         "set_direction", std::move(params),
-        [cb = std::move(onOk)](const json::Value& res) {
-            DirectionResult out;
-            if (auto* x = res.get("changed")) out.changed = x->asInt();
-            out.items   = parseReconItems(res.get("items"));
-            out.summary = parseSummary(res.get("summary"));
-            if (cb) cb(std::move(out));
+        [this, cb = std::move(onOk)](json::Value&& res) {
+            auto out = std::make_shared<DirectionResult>();
+            if (auto* x = res.get("changed")) out->changed = x->asInt();
+            out->items   = parseReconItems(res.get("items"));
+            out->summary = parseSummary(res.get("summary"));
+            if (cb) {
+                post_([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+            }
         },
         std::move(onErr));
 }

@@ -89,6 +89,7 @@ module MsgIdMap = Map.Make (struct type t = msgId let compare = compare end)
 type ioBuffer =
   { channel : Lwt_unix.file_descr;
     buffer : bytes;
+    mutable pos : int;
     mutable length : int;
     mutable opened : bool }
 
@@ -232,13 +233,11 @@ let emittedBytes () = (State.current ()).emittedBytes
 
 (****)
 
-let bufferSize = 16384
-(* No point in making this larger, as the Ocaml Unix library uses a
-   buffer of this size *)
+let bufferSize = 65536
 
 let makeBuffer ch =
   { channel = ch; buffer = Bytes.create bufferSize;
-    length = 0; opened = true }
+    pos = 0; length = 0; opened = true }
 
 (****)
 
@@ -260,6 +259,7 @@ let fillInputBuffer conn =
        else begin
          let st = State.current () in
          st.receivedBytes <- st.receivedBytes +. float len;
+         conn.pos <- 0;
          conn.length <- len;
          Lwt.return ()
        end)
@@ -270,10 +270,9 @@ let rec grabRec conn s pos len =
     grabRec conn s pos len
   end else begin
     let l = min (len - pos) conn.length in
-    Bytearray.blit_from_bytes conn.buffer 0 s pos l;
+    Bytearray.blit_from_bytes conn.buffer conn.pos s pos l;
+    conn.pos <- conn.pos + l;
     conn.length <- conn.length - l;
-    if conn.length > 0 then
-      Bytes.blit conn.buffer l conn.buffer 0 conn.length;
     if pos + l < len then
       grabRec conn s (pos + l) len
     else
@@ -286,7 +285,7 @@ let grab conn s len =
   grabRec conn s 0 len
 
 let peekWithoutBlocking conn =
-  Bytes.sub conn.buffer 0 conn.length
+  Bytes.sub conn.buffer conn.pos conn.length
 
 let peekWithBlocking conn =
   (if conn.length = 0 then begin
@@ -303,28 +302,30 @@ let rec sendOutput conn =
   catchIoErrors conn.channel
     (fun () ->
        begin if conn.opened then
-         Lwt_unix.write conn.channel conn.buffer 0 conn.length
+         Lwt_unix.write conn.channel conn.buffer conn.pos conn.length
        else
          Lwt.return conn.length
        end >>= fun len ->
        debugV (fun() ->
          Util.msg "dump: %s\n"
-           (String.escaped (Bytes.sub_string conn.buffer 0 len)));
+           (String.escaped (Bytes.sub_string conn.buffer conn.pos len)));
        let st = State.current () in
        st.emittedBytes <- st.emittedBytes +. float len;
        conn.length <- conn.length - len;
        if conn.length > 0 then
-         Bytes.blit
-           conn.buffer len conn.buffer 0 conn.length;
+         conn.pos <- conn.pos + len
+       else
+         conn.pos <- 0;
        Lwt.return ())
 
 let rec fillBuffer2 conn s pos len =
-  if conn.length = bufferSize then
+  let tail = conn.pos + conn.length in
+  if tail = bufferSize then
     sendOutput conn >>= fun () ->
     fillBuffer2 conn s pos len
   else begin
-    let l = min (len - pos) (bufferSize - conn.length) in
-    Bytearray.blit_to_bytes s pos conn.buffer conn.length l;
+    let l = min (len - pos) (bufferSize - tail) in
+    Bytearray.blit_to_bytes s pos conn.buffer tail l;
     conn.length <- conn.length + l;
     if pos + l < len then
       fillBuffer2 conn s (pos + l) len

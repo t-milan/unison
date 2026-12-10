@@ -27,19 +27,38 @@ include System_generic
 (****)
 
 let fixPath f = String.map (function '/' -> '\\' | c -> c) f
-let winRootRe =
-  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[a-zA-Z]:[/\\].*"))
+
+let is_ascii_alpha c =
+  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
+let is_sep c = c = '/' || c = '\\'
+
+let prefixAndFixPath prefix f src_ofs =
+  let plen = String.length prefix in
+  let flen = String.length f - src_ofs in
+  let b = Bytes.create (plen + flen) in
+  Bytes.blit_string prefix 0 b 0 plen;
+  for i = 0 to flen - 1 do
+    let c = String.unsafe_get f (src_ofs + i) in
+    Bytes.unsafe_set b (plen + i) (if c = '/' then '\\' else c)
+  done;
+  Bytes.unsafe_to_string b
+
 let winUncRe =
   Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[/\\][/\\][^?/\\]+[/\\][^/\\]+[/\\].*"))
-let winFileNsPathRe =
-  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "//[?]/.+"))
+
 let extendedPath f =
-  if Re.execp winRootRe f then
-    fixPath ("\\\\?\\" ^ f)
-  else if Re.execp winUncRe f then
-    fixPath ("\\\\?\\UNC" ^ String.sub f 1 (String.length f - 1))
-  else if Re.execp winFileNsPathRe f then
+  let len = String.length f in
+  if len >= 3 && is_ascii_alpha (String.unsafe_get f 0)
+     && String.unsafe_get f 1 = ':' && is_sep (String.unsafe_get f 2) then
+    prefixAndFixPath "\\\\?\\" f 0
+  else if len >= 5 && String.unsafe_get f 0 = '/' && String.unsafe_get f 1 = '/'
+          && String.unsafe_get f 2 = '?' && String.unsafe_get f 3 = '/' then
     fixPath f
+  else if len >= 6 && is_sep (String.unsafe_get f 0) && is_sep (String.unsafe_get f 1)
+          && String.unsafe_get f 2 <> '?' && not (is_sep (String.unsafe_get f 2))
+          && Re.execp winUncRe f then
+    prefixAndFixPath "\\\\?\\UNC" f 1
   else
     f
 

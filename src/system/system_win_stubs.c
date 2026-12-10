@@ -13,6 +13,7 @@
 #include <caml/alloc.h>
 #include <caml/memory.h>
 #include <caml/fail.h>
+#include <caml/threads.h>
 #include <caml/unixsupport.h>
 #include <caml/version.h>
 #if OCAML_VERSION < 41300
@@ -296,28 +297,35 @@ CAMLprim value win_stat(value path, value lstat)
   int syml = 0;
 
   int res;
-  NTSTATUS nt_status;
+  int do_lstat = Bool_val(lstat);
+  DWORD err = 0;
+  DWORD attrs = 0;
+  NTSTATUS nt_status = 0;
   HANDLE h;
   BY_HANDLE_FILE_INFORMATION info;
   IO_STATUS_BLOCK io_status;
   FILE_ALL_INFORMATION file_info;
   CAMLparam2(path, lstat);
   CAMLlocal5 (v, v_size, v_atime, v_mtime, v_ctime);
-  char *fname = Bool_val(lstat) ? "lstat" : "stat";
+  char *fname = do_lstat ? "lstat" : "stat";
 
   win_init();
 
   wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
 
+  caml_release_runtime_system();
+
   h = CreateFileW (wpath, FILE_READ_ATTRIBUTES,
                    FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
                    NULL, OPEN_EXISTING,
                    FILE_FLAG_BACKUP_SEMANTICS | FILE_ATTRIBUTE_READONLY |
-                   (Bool_val(lstat) ? FILE_FLAG_OPEN_REPARSE_POINT : 0), NULL);
+                   (do_lstat ? FILE_FLAG_OPEN_REPARSE_POINT : 0), NULL);
   caml_stat_free(wpath);
 
   if (h == INVALID_HANDLE_VALUE) {
-    caml_win32_maperr(GetLastError());
+    err = GetLastError();
+    caml_acquire_runtime_system();
+    caml_win32_maperr(err);
     caml_uerror(fname, path);
   }
 
@@ -327,21 +335,28 @@ CAMLprim value win_stat(value path, value lstat)
 
     /* Buffer overflow (a warning status code) is expected here. */
     if (NT_ERROR(nt_status)) {
-      caml_win32_maperr(pRtlNtStatusToDosError(nt_status));
+      err = pRtlNtStatusToDosError(nt_status);
       (void) CloseHandle(h);
+      caml_acquire_runtime_system();
+      caml_win32_maperr(err);
       caml_uerror(fname, path);
     }
+    attrs = file_info.BasicInformation.FileAttributes;
+    dev = 0;
+  } else {
+    res = GetFileInformationByHandle (h, &info);
+    if (res == 0) {
+      err = GetLastError();
+      (void) CloseHandle (h);
+      caml_acquire_runtime_system();
+      caml_win32_maperr(err);
+      caml_uerror(fname, path);
+    }
+    attrs = info.dwFileAttributes;
+    dev = info.dwVolumeSerialNumber;
   }
 
-  res = GetFileInformationByHandle (h, &info);
-  if (res == 0) {
-    caml_win32_maperr(GetLastError());
-    (void) CloseHandle (h);
-    caml_uerror(fname, path);
-  }
-
-  if (Bool_val(lstat) &&
-        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+  if (do_lstat && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
     /* The following code is partially copied from OCaml sources,
      * LGPL 2.1,
      * Copyright David Allsopp, MetaStack Solutions Ltd. */
@@ -359,15 +374,17 @@ CAMLprim value win_stat(value path, value lstat)
 
   res = CloseHandle (h);
   if (res == 0) {
-    caml_win32_maperr(GetLastError());
+    err = GetLastError();
+    caml_acquire_runtime_system();
+    caml_win32_maperr(err);
     caml_uerror(fname, path);
   }
 
-  if (Bool_val(lstat) && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && !syml) {
+  caml_acquire_runtime_system();
+
+  if (do_lstat && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) && !syml) {
     CAMLreturn(win_stat(path, Val_false));
   }
-
-  dev = info.dwVolumeSerialNumber;
 
   if (nt_api_available) {
     /* Use the same hashing formula as the original code */

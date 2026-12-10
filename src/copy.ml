@@ -369,6 +369,35 @@ let readPropsExtData root path desc =
 let readPropsExtDataG root path desc =
   propsExtDataOnRoot root (`Global path) desc
 
+module State = struct
+  type t = {
+    mutable decompressor :
+      ((Transfer.transfer_instruction -> unit) * (in_channel option ref * out_channel option ref))
+      Remote.MsgIdMap.t;
+    filesBeingTransferred : (Os.fullfingerprint, unit Lwt.u Queue.t) Hashtbl.t;
+    copyFileUnsupported : (Fspath.t * Fspath.t, unit) Hashtbl.t;
+  }
+
+  let create () = {
+    decompressor = Remote.MsgIdMap.empty;
+    filesBeingTransferred = Hashtbl.create 17;
+    copyFileUnsupported = Hashtbl.create 7;
+  }
+
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    st.decompressor <- Remote.MsgIdMap.empty;
+    Hashtbl.clear st.filesBeingTransferred;
+    Hashtbl.clear st.copyFileUnsupported
+end
+
 (****)
 
 let copy_size l =
@@ -387,7 +416,11 @@ let rec copyFileAux src dst src_offs len notify =
       copyFileAux src dst (Filesize.add src_offs n') (Filesize.sub len n') notify
   end
 
-let copyFileRange src dst src_offs len fallback notify =
+let copyFileRange ~cacheKey src dst src_offs len fallback notify =
+  let unsupported = (State.current ()).copyFileUnsupported in
+  if Hashtbl.mem unsupported cacheKey then
+    fallback Uutil.Filesize.zero
+  else
   let bytesCopied = ref Uutil.Filesize.zero in
   let copied n =
     bytesCopied := Uutil.Filesize.add !bytesCopied n;
@@ -396,7 +429,14 @@ let copyFileRange src dst src_offs len fallback notify =
   try
     copyFileAux src dst src_offs len copied
   with
-  | Unix.Unix_error ((EINVAL | ENOSYS | EBADF | EXDEV
+  | Unix.Unix_error (ENOSYS as err, _, _) ->
+      if !bytesCopied = Uutil.Filesize.zero then
+        Hashtbl.replace unsupported cacheKey ();
+      debug (fun () -> Util.msg
+        "Falling back to regular copy: copyFileRange unsupported [%s]\n"
+        (Unix.error_message err));
+      fallback !bytesCopied
+  | Unix.Unix_error ((EINVAL | EBADF | EXDEV
                       | ESPIPE | ENOTSOCK | EOPNOTSUPP) as err, _, _)
   | Unix.Unix_error (EUNKNOWNERR -50 (* ERROR_NOT_SUPPORTED *) as err, _, _)
   | Unix.Unix_error (EUNKNOWNERR -1 as err, _, _)
@@ -415,7 +455,7 @@ let copyFileRange src dst src_offs len fallback notify =
           " (copied " ^ (Uutil.Filesize.toString !bytesCopied) ^ ")"));
       fallback !bytesCopied
 
-let copyFile inCh outCh kind len fallback notify =
+let copyFile ~cacheKey inCh outCh kind len fallback notify =
   (* Flush the buffered output channel just in case since we're going to
      manipulate the channel's underlying fd directly. *)
   flush outCh;
@@ -439,7 +479,7 @@ let copyFile inCh outCh kind len fallback notify =
         end;
         fallback ()
       in
-      copyFileRange src dst src_offs len fallback' notify
+      copyFileRange ~cacheKey src dst src_offs len fallback' notify
     in
     match kind with
     | `DATA -> tryCopyFileRange src dst Uutil.Filesize.zero len fallback notify
@@ -477,7 +517,8 @@ let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
             in
             let fallback () = Uutil.readWriteBounded inFd outFd fileLength
               (fun l -> showProgress (Uutil.Filesize.ofInt l)) in
-            copyFile inFd outFd fileKind fileLength fallback showProgress;
+            copyFile ~cacheKey:(fspathFrom, fspathTo)
+              inFd outFd fileKind fileLength fallback showProgress;
             closeFileIn inFd;
             closeFileOut outFd;
 (* ignore (Sys.command ("ls -l " ^ (Fspath.toString (Fspath.concat fspathTo pathTo)))) *)
@@ -591,32 +632,6 @@ let rsyncActivated =
      ^ "there is no reason to do this, but if you are having trouble with "
      ^ "repeated 'rsync failure' errors, setting it to "
      ^ "false should permit you to synchronize the offending files.")
-
-module State = struct
-  type t = {
-    mutable decompressor :
-      ((Transfer.transfer_instruction -> unit) * (in_channel option ref * out_channel option ref))
-      Remote.MsgIdMap.t;
-    filesBeingTransferred : (Os.fullfingerprint, unit Lwt.u Queue.t) Hashtbl.t;
-  }
-
-  let create () = {
-    decompressor = Remote.MsgIdMap.empty;
-    filesBeingTransferred = Hashtbl.create 17;
-  }
-
-  let key : t Domain.DLS.key = Domain.DLS.new_key create
-  let current () = Domain.DLS.get key
-
-  let with_state st f =
-    let prev = Domain.DLS.get key in
-    Domain.DLS.set key st;
-    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
-
-  let reset st =
-    st.decompressor <- Remote.MsgIdMap.empty;
-    Hashtbl.clear st.filesBeingTransferred
-end
 
 let resetDecompressorState () =
   (State.current ()).decompressor <- Remote.MsgIdMap.empty
@@ -811,6 +826,7 @@ let transferFileContents
                        we manipulate the channel's underlying fd directly. *)
                     flush fd;
                     copyFileRange
+                      ~cacheKey:(fspathTo, fspathTo)
                       (Unix.descr_of_in_channel ifd)
                       (Unix.descr_of_out_channel fd)
                       in_offs len fallback (fun _ -> ()))
