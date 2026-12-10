@@ -10,3 +10,4 @@ This directory documents significant architectural decisions made for this Uniso
 | [0004](0004-durability-and-advisory-locking.md) | Archive Durability (`fsync`) and OS Advisory Replica Locking | Accepted |
 | [0005](0005-ipc-json-rpc-protocol.md) | Line-Delimited JSON-RPC Engine Control Protocol (`unison -ui ipc`) | Accepted |
 | [0006](0006-blake3-and-archive-integrity.md) | BLAKE3 Cryptography and Whole-Archive Integrity Checksums | Accepted |
+| [0007](0007-modern-unicode-16.md) | Modern Unicode 16.0 Engine and Full Non-BMP Support | Accepted |

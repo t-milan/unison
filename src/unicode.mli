@@ -3,23 +3,22 @@
 
 exception Invalid
 
-(* Case-insensitive comparison.  If two strings are equal according to
-   Mac OS X (Darwin, actually, but the algorithm has hopefully
-   remained unchanged) or Windows (Samba), then this function returns 0 *)
+(* Unicode Standard version of the compiled normalization and case-folding tables. *)
+val unicode_version : string
+
+(* Case-insensitive comparison (Unicode NFD + Simple Case Folding, U+0000..U+10FFFF). *)
 val case_insensitive_compare : string -> string -> int
 
-(* Corresponding normalization *)
+(* Corresponding normalization (NFD + Simple Case Folding). *)
 val normalize : string -> string
 
-(* Case-sensitive comparison (but up to decomposition). *)
+(* Case-sensitive comparison up to canonical equivalence (NFD, U+0000..U+10FFFF). *)
 val case_sensitive_compare : string -> string -> int
 
-(* Compose Unicode strings.  This is the decomposition performed
-   by Mac OS X. *)
+(* Canonical decomposition (UAX #15 NFD, full scalar space including Hangul & non-BMP). *)
 val decompose : string -> string
 
-(* Compose Unicode strings.  This reverts the decomposition performed
-   by Mac OS X. *)
+(* Canonical composition (UAX #15 NFC, full scalar space including Hangul & non-BMP). *)
 val compose : string -> string
 
 (* Convert to and from a null-terminated little-endian UTF-16 string *)

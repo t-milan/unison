@@ -77,7 +77,7 @@ Goal: Separate the sync engine cleanly from UI presentation and ship a modern, i
 Goal: Replace legacy 1999–2008 internals with modern cryptography, I/O, and modular session architecture.
 
 - [x] Upgrade file fingerprints, xattr/ACL dedup, rsync strong checksums, fpcache, and archive integrity checksums from MD5 + 30-bit `hash_compat` to **BLAKE3** (archive format v24 with 256-bit structural tree digest + whole-archive BLAKE3 integrity trailer verified on load; retired `src/hash_compat.c`, [ADR-0006](adr/0006-blake3-and-archive-integrity.md))
-- [ ] Upgrade Unicode tables to modern Unicode (including full non-BMP support for modern NTFS/APFS)
+- [x] Upgrade Unicode engine and tables to **Unicode 16.0.0** with full non-BMP (`U+0000..U+10FFFF`) support, UAX #15 NFC/NFD canonical composition & reordering, 1-to-1 NTFS/APFS-aligned simple case folding, reproducible generator (`tools/gen_unicode_tables.py`), archive format v25, and retirement of legacy `unicode_utils/` ([ADR-0007](adr/0007-modern-unicode-16.md))
 - [ ] Replace vendored ~2005 `lwt` with modern OCaml I/O (`Eio` or upstream `lwt` / IOCP / `poll`) and drop `select()` 1024-FD / 64-handle Windows limits
 - [ ] Replace obsolete `ubase` stdlib forks (`Safelist`, `MyMap`, `Rx`, `Uarg`) with modern OCaml 5 stdlib + `re`
 - [ ] Eliminate process-global mutable state (`Prefs`, `Update`, `Xferhint`, `Remote` singletons) in favor of explicit `Session.t` / `Config.t` contexts

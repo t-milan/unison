@@ -193,8 +193,35 @@ let test_umarshal () =
 (* 2. Unicode & Case equivalence-class tests                                 *)
 (* ------------------------------------------------------------------------- *)
 
+let utf8_of_cp cp =
+  if cp < 0x80 then
+    String.make 1 (Char.chr cp)
+  else if cp < 0x800 then
+    let b = Bytes.create 2 in
+    Bytes.set b 0 (Char.chr ((cp lsr 6) lor 0xC0));
+    Bytes.set b 1 (Char.chr ((cp land 0x3F) lor 0x80));
+    Bytes.unsafe_to_string b
+  else if cp < 0x10000 then
+    let b = Bytes.create 3 in
+    Bytes.set b 0 (Char.chr ((cp lsr 12) lor 0xE0));
+    Bytes.set b 1 (Char.chr (((cp lsr 6) land 0x3F) lor 0x80));
+    Bytes.set b 2 (Char.chr ((cp land 0x3F) lor 0x80));
+    Bytes.unsafe_to_string b
+  else
+    let b = Bytes.create 4 in
+    Bytes.set b 0 (Char.chr ((cp lsr 18) lor 0xF0));
+    Bytes.set b 1 (Char.chr (((cp lsr 12) land 0x3F) lor 0x80));
+    Bytes.set b 2 (Char.chr (((cp lsr 6) land 0x3F) lor 0x80));
+    Bytes.set b 3 (Char.chr ((cp land 0x3F) lor 0x80));
+    Bytes.unsafe_to_string b
+
+let utf8_of_cps cps = String.concat "" (List.map utf8_of_cp cps)
+
 let test_unicode_and_case () =
-  (* UTF-8 validation across 1, 2, 3, and 4 byte characters *)
+  check_eq ~pp:(fun s -> s) "unicode_version is 16.0.0" "16.0.0" Unicode.unicode_version;
+
+  (* UTF-8 validation & UTF-16LE round-trips across 1, 2, 3, and 4 byte characters,
+     including emoji ZWJ sequences and regional indicator flags *)
   let samples = [
     "hello.txt";
     "caf\xc3\xa9";                 (* 2-byte é NFC *)
@@ -202,6 +229,8 @@ let test_unicode_and_case () =
     "\xe4\xb8\xad\xe6\x96\x87";    (* 3-byte CJK 中文 *)
     "\xf0\x9f\x98\x80";            (* 4-byte emoji 😀 *)
     "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x9a\x80"; (* mixed 1/2/3/4 bytes *)
+    utf8_of_cps [0x1F468; 0x200D; 0x1F469; 0x200D; 0x1F467; 0x200D; 0x1F466]; (* 👨‍👩‍👧‍👦 *)
+    utf8_of_cps [0x1F1FA; 0x1F1F8]; (* 🇺🇸 *)
   ] in
   List.iter (fun s ->
     check ("utf8 valid: " ^ String.escaped s) (Unicode.check_utf_8 s);
@@ -209,20 +238,130 @@ let test_unicode_and_case () =
     let back = Unicode.from_utf_16 u16 in
     check ("utf16 roundtrip: " ^ String.escaped s) (back = s);
     let comp = Unicode.compose (Unicode.decompose s) in
-    check ("compose(decompose) valid utf8: " ^ String.escaped s) (Unicode.check_utf_8 comp)
+    check ("compose(decompose) valid utf8: " ^ String.escaped s) (Unicode.check_utf_8 comp);
+    check ("compose idempotent: " ^ String.escaped s) (Unicode.compose comp = comp);
+    let decomp = Unicode.decompose s in
+    check ("decompose idempotent: " ^ String.escaped s) (Unicode.decompose decomp = decomp);
+    let norm = Unicode.normalize s in
+    check ("normalize idempotent: " ^ String.escaped s) (Unicode.normalize norm = norm)
   ) samples;
 
-  (* NFC vs NFD equivalence *)
+  (* Strict UTF-8 rejection: NUL, overlong, surrogates, > U+10FFFF, FFFE/FFFF, truncated *)
+  List.iter (fun (label, bad) ->
+    check ("invalid utf8 rejected: " ^ label) (not (Unicode.check_utf_8 bad))
+  ) [
+    ("FF FE", "\xff\xfe");
+    ("NUL", "a\x00b");
+    ("overlong 2-byte", "\xc0\x80");
+    ("overlong 3-byte", "\xe0\x80\xaf");
+    ("UTF-8 surrogate U+D800", "\xed\xa0\x80");
+    ("UTF-8 surrogate U+DFFF", "\xed\xbf\xbf");
+    ("above U+10FFFF", "\xf4\x90\x80\x80");
+    ("nonchar U+FFFE", "\xef\xbf\xbe");
+    ("nonchar U+FFFF", "\xef\xbf\xbf");
+    ("truncated 4-byte", "\xf0\x9f\x98");
+  ];
+
+  (* NFC vs NFD equivalence & UAX #15 canonical reordering (BMP) *)
   let nfc = "caf\xc3\xa9" in
   let nfd = "cafe\xcc\x81" in
   check "unicode case_sensitive_compare NFC == NFD"
     (Unicode.case_sensitive_compare nfc nfd = 0);
   check "unicode case_insensitive_compare CAFÉ == cafe+combining"
     (Unicode.case_insensitive_compare "CAF\xc3\x89" nfd = 0);
-  check "unicode invalid utf8 rejected"
-    (not (Unicode.check_utf_8 "\xff\xfe"));
+  check "unicode compose NFD -> NFC"
+    (Unicode.compose nfd = nfc);
 
-  (* Case mode invariant: compare a b = 0 => hash a = hash b *)
+  (* Vietnamese double diacritics: unordered combining marks must reorder and compose *)
+  let viet_nfc = utf8_of_cps [0x1EC7] in (* ệ *)
+  let viet_nfd_ordered = utf8_of_cps [0x65; 0x0323; 0x0302] in
+  let viet_nfd_unordered = utf8_of_cps [0x65; 0x0302; 0x0323] in
+  check "vietnamese unordered combining marks == NFC (cs)"
+    (Unicode.case_sensitive_compare viet_nfc viet_nfd_unordered = 0);
+  check "vietnamese compose unordered -> NFC"
+    (Unicode.compose viet_nfd_unordered = viet_nfc);
+  check "vietnamese decompose -> canonical order"
+    (Unicode.decompose viet_nfc = viet_nfd_ordered);
+
+  (* Hangul algorithmic NFD/NFC round-trip (한글) *)
+  let hangul_nfc = utf8_of_cps [0xD55C; 0xAE00] in
+  let hangul_nfd = utf8_of_cps [0x1112; 0x1161; 0x11AB; 0x1100; 0x1173; 0x11AF] in
+  check "hangul decompose" (Unicode.decompose hangul_nfc = hangul_nfd);
+  check "hangul compose" (Unicode.compose hangul_nfd = hangul_nfc);
+  check "hangul cs compare" (Unicode.case_sensitive_compare hangul_nfc hangul_nfd = 0);
+
+  (* UAX #15 non-blocked starter composition, blocked composition, leading combiner, singletons *)
+  let non_blocked = utf8_of_cps [0x65; 0x031D; 0x0301] in (* e + ccc220 + acute(230) -> é + ccc220 *)
+  check "UAX#15 non-blocked composition composes across lower CCC"
+    (Unicode.compose non_blocked = utf8_of_cps [0xE9; 0x031D]);
+  let blocked = utf8_of_cps [0x65; 0x030D; 0x0301] in (* e + ccc230 + acute(230): blocked *)
+  check "UAX#15 blocked composition does not cross equal CCC"
+    (Unicode.compose blocked = blocked);
+  let leading_comb = utf8_of_cps [0x0301; 0x65; 0x0301] in
+  check "UAX#15 leading combining mark does not abort composition"
+    (Unicode.compose leading_comb = utf8_of_cps [0x0301; 0xE9]);
+  check "UAX#15 singleton U+212B Angstrom -> U+00C5"
+    (Unicode.compose (utf8_of_cp 0x212B) = utf8_of_cp 0x00C5);
+  check "UAX#15 singleton U+2126 Ohm -> U+03A9"
+    (Unicode.compose (utf8_of_cp 0x2126) = utf8_of_cp 0x03A9);
+
+  (* Non-BMP canonical combining class reordering (U+101FD ccc=220, U+1D16D ccc=226) *)
+  let nonbmp_ord = utf8_of_cps [0x61; 0x101FD; 0x1D16D] in
+  let nonbmp_rev = utf8_of_cps [0x61; 0x1D16D; 0x101FD] in
+  check "non-BMP combining marks canonical reordering (cs)"
+    (Unicode.case_sensitive_compare nonbmp_ord nonbmp_rev = 0);
+  check "non-BMP combining marks canonical reordering (ci)"
+    (Unicode.case_insensitive_compare nonbmp_ord nonbmp_rev = 0);
+  check "non-BMP decompose produces canonical CCC order"
+    (Unicode.decompose nonbmp_rev = nonbmp_ord);
+
+  (* Non-BMP canonical decomposition (Musical Symbol Eighth Note U+1D160, comp-excluded) *)
+  let note_comp = utf8_of_cp 0x1D160 in
+  let note_nfd = utf8_of_cps [0x1D158; 0x1D165; 0x1D16E] in
+  check "non-BMP musical symbol U+1D160 NFD" (Unicode.decompose note_comp = note_nfd);
+  check "non-BMP musical symbol U+1D160 comp exclusion in NFC" (Unicode.compose note_comp = note_nfd);
+
+  (* Non-BMP primary canonical composition (Kaithi, Chakma, Unicode 16.0 Todhri & Tulu-Tigalari) *)
+  List.iter (fun (label, a, b, res) ->
+    let pair = utf8_of_cps [a; b] in
+    let comp = utf8_of_cp res in
+    check ("non-BMP NFC compose " ^ label) (Unicode.compose pair = comp);
+    check ("non-BMP NFD decompose " ^ label) (Unicode.decompose comp = pair);
+    check ("non-BMP cs compare " ^ label) (Unicode.case_sensitive_compare pair comp = 0)
+  ) [
+    ("Kaithi U+1109A", 0x11099, 0x110BA, 0x1109A);
+    ("Chakma U+1112E", 0x11131, 0x11127, 0x1112E);
+    ("Todhri U+105C9 (Unicode 16.0)", 0x105D2, 0x0307, 0x105C9);
+    ("Tulu-Tigalari U+11383 (Unicode 16.0)", 0x11382, 0x113C9, 0x11383);
+  ];
+
+  (* Modern BMP & non-BMP 1-to-1 Simple Case Folding (Unicode 7.0 - 16.0) *)
+  List.iter (fun (label, upper_cp, lower_cp) ->
+    let u = utf8_of_cp upper_cp in
+    let l = utf8_of_cp lower_cp in
+    check ("casefold " ^ label) (Unicode.case_insensitive_compare u l = 0);
+    check ("case-sensitive distinct " ^ label) (Unicode.case_sensitive_compare u l <> 0)
+  ) [
+    ("Latin Sharp S U+1E9E/U+00DF", 0x1E9E, 0x00DF);
+    ("Greek Sigma U+03A3/U+03C3", 0x03A3, 0x03C3);
+    ("Greek Final Sigma U+03C2/U+03C3", 0x03C2, 0x03C3);
+    ("Greek Polytonic U+1F88/U+1F80", 0x1F88, 0x1F80);
+    ("Cherokee (Unicode 8.0)", 0x13A0, 0xAB70);
+    ("Georgian Mtavruli (Unicode 11.0)", 0x1C90, 0x10D0);
+    ("Deseret (non-BMP)", 0x10400, 0x10428);
+    ("Warang Citi (non-BMP)", 0x118A0, 0x118C0);
+    ("Osage (non-BMP)", 0x104B0, 0x104D8);
+    ("Adlam (non-BMP)", 0x1E900, 0x1E922);
+    ("Vithkuqi (non-BMP, Unicode 14.0)", 0x10570, 0x10597);
+    ("Garay (non-BMP, Unicode 16.0)", 0x10D50, 0x10D70);
+  ];
+  (* 1-to-1 filename semantics: ß does NOT collide with "ss" (matching NTFS/APFS) *)
+  check "1-to-1 casefold keeps sharp-s distinct from ss"
+    (Unicode.case_insensitive_compare (utf8_of_cp 0x00DF) "ss" <> 0);
+  check "1-to-1 casefold keeps Greek U+1F80 distinct from alpha+iota"
+    (Unicode.case_insensitive_compare (utf8_of_cp 0x1F80) (utf8_of_cps [0x1F00; 0x03B9]) <> 0);
+
+  (* Case mode invariant: compare a b = 0 => hash a = hash b across BMP & non-BMP *)
   let modes = [
     (false, false, "Sensitive");
     (true,  false, "Insensitive");
@@ -233,6 +372,11 @@ let test_unicode_and_case () =
     ("FooBar", "foobar");
     ("caf\xc3\xa9", "cafe\xcc\x81");
     ("CAF\xc3\x89", "caf\xc3\xa9");
+    (viet_nfc, viet_nfd_unordered);
+    (hangul_nfc, hangul_nfd);
+    (nonbmp_ord, nonbmp_rev);
+    (utf8_of_cp 0x10D50, utf8_of_cp 0x10D70); (* Garay Unicode 16.0 *)
+    (utf8_of_cp 0x1E900, utf8_of_cp 0x1E922); (* Adlam *)
     ("a.txt", "b.txt");
     ("\xe4\xb8\xad", "\xe4\xb8\xad");
     ("\xf0\x9f\x98\x80", "\xf0\x9f\x98\x80");

@@ -43,7 +43,7 @@ let ignoreArchives =
    representation does not change between unison versions.) *)
 (*FIX: consider changing the way case-sensitivity mode is stored in
   the archive *)
-let archiveFormat = 24
+let archiveFormat = 25
 
 module NameMap = MyMap.Make (Name)
 
@@ -321,7 +321,7 @@ let (archiveNameOnRoot
 (* [formatString] and [verboseArchiveName thisRoot] are the verbose forms of
    archiveFormat and root names.  They appear in the header of the archive
    files *)
-let formatString = Printf.sprintf "Unison archive format %d (BLAKE3)" archiveFormat
+let formatString = Printf.sprintf "Unison archive format %d (BLAKE3, Unicode 16)" archiveFormat
 
 let verboseArchiveName thisRoot =
   Printf.sprintf "Archive for root %s synchronizing roots %s"
