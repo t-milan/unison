@@ -17,6 +17,7 @@ build: [
 depends: [
   "ocaml" {>= "5.2"}
   "dune" {>= "3.16"}
+  "lwt" {>= "5.7"}
   "re" {>= "1.10"}
 ]
 synopsis: "File-synchronization tool for Windows and Unix"

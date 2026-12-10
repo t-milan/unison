@@ -643,7 +643,7 @@ let test_fingerprint_rsync_quotes () =
     let ic_new = open_in_bin new_f in
     let oc_out = open_out_bin out_f in
     let finished = ref false in
-    Lwt_unix.run
+    Lwt_main.run
       (Transfer.Rsync.rsyncCompress bi ic_new src_len (fun _ -> ())
          (fun ti ->
             finished := Transfer.Rsync.rsyncDecompress bsize ic_old oc_out (fun _ -> ()) ti;

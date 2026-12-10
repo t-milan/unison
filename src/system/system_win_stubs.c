@@ -668,4 +668,22 @@ CAMLprim value win_vt_capable(value fd)
 
   CAMLreturn(Val_bool((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0));
 }
+
+CAMLprim value win_long_path_name(value path)
+{
+  CAMLparam1(path);
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  wchar_t *lbuf = (wchar_t *)malloc(32768 * sizeof(wchar_t));
+  if (lbuf == NULL) {
+    caml_stat_free(wpath);
+    caml_raise_out_of_memory();
+  }
+  lbuf[0] = L'\0';
+  DWORD res = GetLongPathNameW(wpath, lbuf, 32768);
+  caml_stat_free(wpath);
+
+  value ret = (res == 0 || res > 32767) ? path : caml_copy_string_of_utf16(lbuf);
+  free(lbuf);
+  CAMLreturn(ret);
+}
 #endif /* _WIN32 */

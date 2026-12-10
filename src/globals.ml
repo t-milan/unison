@@ -114,7 +114,7 @@ let rec nice_rec i
   if i <= 0 then
     Lwt.return ()
   else
-    Lwt_unix.yield() >>= (fun () -> nice_rec (i - 1))
+    Lwt.pause () >>= (fun () -> nice_rec (i - 1))
 
 (* [nice r] yields 5 times on local roots [r] to give processes
    corresponding to remote roots a chance to run *)

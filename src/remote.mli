@@ -59,7 +59,7 @@ val canonizeRoot :
 
 (* Test if connection to the remote server (if any) corresponding
    to the root is established. Always returns true for local roots *)
-val isRootConnected : Common.root -> bool
+val isRootConnected : Common.root -> bool Lwt.t
 
 (* Close the connection to server and run all cleanup and [at_conn_close]
    handlers. Can also be called for a local root; in this case only the
@@ -71,24 +71,7 @@ val clientCloseRootConnection : Common.root -> unit
 val emittedBytes : float ref
 val receivedBytes : float ref
 
-(* Establish a connection to the server.
-   First call openConnectionStart, then loop:
-     call openConnectionPrompt, if you get a prompt,
-     respond with openConnectionReply if desired.
-   After you get None from openConnectionPrompt,
-   call openConnectionEnd.
-   Call openConnectionCancel to abort the connection.
-*)
-type preconnection
-val openConnectionStart : Clroot.clroot -> preconnection option
-val openConnectionPrompt : preconnection -> string option
-val openConnectionReply : preconnection -> string -> unit
-val openConnectionEnd : preconnection -> unit
-val openConnectionCancel : preconnection -> unit
-
-(* return the canonical name of the root.  The connection
-   to the root must have already been established by
-   the openConnection sequence. *)
+(* return the canonical name of the root. *)
 val canonize : Clroot.clroot -> Common.root
 
 (****)

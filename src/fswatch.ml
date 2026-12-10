@@ -79,13 +79,13 @@ Protocol description
 let debug = Util.debug "fswatch"
 let debugverbose = Trace.debug "fswatch+"
 
-let (>>=) = Lwt.bind
-
 let rec really_write_substring o s pos len =
-  Lwt_unix.write_substring o s pos len >>= fun l ->
-  if l = len then
-    Lwt.return ()
+  if len <= 0 then ()
   else
+    let l =
+      try Unix.write_substring o s pos len
+      with Unix.Unix_error (Unix.EINTR, _, _) -> 0
+    in
     really_write_substring o s (pos + l) (len - l)
 
 let split_on_space s =
@@ -155,19 +155,6 @@ let unquote s =
     Bytes.to_string u
   end
 
-module Cond = struct
-  type t = unit Lwt.t list ref
-  let make () = ref []
-  let signal s =
-    let wl = !s in
-    s := [];
-    List.iter (fun w -> Lwt.wakeup w ()) wl
-  let wait s =
-    let t = Lwt.wait () in
-    s := t :: !s;
-    t
-end
-
 (****)
 
 let useWatcher =
@@ -184,34 +171,34 @@ let printf o fmt =
        debugverbose (fun () -> Util.msg "<< %s" s);
        Util.convertUnixErrorsToFatal
          "sending command to filesystem watcher"
-         (fun () -> Lwt_unix.run (really_write_substring o s 0 (String.length s))))
+         (fun () -> really_write_substring o s 0 (String.length s)))
     fmt
 
-let read_line i =
+let read_line_blocking i =
   let b = Buffer.create 160 in
   let buf = Bytes.create 160 in
   let start = ref 0 in
   let last = ref 0 in
   let rec read () =
-    begin
-      if !start = !last then begin
-        Lwt_unix.read i buf 0 160 >>= fun l ->
-        if l = 0 then
-          raise (Util.Fatal "Filesystem watcher died unexpectively");
-        start := 0; last := l;
-        Lwt.return ()
-      end else
-        Lwt.return ()
-    end >>= fun () ->
+    if !start = !last then begin
+      let rec do_read () =
+        try Unix.read i buf 0 160
+        with Unix.Unix_error (Unix.EINTR, _, _) -> do_read ()
+      in
+      let l = do_read () in
+      if l = 0 then
+        raise (Util.Fatal "Filesystem watcher died unexpectively");
+      start := 0; last := l
+    end;
     try
-      let i = Bytes.index_from buf !start '\n' in
-      if i >= !last then raise Not_found;
-      Buffer.add_subbytes b buf !start (i - !start);
-      start := i + 1;
+      let idx = Bytes.index_from buf !start '\n' in
+      if idx >= !last then raise Not_found;
+      Buffer.add_subbytes b buf !start (idx - !start);
+      start := idx + 1;
       let s = Buffer.contents b in
       Buffer.clear b;
       debugverbose (fun() -> Util.msg ">> %s\n" s);
-      Lwt.return s
+      s
     with Not_found ->
       Buffer.add_subbytes b buf !start (!last - !start);
       start := 0; last := 0;
@@ -273,31 +260,22 @@ let watcher =
 type 'a exn_option = Value of 'a | Exn of exn | Nothing
 
 type conn =
-  { output : Lwt_unix.file_descr;
+  { output : Unix.file_descr;
     pid : int;
-    has_changes : Cond.t;
-    has_line : Cond.t;
-    line_read : Cond.t;
-    mutable last_line : string exn_option }
+    mu : Mutex.t;
+    has_line : Condition.t;
+    line_read : Condition.t;
+    mutable last_line : string exn_option;
+    mutable change_waiters : unit Lwt.u list;
+    mutable changes_notif : Lwt_unix.notification option;
+    mutable closed : bool }
 
 let conn = ref None
-
-let rec reader conn read_line =
-  read_line () >>= fun l ->
-  Cond.signal conn.has_changes;
-  if fst (split_on_space l) = "CHANGES" then begin
-    reader conn read_line
-  end else begin
-    conn.last_line <- Value l;
-    Cond.signal conn.has_line;
-    Cond.wait conn.line_read >>= fun () ->
-    reader conn read_line
-   end
 
 let safeTerm pid =
   try ignore (Terminal.safe_waitpid pid) with Unix.Unix_error _ -> ()
 
-let safeClose fd = try Lwt_unix.close fd with Unix.Unix_error _ -> ()
+let safeClose fd = try Unix.close fd with Unix.Unix_error _ -> ()
 
 let currentConnection () =
   match !conn with
@@ -306,35 +284,89 @@ let currentConnection () =
 
 let closeConnection () =
   match !conn with
-  | Some c -> conn := None; safeClose c.output; safeTerm c.pid
+  | Some c ->
+      conn := None;
+      Mutex.lock c.mu;
+      c.closed <- true;
+      Condition.broadcast c.line_read;
+      Condition.broadcast c.has_line;
+      let notif = c.changes_notif in
+      c.changes_notif <- None;
+      Mutex.unlock c.mu;
+      (match notif with Some n -> Lwt_unix.stop_notification n | None -> ());
+      safeClose c.output;
+      safeTerm c.pid
   | None   -> ()
 
 let connected () = !conn <> None
 
+let notifyChanges c =
+  Mutex.lock c.mu;
+  let notif = c.changes_notif in
+  Mutex.unlock c.mu;
+  match notif with
+  | Some n -> Lwt_unix.send_notification n
+  | None -> ()
+
 let startProcess () =
   try
     let w = Lazy.force watcher in
-    let (i1,o1) = Lwt_unix.pipe_out ~cloexec:true () in
-    let (i2,o2) = Lwt_unix.pipe_in ~cloexec:true () in
+    let (i1, o1) = Unix.pipe ~cloexec:true () in
+    let (i2, o2) = Unix.pipe ~cloexec:true () in
     let pid = Util.convertUnixErrorsToFatal "starting filesystem watcher"
       (fun () -> System.create_process w [|w|] i1 o2 Unix.stderr) in
     Unix.close i1; Unix.close o2;
     let c =
       { output = o1;
         pid;
-        has_changes = Cond.make ();
-        has_line = Cond.make ();
-        line_read = Cond.make ();
-        last_line = Nothing }
+        mu = Mutex.create ();
+        has_line = Condition.create ();
+        line_read = Condition.create ();
+        last_line = Nothing;
+        change_waiters = [];
+        changes_notif = None;
+        closed = false }
+    in
+    let notif =
+      Lwt_unix.make_notification (fun () ->
+        Mutex.lock c.mu;
+        let wl = c.change_waiters in
+        c.change_waiters <- [];
+        Mutex.unlock c.mu;
+        List.iter (fun u -> Lwt.wakeup_later u ()) wl)
+    in
+    c.changes_notif <- Some notif;
+    conn := Some c;
+    let read_line = read_line_blocking i2 in
+    let rec reader_loop () =
+      let l = read_line () in
+      notifyChanges c;
+      if fst (split_on_space l) = "CHANGES" then
+        reader_loop ()
+      else begin
+        Mutex.lock c.mu;
+        c.last_line <- Value l;
+        Condition.broadcast c.has_line;
+        while c.last_line <> Nothing && not c.closed do
+          Condition.wait c.line_read c.mu
+        done;
+        let closed = c.closed in
+        Mutex.unlock c.mu;
+        if not closed then reader_loop ()
+      end
     in
     ignore
-      (Lwt.catch (fun () -> reader c (read_line i2))
-         (fun e ->
-            closeConnection (); safeClose i2;
-            Cond.signal c.has_changes;
-            c.last_line <- Exn e; Cond.signal c.has_line;
-            Lwt.return ()));
-    conn := Some c;
+      (Thread.create
+         (fun () ->
+            try reader_loop ()
+            with e ->
+              Mutex.lock c.mu;
+              c.last_line <- Exn e;
+              Condition.broadcast c.has_line;
+              Mutex.unlock c.mu;
+              notifyChanges c;
+              safeClose i2)
+         ());
     true
   with Not_found ->
     false
@@ -347,12 +379,24 @@ let emitCmd fmt =
     closeConnection ();
     raise e
 
-let rec readLine () =
+let readLine () =
   let c = currentConnection () in
-  match c.last_line with
-    Nothing -> Lwt_unix.run (Cond.wait c.has_line); readLine ()
-  | Value l -> c.last_line <- Nothing; Cond.signal c.line_read; l
-  | Exn e   -> raise e
+  Mutex.lock c.mu;
+  while c.last_line = Nothing && not c.closed do
+    Condition.wait c.has_line c.mu
+  done;
+  let res = c.last_line in
+  begin match res with
+  | Value _ ->
+      c.last_line <- Nothing;
+      Condition.signal c.line_read
+  | Exn _ | Nothing -> ()
+  end;
+  Mutex.unlock c.mu;
+  match res with
+  | Value l -> l
+  | Exn e -> closeConnection (); raise e
+  | Nothing -> raise (Util.Fatal "Filesystem watcher connection closed")
 
 let badResponse cmd args expected =
   closeConnection ();
@@ -448,7 +492,10 @@ let running _ = connected ()
 
 let wait hash =
   let c = currentConnection () in
-  let res = Cond.wait c.has_changes in
+  let (res, u) = Lwt.wait () in
+  Mutex.lock c.mu;
+  c.change_waiters <- u :: c.change_waiters;
+  Mutex.unlock c.mu;
   emitCmd "WAIT %s\n" (quote hash);
   res
 

@@ -15,13 +15,6 @@ val close_session : int -> unit
    child process still doesn't terminate then a SIGKILL is sent. *)
 val safe_waitpid : int -> Unix.process_status
 
-(* termInput fdTerm fdInput
-   Wait until there is input on at least one file descriptor.
-   If there is terminal input s, return Some s.
-   Otherwise, return None. *)
-val termInput :
-  (Lwt_unix.file_descr * Lwt_unix.file_descr) -> Lwt_unix.file_descr -> string option
-
 type termInteract = {
   userInput : string -> (string -> unit) -> unit;
   endInput : unit -> unit }

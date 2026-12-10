@@ -213,7 +213,7 @@ let putfs : Common.root -> fs -> unit Lwt.t =
 
 let loadPrefs l =
   Prefs.loadStrings l;
-  Lwt_unix.run (Globals.propagatePrefs ());
+  Lwt_main.run (Globals.propagatePrefs ());
   Stasher.initBackups()
 
 (* ---------------------------------------------------------------------------- *)
@@ -262,7 +262,7 @@ let test() =
       Prefs.load origPrefs 1;
       loadPrefs prefs;
       debug (fun() -> Util.msg "Emptying backup directory\n");
-      Lwt_unix.run (Globals.allRootsIter (fun r -> makeBackupEmpty r ()));
+      Lwt_main.run (Globals.allRootsIter (fun r -> makeBackupEmpty r ()));
       debug (fun() -> Util.msg "Running test\n");
       f();
     ) in
@@ -281,7 +281,7 @@ let test() =
        ^ "directory name is coming from, e.g. the UNISONBACKUPDIR environment variable) "
        ^ "includes the string 'test'"));
 
-  Lwt_unix.run (Globals.allRootsIter (fun r -> makeRootEmpty r ()));
+  Lwt_main.run (Globals.allRootsIter (fun r -> makeRootEmpty r ()));
 
   let (r2,r1) = Globals.roots () in
   let (rr2, rr1) = Globals.rawRootPair () in
@@ -292,7 +292,7 @@ let test() =
     | _ -> false in
 
   let put c fs =
-    Lwt_unix.run
+    Lwt_main.run
       (match c with
         R1 -> putfs r1 fs | R2 -> putfs r2 fs | BACKUP1 | BACKUP2 -> assert false) in
 
@@ -301,7 +301,7 @@ let test() =
   let check name c fs =
     debug (fun() -> Util.msg "Checking %s / %s\n" (!currentTest) name);
     let actual =
-        Lwt_unix.run
+        Lwt_main.run
           ((match c with
             R1 -> getfs r1 | R2 -> getfs r2 | BACKUP1 -> getbackup r1 | BACKUP2 -> getbackup r2) ())  in
     let fail () =
@@ -317,7 +317,7 @@ let test() =
   let checkmissing name c =
     debug (fun() -> Util.msg "Checking nonexistence %s / %s\n" (!currentTest) name);
     let actual =
-      Lwt_unix.run
+      Lwt_main.run
         ((match c with
           R1 -> getfs r1 | R2 -> getfs r2 | BACKUP1 -> getbackup r1 | BACKUP2 -> getbackup r2) ()) in
     if  actual <> None then begin
@@ -339,7 +339,7 @@ let test() =
     | Some err -> fail err in
 
   let assert_n_ris n err () =
-    Fun.protect ~finally:(fun () -> Lwt_unix.run (Update.unlockArchives ())) (fun () ->
+    Fun.protect ~finally:(fun () -> Lwt_main.run (Update.unlockArchives ())) (fun () ->
       match Recon.reconcileAll (Update.findUpdates None) with
       | (ris, _, _) when List.compare_length_with ris n = 0 -> None
       | (ris, _, _) -> debug (fun () -> displayRis ris); Some err)

@@ -13,18 +13,6 @@
  (action (copy %{deps} %{target})))
 
 (rule
- (target lwt_unix_impl.ml)
- (deps lwt/win/lwt_unix_impl.ml)
- (enabled_if (= %{os_type} "Win32"))
- (action (copy %{deps} %{target})))
-
-(rule
- (target lwt_unix_impl.ml)
- (deps lwt/generic/lwt_unix_impl.ml)
- (enabled_if (<> %{os_type} "Win32"))
- (action (copy %{deps} %{target})))
-
-(rule
  (target c_library_flags.sexp)
  (enabled_if (= %{os_type} "Win32"))
  (action (write-file %{target} "()")))
@@ -50,9 +38,9 @@
  (foreign_stubs
   (language c)
   (flags :standard -Wall -Wextra -Wno-unused-parameter)
-  (names bytearray_stubs osxsupport pty blake3_stubs props_xattr props_acl copy_stubs os_durability_stubs ipc_stubs system_win_stubs lwt_unix_stubs))
+  (names bytearray_stubs osxsupport pty blake3_stubs props_xattr props_acl copy_stubs os_durability_stubs ipc_stubs system_win_stubs lwt_poll_stubs))
  (c_library_flags (:include c_library_flags.sexp))
- (libraries re str unix))
+ (libraries lwt lwt.unix threads re str unix))
 
 (executable
  (name linktext)

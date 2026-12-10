@@ -514,7 +514,7 @@ let addIgnorePattern theRegExp =
   Trace.status r;
   (* Make sure the server has the same ignored paths (in case, for
      example, we do a "rescan") *)
-  Lwt_unix.run (Globals.propagatePrefs ())
+  Lwt_main.run (Globals.propagatePrefs ())
 
 (**********************************************************************
                      Statistics for update progress
@@ -705,7 +705,7 @@ let transportFinish () = Transport.logFinish ()
 
 let transportItems items pRiThisRound makeAction =
   if Abort.isAll () then () else
-  let waiter = Lwt.wait () in
+  let (waiter, waiter_u) = Lwt.wait () in
   let outstanding = ref 0 in
   let starting () = incr outstanding in
   let completed () =
@@ -713,11 +713,11 @@ let transportItems items pRiThisRound makeAction =
     if !outstanding = 0 || (!outstanding = 1 && Abort.isAll ()) then begin
       (* If there is a stop request then we might not get the [completed]
          notice for the dispense loop itself, so we also stop at count 1. *)
-      try Lwt.wakeup waiter () with Invalid_argument _ -> ()
+      try Lwt.wakeup waiter_u () with Invalid_argument _ -> ()
     end
   in
   let failed e =
-    try Lwt.wakeup_exn waiter e with Invalid_argument _ -> ()
+    try Lwt.wakeup_exn waiter_u e with Invalid_argument _ -> ()
   in
   let waitAllCompleted () =
     if !outstanding = 0 then Lwt.return () else waiter
@@ -761,7 +761,7 @@ let transportItems items pRiThisRound makeAction =
     begin try Abort.all () with _ -> () end;
     (* Since we don't know what state the RPC protocol is in, we need
        to close the remote connection to prevent hangs on select(2)
-       the next time [Lwt_unix.run] is called.
+       the next time [Lwt_main.run] is called.
 
        This will immediately trigger [on_close] handlers (which will
        do some resource cleanup). *)
@@ -775,18 +775,18 @@ let transportItems items pRiThisRound makeAction =
        up and reclaimed by [Remote.at_conn_close] handlers.
 
        Not all threads are stuck or purged and will continue the next
-       time [Lwt_unix.run] is called. Try to finish these threads now.
+       time [Lwt_main.run] is called. Try to finish these threads now.
        This must be done in a loop since each failing thread may raise
-       an uncaught exception which will end [Lwt_unix.run]. We don't
+       an uncaught exception which will end [Lwt_main.run]. We don't
        know how many threads can finish this way, so we don't know when
        to stop looping. The limit of concurrent threads is used as an
        approximation (which is probably much more than needed). *)
     let rec loop_yield n () =
-      if n = 0 then Lwt.return () else Lwt_unix.yield () >>= loop_yield (n - 1)
+      if n = 0 then Lwt.return () else Lwt.pause () >>= loop_yield (n - 1)
     in
     for _ = 1 to Transport.maxThreads () do
       try
-        Lwt_unix.run (loop_yield 10 ())
+        Lwt_main.run (loop_yield 10 ())
       with _ -> ()
     done
   in
@@ -794,7 +794,7 @@ let transportItems items pRiThisRound makeAction =
   starting (); (* Count the dispense loop as one of the tasks to complete *)
   try
     Transport.run dispenseAction;
-    Lwt_unix.run (waitAllCompleted ())
+    Lwt_main.run (waitAllCompleted ())
   with e -> begin
     (* Cleanup procedure must never raise exceptions. Just in case,
        don't shadow the original exception. *)
@@ -950,7 +950,7 @@ let initRoots displayWaitMessage termInteract =
 
   (* Canonize the names of the roots, sort them (with local roots first),
      and install them in Globals. *)
-  Lwt_unix.run (Globals.installRoots termInteract);
+  Lwt_main.run (Globals.installRoots termInteract);
 
   Files.processCommitLogs ();
 
@@ -983,7 +983,7 @@ let initRoots displayWaitMessage termInteract =
   (* Expand any "wildcard" paths [with final component *] *)
   Globals.expandWildcardPaths ();
 
-  Lwt_unix.run
+  Lwt_main.run
     (validateAndFixupPrefs () >>=
      Globals.propagatePrefs);
 
@@ -1130,8 +1130,8 @@ let connectRoots ?termInteract ~displayWaitMessage () =
   let numRoots = List.length (Globals.rawRoots ()) in
   if !initComplete && numRoots > 1 then
   let numConn = ref 0 in
-  Lwt_unix.run (Globals.allRootsIter
-    (fun r -> if Remote.isRootConnected r then incr numConn; Lwt.return ()));
+  Lwt_main.run (Globals.allRootsIter
+    (fun r -> Remote.isRootConnected r >>= fun c -> if c then incr numConn; Lwt.return ()));
   if !numConn < numRoots then initRoots displayWaitMessage termInteract
 
 (**********************************************************************
@@ -1369,7 +1369,7 @@ module Session = struct
         | Problem _ -> false)
 
   let unlock_archives () =
-    Lwt_unix.run (Update.unlockArchives ())
+    Lwt_main.run (Update.unlockArchives ())
 
   let with_archive_locks f =
     Fun.protect ~finally:unlock_archives f

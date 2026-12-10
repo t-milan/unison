@@ -532,5 +532,5 @@ let initBackupsRoot: Common.root -> unit -> unit Lwt.t =
       Lwt.return (initBackupsLocal ()))
 
 let initBackups () =
-  Lwt_unix.run (
+  Lwt_main.run (
     Globals.allRootsIter (fun r -> initBackupsRoot r ()))

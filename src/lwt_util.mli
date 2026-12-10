@@ -1,31 +1,31 @@
+(* Unison file synchronizer: src/lwt_util.mli *)
+(* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
 val join : unit Lwt.t list -> unit Lwt.t
     (* [join l] wait for all threads in [l] to terminate.
-       If fails if one of the threads fail. *)
+       Fails if one of the threads fails. *)
 
 (****)
 
 val iter : ('a -> unit Lwt.t) -> 'a list -> unit Lwt.t
-    (* [iter f l] start a thread for each element in [l].  The threads
+    (* [iter f l] start a thread for each element in [l]. The threads
        are started according to the list order, but then can run
-       concurrently.  It terminates when all the threads are
-       terminated, if all threads are successful.  It fails if any of
+       concurrently. It terminates when all the threads are
+       terminated, if all threads are successful. It fails if any of
        the threads fail. *)
 
 val map : ('a -> 'b Lwt.t) -> 'a list -> 'b list Lwt.t
     (* [map f l] apply [f] to each element in [l] and collect the
-       results of the threads thus created.  The threads are started
+       results of the threads thus created. The threads are started
        according to the list order, but then can run concurrently.
        [map f l] fails if any of the threads fail. *)
 
 val map_with_waiting_action :
     ('a -> 'b Lwt.t) -> ('a -> unit) -> 'a list -> 'b list Lwt.t
-    (* [map_with_waiting_action f wa l] apply [f] to each element   *)
-    (* in [l] and collect the results of the threads thus created.  *)
-    (* The threads are started according to the list order, but     *)
-    (* then can run concurrently.  The difference with [map f l] is *)
-    (* that function wa will be called on the element that the      *)
-    (* function is waiting for its termination.                     *)
+    (* [map_with_waiting_action f wa l] apply [f] to each element
+       in [l] and collect the results of the threads thus created.
+       Function [wa] is called on the element whose termination is
+       currently awaited. *)
 
 val map_serial : ('a -> 'b Lwt.t) -> 'a list -> 'b list Lwt.t
     (* Similar to [map] but wait for one thread to terminate before
@@ -48,3 +48,7 @@ val purge_region : region -> unit
          executed in the region [reg]. The waiting threads are not
          woken (neither to execute nor to fail). Threads already being
          executed in the region are not affected. *)
+
+val safe_close_fd : Lwt_unix.file_descr -> unit
+      (* Best-effort non-throwing close of an [Lwt_unix.file_descr] from
+         synchronous cleanup paths. *)

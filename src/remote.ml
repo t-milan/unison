@@ -88,7 +88,7 @@ let registerIOClose io f =
 
 let lostConnectionHandler ch =
   let aux ((i, o), f) =
-    if i = ch || o = ch then begin
+    if i == ch || o == ch then begin
       f ();
       false (* Each handler is run only once *)
     end else
@@ -277,9 +277,9 @@ type outputQueue =
   { mutable available : bool;
     mutable canWrite : bool;
     mutable flowControl : bool;
-    writes : (kind * (unit -> unit Lwt.t) * unit Lwt.t) Queue.t;
-    urgentWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.t) Queue.t;
-    idleWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.t) Queue.t;
+    writes : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
+    urgentWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
+    idleWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
     flush : outputQueue -> unit Lwt.t }
 
 let rec performOutputRec q (kind, action, res) =
@@ -297,7 +297,7 @@ and popOutputQueues q =
   else begin
     q.available <- true;
     (* Flush asynchronously the output *)
-    Lwt.ignore_result (q.flush q);
+    Lwt.dont_wait (fun () -> q.flush q) (fun _ -> ());
     Lwt.return ()
   end
 
@@ -305,10 +305,11 @@ and popOutputQueues q =
 let performOutput q kind action =
   if q.available && (kind = Urgent || q.canWrite) then begin
     q.available <- false;
-    performOutputRec q (kind, action, Lwt.wait ())
+    let (_, u) = Lwt.wait () in
+    performOutputRec q (kind, action, u)
   end else begin
-    let res = Lwt.wait () in
-    Queue.add (kind, action, res)
+    let (res, u) = Lwt.wait () in
+    Queue.add (kind, action, u)
       (match kind with
          Urgent -> q.urgentWrites
        | Normal -> q.writes
@@ -323,7 +324,7 @@ let allowWrites q =
   q.available <- false;
   (* We yield to let the receiving thread restart and to let some time
      to the requests to be processed *)
-  Lwt.ignore_result (Lwt_unix.yield () >>= fun () -> popOutputQueues q)
+  Lwt.dont_wait (fun () -> Lwt.pause () >>= fun () -> popOutputQueues q) (fun _ -> ())
 
 let disableFlowControl q =
   q.flowControl <- false;
@@ -389,7 +390,7 @@ let maybeFlush pendingFlush q buf =
   else begin
     pendingFlush := true;
     (* Wait a bit, in case there are some new requests being processed *)
-    Lwt_unix.yield () >>= fun () ->
+    Lwt.pause () >>= fun () ->
     pendingFlush := false;
     (* If there are other writes scheduled, we do not flush yet *)
     if outputQueueIsEmpty q then begin
@@ -418,8 +419,8 @@ let makeConnection isServer inCh outCh =
         (fun q -> maybeFlush pendingFlush q outputBuffer) }
 
 let closeConnection conn =
-  begin try Lwt_unix.close conn.inputBuffer.channel with Unix.Unix_error _ -> () end;
-  begin try Lwt_unix.close conn.outputBuffer.channel with Unix.Unix_error _ -> () end;
+  Lwt_util.safe_close_fd conn.inputBuffer.channel;
+  Lwt_util.safe_close_fd conn.outputBuffer.channel;
   conn.outputBuffer.opened <- false
 
 let connectionIO conn =
@@ -431,8 +432,8 @@ let setConnectionVersion conn ver =
 let connectionVersion conn = conn.version
 
 let connEq conn conn' =
-  conn.inputBuffer.channel = conn'.inputBuffer.channel
-    && conn.outputBuffer.channel = conn'.outputBuffer.channel
+  conn.inputBuffer.channel == conn'.inputBuffer.channel
+    && conn.outputBuffer.channel == conn'.outputBuffer.channel
 
 let connNeq conn conn' = not (connEq conn conn')
 
@@ -459,7 +460,7 @@ let dumpUrgent conn l =
 let enableFlowControl conn isServer =
   let rec waitDrain () =
     if not isServer && conn.outputBuffer.length > 0 then
-      Lwt_unix.yield () >>= waitDrain
+      Lwt.pause () >>= waitDrain
     else
       Lwt.return ()
   in
@@ -469,7 +470,7 @@ let enableFlowControl conn isServer =
   q.flowControl <- true;
   q.canWrite <- isServer;
   if q.canWrite then
-    popOutputQueues q >>= Lwt_unix.yield >>= fun () ->
+    popOutputQueues q >>= Lwt.pause >>= fun () ->
     Lwt.return ()
   else
     Lwt.return ()
@@ -481,23 +482,19 @@ let connectionCheck = ref None
 let checkConnection ioServer =
   connectionCheck := Some ioServer;
   (* Poke on the socket to trigger an error if connection has been lost. *)
-  Lwt_unix.run (
-    (if Sys.win32 then Lwt.return 0 else
-    Lwt_unix.read ioServer.inputBuffer.channel ioServer.inputBuffer.buffer 0 0)
-    (* Try to make sure connection cleanup, if necessary, has finished
-       before returning.
-       Since there is no way to reliably detect when other threads have
-       finished, we just yield a bit (the same comments apply as in
-       commandLoop). *)
-    >>= fun _ ->
-    let rec wait n =
-      if n = 0 then Lwt.return () else begin
-        Lwt_unix.yield () >>= fun () ->
-        wait (n - 1)
-      end
-    in
-    wait 10);
-  connectionCheck := None
+  Lwt.finalize
+    (fun () ->
+       (if Sys.win32 then Lwt.return 0 else
+        Lwt_unix.read ioServer.inputBuffer.channel ioServer.inputBuffer.buffer 0 0)
+       >>= fun _ ->
+       let rec wait n =
+         if n = 0 then Lwt.return () else begin
+           Lwt.pause () >>= fun () ->
+           wait (n - 1)
+         end
+       in
+       wait 10)
+    (fun () -> connectionCheck := None; Lwt.return_unit)
 
 let isConnectionCheck conn =
   match !connectionCheck with
@@ -568,30 +565,28 @@ module ClientConn = struct
     | Not_found -> None
 
   let withConncheck find =
-    try
-      let conn = (find ()).conn in
-      begin try
-        checkConnection conn
-      with
-      | Unix.Unix_error (EBADF, _, _) -> (* Already closed *)
-          unregister conn
-        (* (All or most?) other exceptions should be caught by receiving and
-           sending threads. If this does not happen (it also depends on the
-           implementation of [Lwt_unix.run]) then trigger the cleanup here as
-           the last resort. *)
-      | Unix.Unix_error _ ->
-          try
-            lostConnection (fst (connectionIO conn)) |> ignore;
-            unregister conn
-          with e -> begin
-            unregister conn;
-            raise e
-          end
-      end;
-      (* [find] _must_ be duplicated after [checkConnection]! *)
-      Some (find ()).conn
-    with Not_found ->
-      None
+    match find () with
+    | exception Not_found -> Lwt.return None
+    | entry ->
+        let conn = entry.conn in
+        Lwt.catch
+          (fun () -> checkConnection conn)
+          (function
+           | Unix.Unix_error (EBADF, _, _) ->
+               unregister conn;
+               Lwt.return_unit
+           | Unix.Unix_error _ ->
+               (try
+                  ignore (lostConnection (fst (connectionIO conn)));
+                  unregister conn;
+                  Lwt.return_unit
+                with e ->
+                  unregister conn;
+                  Lwt.fail e)
+           | e -> Lwt.fail e)
+        >>= fun () ->
+        (* [find] _must_ be duplicated after [checkConnection]! *)
+        (try Lwt.return (Some (find ()).conn) with Not_found -> Lwt.return None)
 
   let ofRootConncheck root =
     withConncheck (fun () -> findByRoot root)
@@ -1015,8 +1010,14 @@ let newMsgId () = incr ids; if !ids = hugeint then ids := 2; !ids
 
 (* Threads waiting for a response from the other side *)
 let receivers = ref MsgIdMap.empty
+let failReceivers e =
+  let pending = !receivers in
+  receivers := MsgIdMap.empty;
+  MsgIdMap.iter (fun _ u ->
+    try Lwt.wakeup_later_exn u e with Invalid_argument _ -> ()) pending
+
 let resetReceivers () =
-  receivers := MsgIdMap.empty
+  failReceivers (Util.Fatal "Lost connection with the server")
 let () = at_conn_close resetReceivers
 
 let find_receiver id =
@@ -1047,14 +1048,13 @@ let rec receive conn =
       receivePacket conn >>= (fun buf ->
       let req = unmarshalHeader conn buf in
       begin match req with
-        Request cmdName ->
+      | Request cmdName ->
           receivePacket conn >>= (fun buf ->
-          (* We yield before starting processing the request.
-             This way, the request may call [Lwt_unix.run] and this will
-             not block the receiving thread. *)
-          Lwt.ignore_result
-            (Lwt_unix.yield () >>= (fun () ->
-             processRequest conn id cmdName buf));
+          Lwt.dont_wait
+            (fun () ->
+               Lwt.pause () >>= fun () ->
+               processRequest conn id cmdName buf)
+            (fun _ -> ());
           receive conn)
       | NormalResult ->
           receivePacket conn >>= (fun buf ->
@@ -1080,15 +1080,12 @@ let rec receive conn =
   end
 
 let wait_for_reply id =
-  let res = Lwt.wait () in
-  receivers := MsgIdMap.add id res !receivers;
-  (* We yield to let the receiving thread restart.  This way, the
-     thread may call [Lwt_unix.run] and this will not block the
-     receiving thread. *)
+  let (res, u) = Lwt.wait () in
+  receivers := MsgIdMap.add id u !receivers;
   Lwt.catch
     (fun () ->
-       res >>= (fun v -> Lwt_unix.yield () >>= (fun () -> Lwt.return v)))
-    (fun e -> Lwt_unix.yield () >>= (fun () -> Lwt.fail e))
+       res >>= (fun v -> Lwt.pause () >>= (fun () -> Lwt.return v)))
+    (fun e -> Lwt.pause () >>= (fun () -> Lwt.fail e))
 
 let registerSpecialServerCmd
     (cmdName : string)
@@ -1617,12 +1614,14 @@ let negociateFlowControlRemote =
 let negociateFlowControl conn =
   (* Flow control negotiation can be done asynchronously. *)
   if not (Prefs.read halfduplex) then
-    Lwt.ignore_result
-      (negociateFlowControlRemote conn () >>= fun needed ->
-       if not needed then
-         negociateFlowControlLocal conn ()
-       else
-         Lwt.return true)
+    Lwt.dont_wait
+      (fun () ->
+         negociateFlowControlRemote conn () >>= fun needed ->
+         if not needed then
+           negociateFlowControlLocal conn () >>= fun _ -> Lwt.return_unit
+         else
+           Lwt.return_unit)
+      (fun _ -> ())
 
 (****)
 
@@ -1649,11 +1648,15 @@ let initConnection ?(connReady=fun () -> ()) ?cleanup in_ch out_ch =
   (* From this moment forward, the RPC version has been selected. All
      communication must now adhere to that version's specification. *)
   enableFlowControl conn false >>= (fun () ->
-  Lwt.ignore_result (Lwt.catch
-    (fun () -> receive conn)
-    (fun e ->
-      clientConnClose conn;
-      if isConnectionCheck conn then Lwt.return () else Lwt.fail e));
+  Lwt.dont_wait
+    (fun () ->
+       Lwt.catch
+         (fun () -> receive conn)
+         (fun e ->
+            failReceivers e;
+            clientConnClose conn;
+            Lwt.return_unit))
+    (fun _ -> ());
   negociateFlowControl conn;
   Lwt.return conn)
 
@@ -1697,7 +1700,7 @@ let buildSocket host port kind ?(err="") ai =
                     Lwt_unix.setsockopt socket Unix.SO_REUSEADDR true;
                   (* Bind the socket to portnum on the local host
                      or to a filesystem path (when Unix domain socket) *)
-                  Lwt_unix.bind socket ai.Unix.ai_addr;
+                  Lwt_unix.bind socket ai.Unix.ai_addr >>= fun () ->
                   (* Start listening, allow up to 1 pending request *)
                   Lwt_unix.listen socket 1;
                   Lwt.return ()
@@ -1706,7 +1709,8 @@ let buildSocket host port kind ?(err="") ai =
            (fun e ->
               match e with
                 Unix.Unix_error _ ->
-                  Lwt_unix.close socket;
+                  Lwt.catch (fun () -> Lwt_unix.close socket) (fun _ -> Lwt.return_unit)
+                  >>= fun () ->
                   Lwt.fail e
               | _ ->
                   Lwt.fail e))
@@ -1947,9 +1951,11 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
     | Some fdTerm, Some interact ->
         let (setReady, handleRequests, extractRemainingOutput) =
           Terminal.handlePasswordRequests fdTerm (interact rootName) in
-        Lwt.ignore_result (
-          handleRequests >>=
-          forwardShellStderr (fst fdTerm) Unix.stderr);
+        Lwt.dont_wait
+          (fun () ->
+             handleRequests >>=
+             forwardShellStderr (fst fdTerm) Unix.stderr)
+          (fun _ -> ());
         let connReady () =
           let s = setReady () in
           writeSilentNoexn Unix.stderr (Bytes.of_string s) 0 (String.length s)
@@ -1962,10 +1968,13 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
     (* Make sure the [handlePasswordRequests] threads will finish while
        silencing any exceptions (most likely EBADF) caused by having closed
        the terminal fds. *)
-    Lwt.ignore_result (getTermErr () >>= fun s ->
-      debug (fun () ->
-        if s <> "" then Util.msg "Received from remote shell process:\n%s\n" s);
-      Lwt.return ());
+    Lwt.dont_wait
+      (fun () ->
+         getTermErr () >>= fun s ->
+         debug (fun () ->
+           if s <> "" then Util.msg "Received from remote shell process:\n%s\n" s);
+         Lwt.return_unit)
+      (fun _ -> ());
     if term = None then
       try ignore (Terminal.safe_waitpid termPid) with Unix.Unix_error _ -> ()
     else
@@ -2013,8 +2022,10 @@ let canonize clroot = (* connection for clroot must have been set up already *)
       | Some root -> root
 
 let isRootConnected = function
-  | (Common.Local, _) -> true
-  | (Common.Remote _, _) as root -> ClientConn.ofRootConncheck root <> None
+  | (Common.Local, _) -> Lwt.return true
+  | (Common.Remote _, _) as root ->
+      ClientConn.ofRootConncheck root >>= fun opt ->
+      Lwt.return (opt <> None)
 
 let canonizeRoot rootName clroot termInteract =
   let finish ioServer s =
@@ -2028,139 +2039,18 @@ let canonizeRoot rootName clroot termInteract =
     Clroot.ConnectLocal s ->
       Lwt.return (Common.Local, canonizeLocally s)
   | Clroot.ConnectBySocket(host,port,s) ->
-      begin match ClientConn.ofClrootConncheck clroot with
+      ClientConn.ofClrootConncheck clroot >>= (function
       | Some x -> Lwt.return x
-      | None   -> buildSocketConnection host port
-      end >>= fun ioServer ->
+      | None   -> buildSocketConnection host port)
+      >>= fun ioServer ->
       finish ioServer s
   | Clroot.ConnectByShell(shell,host,userOpt,portOpt,s) ->
-      begin match ClientConn.ofClrootConncheck clroot with
+      ClientConn.ofClrootConncheck clroot >>= (function
       | Some x -> Lwt.return x
       | None   -> buildShellConnection
-                   shell host userOpt portOpt rootName termInteract
-      end >>= fun ioServer ->
+                   shell host userOpt portOpt rootName termInteract)
+      >>= fun ioServer ->
       finish ioServer s
-
-(* A new interface, useful for terminal interaction, it should
-   eventually replace canonizeRoot and buildShellConnection *)
-(* A preconnection is None if there's nothing more to do, and Some if
-   terminal interaction might be required (for ssh password) *)
-type preconnection =
-     (Unix.file_descr
-     * Lwt_unix.file_descr
-     * Lwt_unix.file_descr
-     * Unix.file_descr
-     * string option
-     * (Lwt_unix.file_descr * Lwt_unix.file_descr) option
-     * Clroot.clroot
-     * int)
-let openConnectionStart clroot =
-  match clroot with
-    Clroot.ConnectLocal s ->
-      None
-  | Clroot.ConnectBySocket(host,port,s) ->
-      Lwt_unix.run
-        (begin match ClientConn.ofClrootConncheck clroot with
-         | Some x -> Lwt.return x
-         | None   -> buildSocketConnection host port
-         end >>= fun ioServer ->
-         (* We need to always compute the fspath as it may have changed
-            due to profile configuration changes *)
-         canonizeOnServer ioServer s >>= fun (host, fspath) ->
-         ClientConn.register clroot (Common.Remote host, fspath) ioServer;
-         Lwt.return ());
-      None
-  | Clroot.ConnectByShell(shell,host,userOpt,portOpt,s) ->
-      match ClientConn.ofClrootConncheck clroot with
-      | Some ioServer ->
-           (* We recompute the fspath as it may have changed due to
-              profile configuration changes *)
-           Lwt_unix.run
-             (canonizeOnServer ioServer s >>= fun (host, fspath) ->
-              ClientConn.register clroot (Common.Remote host, fspath) ioServer;
-              Lwt.return ());
-           None
-      | None ->
-          let remoteCmd =
-            (if Prefs.read serverCmd="" then Uutil.myName
-             else Prefs.read serverCmd)
-            ^ (if Prefs.read addversionno then "-" ^ Uutil.myMajorVersion else "")
-            ^ " -server " ^ rpcServerCmdlineOverride in
-          let userArgs =
-            match userOpt with
-              None -> []
-            | Some user -> ["-l"; user] in
-          let portArgs =
-            match portOpt with
-              None -> []
-            | Some port -> ["-p"; port] in
-          let shellCmd =
-            (if shell = "ssh" then
-              Prefs.read sshCmd
-            else
-              shell) in
-          let shellCmdArgs =
-            (if shell = "ssh" then
-              Prefs.read sshargs
-            else
-              "") in
-          let extraArgs =
-            if shellCmdArgs = "" then [] else Util.splitIntoWords shellCmdArgs ' '
-          in
-          let args =
-            [shellCmd]
-            @ userArgs
-            @ portArgs
-            @ (if shell = "ssh" then ["-e"; "none"] else [])
-            @ extraArgs
-            @ (if shell = "ssh" then ["--"] else [])
-            @ [host; remoteCmd]
-          in
-          let argsarray = Array.of_list args in
-          let (i1,o1) = Lwt_unix.pipe_out ~cloexec:true () in
-          let (i2,o2) = Lwt_unix.pipe_in ~cloexec:true () in
-          (* We need to make sure that there is only one reader and one
-             writer by pipe, so that, when one side of the connection
-             dies, the other side receives an EOF or a SIGPIPE. *)
-          debug (fun ()-> Util.msg "Shell connection: %s (%s)\n"
-                   shellCmd (String.concat ", " args));
-          let (term,pid) =
-            Terminal.create_session shellCmd argsarray i1 o2 Unix.stderr in
-          (* after terminal interact, remember to close i1 and o2 *)
-          Some(i1,i2,o1,o2,s,term,clroot,pid)
-
-let openConnectionPrompt = function
-    (i1,i2,o1,o2,s,Some fdTerm,clroot,pid) ->
-      let x = Terminal.termInput fdTerm i2 in
-      x
-  | _ -> None
-
-let openConnectionReply = function
-    (i1,i2,o1,o2,s,Some fdTerm,clroot,pid) ->
-    (fun response ->
-      (* FIX: should loop until everything is written... *)
-      ignore (Lwt_unix.run (Lwt_unix.write (snd fdTerm) (Bytes.of_string (response ^ "\n")) 0
-                              (String.length response + 1))))
-  | _ -> (fun _ -> ())
-
-let openConnectionEnd (i1,i2,o1,o2,s,fdopt,clroot,pid) =
-      Unix.close i1; Unix.close o2;
-      let cleanup () =
-        try Terminal.close_session pid with Unix.Unix_error _ -> ()
-      in
-      Lwt_unix.run
-        (initConnection ~cleanup i2 o1 >>= fun ioServer ->
-         canonizeOnServer ioServer s >>= fun (host, fspath) ->
-         ClientConn.register clroot (Common.Remote host, fspath) ioServer;
-         Lwt.return ())
-
-let openConnectionCancel (i1,i2,o1,o2,s,fdopt,clroot,pid) =
-  (try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ());
-  (try Unix.close i1 with Unix.Unix_error _ -> ());
-  (try Lwt_unix.close i2 with Unix.Unix_error _ -> ());
-  (try Lwt_unix.close o1 with Unix.Unix_error _ -> ());
-  (try Unix.close o2 with Unix.Unix_error _ -> ());
-  (try Terminal.close_session pid with Unix.Unix_error _ -> ())
 
 (****************************************************************************)
 (*                     SERVER-MODE COMMAND PROCESSING LOOP                  *)
@@ -2239,21 +2129,22 @@ let commandLoop in_ch out_ch =
        (* Set the local warning printer to make an RPC to the client and
           show the warning there; ditto for the message printer *)
        Util.warnPrinter :=
-         Some (fun str -> Lwt_unix.run (showWarningOnClient conn str));
+         Some (fun str ->
+           Lwt.dont_wait (fun () -> showWarningOnClient conn str) (fun _ -> ()));
        Trace.messageForwarder :=
-         Some (fun str -> Lwt_unix.run (forwardMsgToClient conn str));
-       receive conn >>=
-       Lwt.wait))
+         Some (fun str ->
+           Lwt.dont_wait (fun () -> forwardMsgToClient conn str) (fun _ -> ()));
+       receive conn >>= fun () ->
+       fst (Lwt.wait ())))
     (fun e ->
        match e with
          Util.Fatal "Lost connection with the server" ->
            debug (fun () -> Util.msg "Connection closed by the client\n");
            (* We prevent new writes and wait for any current write to
-              terminate.  As we don't have a good way to wait for the
-              writer to terminate, we just yield a bit. *)
+              terminate. *)
            let rec wait n =
              if n = 0 then Lwt.return () else begin
-               Lwt_unix.yield () >>= fun () ->
+               Lwt.pause () >>= fun () ->
                wait (n - 1)
              end
            in
@@ -2280,7 +2171,7 @@ let _ = Prefs.alias killServer "killServer"
 
 let rec accept_retry l =
   Lwt.catch
-    (fun () -> Lwt_unix.accept l)
+    (fun () -> Lwt_unix.accept ~cloexec:true l)
     (function
      (* Temporary and connection-specific errors *)
      | Unix.Unix_error (Unix.ECONNABORTED, _, _)
@@ -2318,7 +2209,7 @@ let waitOnPort hosts port =
             listening on non-loopback address (%s) exposes all files \
             accessible to this user.\n"
            (String.concat ", " hosts);
-       let listening = Lwt_unix.run (buildListenSocket hosts port) in
+       let listening = Lwt_main.run (buildListenSocket hosts port) in
        let accepting = Array.make (List.length listening) None in
        let rec accept i l =
          match accepting.(i) with
@@ -2335,17 +2226,17 @@ let waitOnPort hosts port =
        Util.msg "server started\n";
        let rec handleClients () =
          let (connected, _) =
-           serve @@ Lwt_unix.run (Lwt.choose (List.mapi accept listening))
+           serve @@ Lwt_main.run (Lwt.choose (List.mapi accept listening))
          in
          registerIOClose (connected, connected) (fun () -> doCleanup connected);
          begin try
            (* Accept a connection *)
-           Lwt_unix.run (commandLoop connected connected)
+           Lwt_main.run (commandLoop connected connected)
          with Util.Fatal "Lost connection with the server" -> () end;
          (* The client has closed its end of the connection *)
          if not (Prefs.read killServer) then handleClients ()
        and doCleanup socket =
-         begin try Lwt_unix.close socket with Unix.Unix_error _ -> () end;
+         Lwt_util.safe_close_fd socket;
          if not (Prefs.read killServer) then runConnCloseHandlers true
        in
        try
@@ -2371,7 +2262,7 @@ let beAServer () =
       "Environment variable HOME unbound: \
        executing server in current directory\n"
   end;
-  Lwt_unix.run
+  Lwt_main.run
     (commandLoop
        (Lwt_unix.of_unix_file_descr Unix.stdin)
        (Lwt_unix.of_unix_file_descr Unix.stdout))

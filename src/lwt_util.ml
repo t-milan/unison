@@ -1,7 +1,26 @@
+(* Unison file synchronizer: src/lwt_util.ml *)
+(* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
 open Lwt
 
-let rec iter f l =
+external posix_poll :
+  (Unix.file_descr * bool * bool) list -> float ->
+  (Unix.file_descr * bool * bool) list = "unison_posix_poll"
+
+class posix_poll_engine = object
+  inherit Lwt_engine.poll_based
+  method private poll fds timeout = posix_poll fds timeout
+end
+
+(* On POSIX without libev, install a poll(2)-backed Lwt engine so Unison
+   never hits the 1024-FD limit of select(2). On Windows, Lwt's built-in
+   engine runs blocking pipe/file operations on its worker thread pool and
+   uses Winsock for sockets (no 64-handle WaitForMultipleObjects limit). *)
+let () =
+  if not Sys.win32 && not Lwt_config._HAVE_LIBEV then
+    Lwt_engine.set ~transfer:true ~destroy:true (new posix_poll_engine)
+
+let iter f l =
   let l = List.fold_left (fun acc a -> f a :: acc) [] l in
   let l = List.rev l in
   List.fold_left (fun rt t -> t >>= fun () -> rt) (Lwt.return ()) l
@@ -26,8 +45,6 @@ let map_with_waiting_action f wa l =
         let t = f v in
         let rt = loop r in
         t >>= (fun v' ->
-          (* Perform the specified "waiting action" for the next    *)
-          (* item in the list.                                      *)
           if r <> [] then
             wa (List.hd r)
           else
@@ -55,7 +72,7 @@ let join l = iter (fun x -> x) l
 type region =
   { mutable size : int;
     mutable count : int;
-    waiters : (unit Lwt.t * int) Queue.t }
+    waiters : (unit Lwt.u * int) Queue.t }
 
 let make_region count = { size = count; count = 0; waiters = Queue.create () }
 
@@ -79,10 +96,17 @@ let run_in_region_1 reg sz thr =
 
 let run_in_region reg sz thr =
   if reg.count >= reg.size then begin
-    let res = wait () in
-    Queue.add (res, sz) reg.waiters;
+    let (res, u) = wait () in
+    Queue.add (u, sz) reg.waiters;
     res >>= (fun () -> run_in_region_1 reg sz thr)
   end else begin
     reg.count <- reg.count + sz;
     run_in_region_1 reg sz thr
   end
+
+let safe_close_fd fd =
+  if Lwt_unix.state fd <> Lwt_unix.Closed then
+    Lwt.dont_wait
+      (fun () ->
+         Lwt.catch (fun () -> Lwt_unix.close fd) (fun _ -> Lwt.return_unit))
+      (fun _ -> ())

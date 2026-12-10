@@ -1,7 +1,7 @@
 (test
  (name unit_tests)
  (modules unit_tests)
- (libraries unison_lib re unix))
+ (libraries unison_lib lwt lwt.unix re unix))
 
 (executable
  (name fsmonitor_tests)
@@ -11,7 +11,7 @@
 (executable
  (name ipc_tests)
  (modules ipc_tests)
- (libraries unison_lib re unix))
+ (libraries unison_lib lwt lwt.unix re unix))
 
 (rule
  (alias runtest)

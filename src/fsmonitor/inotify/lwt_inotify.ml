@@ -26,7 +26,7 @@ let init () =
   let fd = Inotify.init () in
   { fd = fd;
     lwt_fd =
-      Lwt_unix.of_unix_file_descr (*~blocking:false ~set_flags:true*) fd;
+      Lwt_unix.of_unix_file_descr ~blocking:false ~set_flags:true fd;
     q = Queue.create () }
 
 let add_watch st path sel =

@@ -942,7 +942,7 @@ let setWarnPrinter() =
                  ("Exit"),
                  (fun () -> newLine();
                      restoreTerminal ();
-                     Lwt_unix.run (Update.unlockArchives ());
+                     Lwt_main.run (Update.unlockArchives ());
                      exit Uicommon.fatalExit))]
                (fun () -> display  "Press return to continue.")
            end)
@@ -1265,7 +1265,7 @@ let setupSafeStop () =
         requestSafeStop ();
         (* Interrupt the interruptible sleep *)
         match !stopPipe with
-        | Some (i, o) -> Unix.close o; Lwt_unix.close i
+        | Some (i, o) -> Unix.close o; Lwt_util.safe_close_fd i
         | None -> ()
       end
     in
@@ -1283,7 +1283,7 @@ let safeStopWait =
   let safeStopWait_aux () =
     let readStop =
       match !stopPipe with
-      | None -> Lwt.wait ()
+      | None -> fst (Lwt.wait ())
       | Some (i, _) -> Lwt_unix.wait_read i
     in
     let readFail = function
@@ -1307,7 +1307,7 @@ let safeStopWait =
     | None -> let t = safeStopWait_aux () in wt := Some t; t
 
 let interruptibleSleepf dt =
-  Lwt_unix.run (Lwt.choose [Lwt_unix.sleep dt; safeStopWait ()])
+  Lwt_main.run (Lwt.choose [Lwt_unix.sleep dt; safeStopWait ()])
 let interruptibleSleep dt = interruptibleSleepf (float dt)
 
 (* ----------------- Filesystem watching mode ---------------- *)
@@ -1327,7 +1327,7 @@ let waitForChanges t =
   let dt = t -. Unix.gettimeofday () in
   if dt > 0. then begin
     let timeout = if dt <= maxdelay then [Lwt_unix.sleep dt] else [] in
-    Lwt_unix.run
+    Lwt_main.run
       (Globals.allRootsMap (fun r -> Lwt.return (waitForChangesRoot r ()))
          >>= fun l ->
        Lwt.choose (timeout @ l @ [safeStopWait ()]))

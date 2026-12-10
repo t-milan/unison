@@ -86,21 +86,12 @@ let readChannelTillEof c =
   begin try loop () with End_of_file -> () end;
   String.concat "\n" (List.rev !lst)
 
-let readChannelTillEof_lwt c =
-  let rec loop lines =
-    Lwt.try_bind
-      (fun () -> Lwt_unix.input_line c)
-      (fun l  -> loop (l :: lines))
-      (fun e  -> if e = End_of_file then Lwt.return lines else Lwt.fail e)
-  in
-  String.concat "\n" (List.rev (Lwt_unix.run (loop [])))
-
 let readChannelsTillEof l =
   let rec suckitdry lines c =
     Lwt.try_bind
-      (fun () -> Lwt_unix.input_line c)
+      (fun () -> Lwt_io.read_line c)
       (fun l -> suckitdry (l :: lines) c)
-      (fun e -> match e with End_of_file -> Lwt.return lines | _ -> raise e)
+      (fun e -> match e with End_of_file -> Lwt.return lines | _ -> Lwt.fail e)
   in
   Lwt_util.map
     (fun c ->
@@ -125,8 +116,14 @@ let runExternalProgramAux ~winProc ~posixProc =
     Lwt.return (returnValue, resultLog)
   end else
     let (out, ipt, err) as desc = posixProc () in
-    let out = Lwt_unix.intern_in_channel out in
-    let err = Lwt_unix.intern_in_channel err in
+    let out =
+      Lwt_io.of_unix_fd ~close:(fun () -> Lwt.return_unit) ~mode:Lwt_io.input
+        (Unix.descr_of_in_channel out)
+    in
+    let err =
+      Lwt_io.of_unix_fd ~close:(fun () -> Lwt.return_unit) ~mode:Lwt_io.input
+        (Unix.descr_of_in_channel err)
+    in
     readChannelsTillEof [out;err]
     >>= (function [logOut;logErr] ->
     let returnValue = closeProcessFull desc in

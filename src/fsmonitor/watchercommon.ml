@@ -97,7 +97,7 @@ let split_on_space s =
 let (>>=) = Lwt.bind
 
 let rec really_write_substring o s pos len =
-  Lwt_unix.write_substring o s pos len >>= fun l ->
+  Lwt_unix.write_string o s pos len >>= fun l ->
   if l = len then
     Lwt.return ()
   else
@@ -153,7 +153,17 @@ let read_line =
   read_line
 
 let error msg =
-  Lwt_unix.run (printf "ERROR %s\n" (quote msg));
+  let s = Printf.sprintf "ERROR %s\n" (quote msg) in
+  let len = String.length s in
+  let rec write_all pos =
+    if pos < len then
+      let n =
+        try Unix.write_substring Unix.stdout s pos (len - pos)
+        with Unix.Unix_error (Unix.EINTR, _, _) -> 0
+      in
+      if n > 0 then write_all (pos + n)
+  in
+  (try write_all 0 with Unix.Unix_error _ -> ());
   exit 1
 
 (****)
@@ -613,7 +623,7 @@ let rec loop () =
 
 let _ =
 watch ();
-Lwt_unix.run
+Lwt_main.run
   (printf "VERSION 1\n" >>= fun () ->
    Lwt.catch (fun () -> loop ())
      (fun e ->

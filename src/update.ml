@@ -2663,7 +2663,7 @@ let mergePropsdataOnRoot =
      Lwt.return (Props.Data.extern `New))
 
 let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
-  Lwt_unix.run
+  Lwt_main.run
     (lockArchives () >>= (fun () ->
      Remote.Thread.unwindProtect
        (fun () ->
@@ -2784,7 +2784,7 @@ let prepareCommitOnRoot =
    the checksum on all archives are equal, finally flip scratch to main.  In
    the event of checksum mismatch, dump archives on all roots and fail *)
 let commitUpdates () =
-  Lwt_unix.run
+  Lwt_main.run
     (debug (fun() -> Util.msg "Updating archives\n");
      lockArchives () >>= (fun () ->
      Remote.Thread.unwindProtect
@@ -2941,7 +2941,7 @@ let markEqualOnRoot =
 let markEqual equals =
   debug (fun()-> Util.msg "Marking %d paths equal\n" (Tree.size equals));
   if not (Tree.is_empty equals) then begin
-    Lwt_unix.run
+    Lwt_main.run
       (Globals.allRootsIter2
          markEqualOnRoot
          [Tree.map (fun (nm1, nm2) -> nm1) (fun (uc1,uc2) -> uc1) equals;

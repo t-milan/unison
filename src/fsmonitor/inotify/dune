@@ -16,7 +16,7 @@
   (language c)
   (flags :standard -Wall -Wextra -Wno-unused-parameter)
   (names inotify_stubs))
- (libraries unix unison_lib))
+ (libraries lwt lwt.unix unix unison_lib))
 
 (executable
  (name watcher)

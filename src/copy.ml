@@ -913,8 +913,8 @@ let rec registerFileTransfer pathTo fp f =
   | Some q ->
       debug (fun () -> Util.msg "delaying transfer of file %s\n"
                (Path.toString pathTo));
-      let res = Lwt.wait () in
-      Queue.push res q;
+      let (res, u) = Lwt.wait () in
+      Queue.push u q;
       res >>= fun () ->
       executeTransfer fp f
 

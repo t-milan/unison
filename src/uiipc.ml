@@ -1370,7 +1370,7 @@ let handle_ignore params =
           raise (Util.Transient "Can't ignore the root path!");
         Globals.addRegexpToIgnore pattern;
         (match !current_state with
-         | Open _ | Scanned _ -> Lwt_unix.run (Globals.propagatePrefs ())
+         | Open _ | Scanned _ -> Lwt_main.run (Globals.propagatePrefs ())
          | Idle -> ());
         false
   in

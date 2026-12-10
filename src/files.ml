@@ -89,7 +89,7 @@ let processCommitLogOnRoot =
        Lwt.return ())
 
 let processCommitLogs() =
-  Lwt_unix.run
+  Lwt_main.run
     (Globals.allRootsIter (fun r -> processCommitLogOnRoot r ()))
 
 (* ------------------------------------------------------------ *)
@@ -1200,7 +1200,7 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
           replaceSubstringsSinglePass pref
             ["CURRENT1", Fspath.quotes fspath1;
              "CURRENT2", Fspath.quotes fspath2] in
-      let _, diffResult = Lwt_unix.run (External.runExternalProgram cmd) in
+      let _, diffResult = Lwt_main.run (External.runExternalProgram cmd) in
       if diffResult <> "" then
         showDiff cmd diffResult
     end
@@ -1223,7 +1223,7 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
            let tmppath = Os.tempPath ~fresh:false workingDir
              (Path.addSuffixToFinalName realPath "-diff") in
            Os.delete workingDir tmppath;
-           Lwt_unix.run
+           Lwt_main.run
              (Update.translatePath root2 path2 >>= (fun path2 ->
               Copy.file root2 path2 root1 workingDir tmppath realPath
                 `Copy (Props.setLength desc1 (Props.length desc2))
@@ -1241,7 +1241,7 @@ let rec diff root1 path1 ui1 root2 path2 ui2 showDiff id =
            let (workingDir, realPath) = Fspath.findWorkingDir fspath2 path2 in
            let tmppath = Os.tempPath ~fresh:false workingDir
              (Path.addSuffixToFinalName realPath "-diff") in
-           Lwt_unix.run
+           Lwt_main.run
              (Update.translatePath root1 path1 >>= (fun path1 ->
               (* Note that we don't need the resource fork *)
               Copy.file root1 path1 root2 workingDir tmppath realPath
@@ -1394,12 +1394,12 @@ let merge root1 path1 ui1 root2 path2 ui2 id showMergeFn =
       Os.delete workingDirForMerge working1;
       Os.delete workingDirForMerge working2;
       Os.delete workingDirForMerge workingarch;
-      Lwt_unix.run
+      Lwt_main.run
         (Copy.file
            root1 localPath1 root1 workingDirForMerge working1 basep
            `Copy desc1 fp1 None ress1 id >>= fun info ->
          Lwt.return ());
-      Lwt_unix.run
+      Lwt_main.run
         (Update.translatePath root2 path2 >>= (fun path2 ->
           Copy.file
             root2 path2 root1 workingDirForMerge working2 basep
@@ -1462,7 +1462,7 @@ let merge root1 path1 ui1 root2 path2 ui2 id showMergeFn =
       Trace.log (Printf.sprintf "Merge command: %s\n" cmd);
 
       let returnValue, mergeResultLog =
-        Lwt_unix.run (External.runExternalProgram cmd) in
+        Lwt_main.run (External.runExternalProgram cmd) in
 
       Trace.log (Printf.sprintf "Merge result (%s):\n%s\n"
                    (showStatus returnValue) mergeResultLog);
@@ -1594,7 +1594,7 @@ let merge root1 path1 ui1 root2 path2 ui2 id showMergeFn =
         assert false
       end;
 
-      Lwt_unix.run
+      Lwt_main.run
         (debug (fun () -> Util.msg "Committing results of merge\n");
          let (desc1, desc2, archTo) =
          let arch_fspath = Fspath.concat workingDirForMerge workingarch in

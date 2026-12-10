@@ -210,8 +210,8 @@ let win_create_session cmd args new_stdin new_stdout new_stderr =
       let ret = Some (fdIn, fdOut) in
       Hashtbl.add term_sessions childPid
         (fun () -> finally (fun () -> win_closepty pty)
-                           (fun () -> finally (fun () -> Lwt_unix.close fdOut)
-                                              (fun () -> Lwt_unix.close fdIn)));
+                           (fun () -> finally (fun () -> Lwt_util.safe_close_fd fdOut)
+                                              (fun () -> Lwt_util.safe_close_fd fdIn)));
       (ret, childPid)
 
 (* Like Unix.create_process except that we also try to set up a
@@ -272,7 +272,7 @@ let unix_create_session cmd args new_stdin new_stdout new_stderr =
           let ret = Some (fd, fd) in
           Hashtbl.add term_sessions childPid
             (fun () -> safe_close slaveFd;
-                       finally (fun () -> Lwt_unix.close fd)
+                       finally (fun () -> Lwt_util.safe_close_fd fd)
                                (fun () -> ignore (safe_waitpid childPid)));
           (ret, childPid)
       end
@@ -401,29 +401,6 @@ let parseCtrlSeq s =
 let processEscapes s =
   parseCtrlSeq s
 
-(* Wait until there is input. If there is terminal input s,
-   return Some s. Otherwise, return None. *)
-let rec termInput (fdTerm, _) fdInput =
-  let buf = Bytes.create 10000 in
-  let rec readPrompt () =
-    Lwt_unix.read fdTerm buf 0 10000 >>= fun len ->
-    if len = 0 then
-      (* The remote end is dead *)
-      Lwt.return None
-    else
-      let query = Bytes.sub_string buf 0 len in
-      if query = "\r\n" || query = "\n" || query = "\r" then
-        readPrompt ()
-      else
-        Lwt.return (Some (processEscapes query))
-  in
-  let connectionEstablished () =
-    Lwt_unix.wait_read fdInput >>= fun () -> Lwt.return None
-  in
-  Lwt_unix.run
-    (Lwt.choose
-       [readPrompt (); connectionEstablished ()])
-
 type termInteract = {
   userInput : string -> (string -> unit) -> unit;
   endInput : unit -> unit }
@@ -451,7 +428,7 @@ let handlePasswordRequests (fdIn, fdOut) {userInput; endInput} =
     Lwt.catch
       (fun () ->
         if !ended then Lwt.return 0
-        else Lwt_unix.write_substring fdOut (s ^ "\n") 0 (String.length s + 1))
+        else Lwt_unix.write_string fdOut (s ^ "\n") 0 (String.length s + 1))
       (terminalError "writing to shell terminal")
   in
   let promptUser () =
@@ -467,7 +444,8 @@ let handlePasswordRequests (fdIn, fdOut) {userInput; endInput} =
       let querytext = processEscapes query in
       if querytext = "" || String.trim querytext = "" then ()
       else
-        userInput querytext (fun s -> Lwt.ignore_result (sendResponse s))
+        userInput querytext (fun s ->
+          Lwt.dont_wait (fun () -> sendResponse s >>= fun _ -> Lwt.return_unit) (fun _ -> ()))
   in
   let rec loop () =
     (* When reading from a pty, the reading loop will not stop even when the
@@ -485,8 +463,12 @@ let handlePasswordRequests (fdIn, fdOut) {userInput; endInput} =
         if !ended then begin (* The shell connection has been established *)
           Lwt.return ()
         end else begin
-          Lwt.ignore_result (Lwt_unix.sleep 0.05 >>= fun () -> (* Give time for connection checks *)
-            Lwt.return (if not !ended then promptUser ()));
+          Lwt.dont_wait
+            (fun () ->
+               Lwt_unix.sleep 0.05 >>= fun () -> (* Give time for connection checks *)
+               if not !ended then promptUser ();
+               Lwt.return_unit)
+            (fun _ -> ());
           loop ()
         end
   in
