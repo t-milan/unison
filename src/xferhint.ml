@@ -38,20 +38,34 @@ module FPMap =
 
 type handle = Os.fullfingerprint
 
-(* map(fingerprint, path) *)
-let fingerprint2pathMap = FPMap.create 10000
+module State = struct
+  type t = {
+    fingerprint2pathMap : (Fspath.t * Path.local) FPMap.t;
+  }
+
+  let create () = { fingerprint2pathMap = FPMap.create 10000 }
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st = FPMap.clear st.fingerprint2pathMap
+end
 
 let deleteEntry fp =
   debug (fun () ->
     Util.msg "deleteEntry: fp=%s\n" (Os.fullfingerprint_to_string fp));
-  FPMap.remove fingerprint2pathMap fp
+  FPMap.remove (State.current ()).fingerprint2pathMap fp
 
 let lookup fp =
   assert (Prefs.read xferbycopying);
   debug (fun () ->
     Util.msg "lookup: fp = %s\n" (Os.fullfingerprint_to_string fp));
   try
-    let (fspath, path) = FPMap.find fingerprint2pathMap fp in
+    let (fspath, path) = FPMap.find (State.current ()).fingerprint2pathMap fp in
     Some (fspath, path, fp)
   with Not_found ->
     None
@@ -62,5 +76,5 @@ let insertEntry fspath path fp =
       Util.msg "insertEntry: fspath=%s, path=%s, fp=%s\n"
         (Fspath.toDebugString fspath)
         (Path.toString path) (Os.fullfingerprint_to_string fp));
-    FPMap.replace fingerprint2pathMap fp (fspath, path)
+    FPMap.replace (State.current ()).fingerprint2pathMap fp (fspath, path)
   end

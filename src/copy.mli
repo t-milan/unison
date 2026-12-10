@@ -1,4 +1,12 @@
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 (* Transfer a file from one replica to the other *)
 val file :
     Common.root         (* root of source *)

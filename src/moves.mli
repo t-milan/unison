@@ -15,6 +15,14 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 val enabled : unit -> bool
 (** Is the moves feature enabled? *)
 

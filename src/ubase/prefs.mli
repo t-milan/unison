@@ -2,6 +2,19 @@
 (* $I3: Copyright 1999-2002 (see COPYING for details) $ *)
 
 type 'a t
+type 'a pref = 'a t
+
+module Config : sig
+  type t
+  val create : unit -> t
+  val clone : t -> t
+  val current : unit -> t
+  val get : t -> 'a pref -> 'a
+  val set : t -> 'a pref -> 'a -> unit
+  val override_default : t -> 'a pref -> 'a -> unit
+  val reset : t -> unit
+  val with_config : t -> (unit -> 'b) -> 'b
+end
 
 val read : 'a t -> 'a
 val set : 'a t -> 'a -> unit
@@ -151,7 +164,8 @@ val printUsageForMan : unit -> unit
 (* ---------------------------------------------------------------------- *)
 
 (* The name of the preferences file (if any), not including the .prf         *)
-val profileName : string option ref
+val getProfileName : unit -> string option
+val setProfileName : string option -> unit
 
 (* Calculate the full pathname of a preference file                          *)
 val profilePathname : ?add_ext:bool -> string -> string

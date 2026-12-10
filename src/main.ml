@@ -254,6 +254,7 @@ let init () = begin
   end;
 
   (* Start a server if requested *)
+  Context.init ();
   if Util.StringMap.mem serverPrefName argv then begin
     catch_all (fun () ->
       Os.createUnisonDir();

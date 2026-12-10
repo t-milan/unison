@@ -54,29 +54,6 @@ let () = featMovesValid :=
 
 (*------------*)
 
-let moves = Hashtbl.create 100
-let hides = Hashtbl.create 100
-
-let hide path = Hashtbl.add hides path true
-let isHidden path = Hashtbl.mem hides path
-
-let set path differ = Hashtbl.add moves path differ
-let isSet path = Hashtbl.mem moves path
-let getMove path = Hashtbl.find_opt moves path
-
-let makeReconItem path ri =
-  match getMove path with
-  | Some replicas -> Some {ri with replicas}
-  | None -> if isHidden path then None else Some ri
-
-let r = function
-  | {replicas = Different _; path1; _} as ri when Prefs.read detectmoves ->
-      makeReconItem path1 ri
-  | {replicas = Different _; _}
-  | {replicas = Problem _ ; _} as ri -> Some ri
-
-(*------------*)
-
 type 'a moveCand =
   { path : Path.t;
     dir : Path.t;
@@ -102,29 +79,69 @@ module FPMap =
        let equal = Os.fullfingerprintEqual
      end)
 
-(* Since moves are detected on the client then must keep candidates for both
-   replicas separately. *)
-let files1 : file moveCands FPMap.t = FPMap.create 1000
-let files2 : file moveCands FPMap.t = FPMap.create 1000
+module State = struct
+  type t = {
+    moves : (Path.t, Common.replicas) Hashtbl.t;
+    hides : (Path.t, bool) Hashtbl.t;
+    files1 : file moveCands FPMap.t;
+    files2 : file moveCands FPMap.t;
+    dirs1 : (int, dir moveCands) Hashtbl.t;
+    dirs2 : (int, dir moveCands) Hashtbl.t;
+  }
 
-let dirs1 : (int, dir moveCands) Hashtbl.t = Hashtbl.create 100
-let dirs2 : (int, dir moveCands) Hashtbl.t = Hashtbl.create 100
+  let create () = {
+    moves = Hashtbl.create 100;
+    hides = Hashtbl.create 100;
+    files1 = FPMap.create 1000;
+    files2 = FPMap.create 1000;
+    dirs1 = Hashtbl.create 100;
+    dirs2 = Hashtbl.create 100;
+  }
 
-let reset () =
-  FPMap.reset files1;
-  FPMap.reset files2;
-  Hashtbl.reset dirs1;
-  Hashtbl.reset dirs2;
-  Hashtbl.reset hides;
-  Hashtbl.reset moves
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    FPMap.reset st.files1;
+    FPMap.reset st.files2;
+    Hashtbl.reset st.dirs1;
+    Hashtbl.reset st.dirs2;
+    Hashtbl.reset st.hides;
+    Hashtbl.reset st.moves
+end
+
+let hide path = Hashtbl.add (State.current ()).hides path true
+let isHidden path = Hashtbl.mem (State.current ()).hides path
+
+let set path differ = Hashtbl.add (State.current ()).moves path differ
+let isSet path = Hashtbl.mem (State.current ()).moves path
+let getMove path = Hashtbl.find_opt (State.current ()).moves path
+
+let makeReconItem path ri =
+  match getMove path with
+  | Some replicas -> Some {ri with replicas}
+  | None -> if isHidden path then None else Some ri
+
+let r = function
+  | {replicas = Different _; path1; _} as ri when Prefs.read detectmoves ->
+      makeReconItem path1 ri
+  | {replicas = Different _; _}
+  | {replicas = Problem _ ; _} as ri -> Some ri
+
+let reset () = State.reset (State.current ())
 
 let filesOfRep = function
-  | `REP1 -> files1
-  | `REP2 -> files2
+  | `REP1 -> (State.current ()).files1
+  | `REP2 -> (State.current ()).files2
 
 let dirsOfRep = function
-  | `REP1 -> dirs1
-  | `REP2 -> dirs2
+  | `REP1 -> (State.current ()).dirs1
+  | `REP2 -> (State.current ()).dirs2
 
 let repToString = function
   | `REP1 -> "replica1"

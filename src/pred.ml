@@ -22,16 +22,40 @@ let debug = Util.debug "pred"
 (*                              TYPES                               *)
 (********************************************************************)
 
-type t =
-  { pref: string list Prefs.t;
-    name: string;                  (* XXX better to get it from Prefs! *)
-    mutable default: string list;
-    mutable last_pref : string list;
+type compiled_cache =
+  { mutable last_pref : string list;
     mutable last_def : string list;
     mutable last_mode : Case.mode;
     mutable compiled: Re.re;
     mutable associated_strings : (Re.re * string) list;
   }
+
+type t =
+  { id : int;
+    pref: string list Prefs.t;
+    name: string;                  (* XXX better to get it from Prefs! *)
+    mutable default: string list;
+  }
+
+let next_pred_id = Atomic.make 0
+
+let cache_key : (int, compiled_cache) Hashtbl.t Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> Hashtbl.create 16)
+
+let get_cache p =
+  let tbl = Domain.DLS.get cache_key in
+  match Hashtbl.find_opt tbl p.id with
+  | Some c -> c
+  | None ->
+      let c =
+        { last_pref = [];
+          last_def = [];
+          last_mode = (Case.ops())#mode;
+          compiled = Re.compile Re.empty;
+          associated_strings = [] }
+      in
+      Hashtbl.add tbl p.id c;
+      c
 
 let error_msg s =
    Printf.sprintf "bad pattern: %s\n\
@@ -120,16 +144,17 @@ let create name ~category ?(local=false) ?send ?(initial = []) fulldoc =
          ignore (compile_pattern string); (* Check well-formedness *)
         string :: oldList)
       (fun l -> l) Umarshal.(list string) in
-  {pref = pref; name = name;
-   last_pref = []; default = []; last_def = []; last_mode = (Case.ops())#mode;
-   compiled = Re.compile Re.empty; associated_strings = []}
+  { id = Atomic.fetch_and_add next_pred_id 1;
+    pref = pref;
+    name = name;
+    default = [] }
 
 let addDefaultPatterns p pats =
   p.default <- List.append pats p.default
 
 let alias p n = Prefs.alias p.pref n
 
-let recompile mode p =
+let recompile mode p c =
   let pref = Prefs.read p.pref in
   let compiledList = List.map compile_pattern (List.append p.default pref) in
   let compiled = Re.alt (List.map fst compiledList) in
@@ -143,20 +168,22 @@ let recompile mode p =
                        None -> None
                      | Some v -> Some (handleCase re,v))
                   compiledList in
-  p.compiled <- handleCase compiled;
-  p.associated_strings <- strings;
-  p.last_pref <- pref;
-  p.last_def <- p.default;
-  p.last_mode <- mode
+  c.compiled <- handleCase compiled;
+  c.associated_strings <- strings;
+  c.last_pref <- pref;
+  c.last_def <- p.default;
+  c.last_mode <- mode
 
 let recompile_if_needed p =
+  let c = get_cache p in
   let mode = (Case.ops())#mode in
   if
-    p.last_mode <> mode ||
-    p.last_pref != Prefs.read p.pref ||
-    p.last_def != p.default
+    c.last_mode <> mode ||
+    c.last_pref != Prefs.read p.pref ||
+    c.last_def != p.default
   then
-    recompile mode p
+    recompile mode p c;
+  c
 
 (********************************************************************)
 (*                         IMPORT / EXPORT                          *)
@@ -167,26 +194,26 @@ let intern p regexpStringList = Prefs.set p.pref regexpStringList
 let extern p = Prefs.read p.pref
 
 let extern_associated_strings p =
-  recompile_if_needed p;
-  List.map snd p.associated_strings
+  let c = recompile_if_needed p in
+  List.map snd c.associated_strings
 
 (********************************************************************)
 (*                             TESTING                              *)
 (********************************************************************)
 
 let test p s =
-  recompile_if_needed p;
-  let res = Re.execp p.compiled ((Case.ops())#normalizeMatchedString s) in
+  let c = recompile_if_needed p in
+  let res = Re.execp c.compiled ((Case.ops())#normalizeMatchedString s) in
   debug (fun() -> Util.msg "%s '%s' = %b\n" p.name s res);
   res
 
 let assoc p s =
-  recompile_if_needed p;
+  let c = recompile_if_needed p in
   let s = (Case.ops())#normalizeMatchedString s in
-  snd (List.find (fun (re,_) -> Re.execp re s) p.associated_strings)
+  snd (List.find (fun (re,_) -> Re.execp re s) c.associated_strings)
 
 let assoc_all p s =
-  recompile_if_needed p;
+  let c = recompile_if_needed p in
   let s = (Case.ops())#normalizeMatchedString s in
   List.map snd
-    (List.filter (fun (re,_) -> Re.execp re s) p.associated_strings)
+    (List.filter (fun (re,_) -> Re.execp re s) c.associated_strings)

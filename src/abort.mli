@@ -1,4 +1,12 @@
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 (* Clear the list of aborted items. *)
 val reset : unit -> unit
 

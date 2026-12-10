@@ -155,7 +155,56 @@ let rootsName : string Prefs.t =
 
 let getRootsName () = Prefs.read rootsName
 
-let foundArchives = ref true
+module State = struct
+  type t = {
+    mutable foundArchives : bool;
+    archiveInfoCache : (string, Unix.LargeFile.stats option) Hashtbl.t;
+    archiveCache : (string, archive) Hashtbl.t;
+    archivePropCache : (string, Proplist.t) Hashtbl.t;
+    heldLocks : (string, bool) Hashtbl.t;
+    mutable locked : bool;
+    mutable fileLength : int;
+    mutable t0 : float;
+    previousFindOptions : (string, Props.dirChangedStamp * Path.t list) Hashtbl.t;
+  }
+
+  let create () = {
+    foundArchives = true;
+    archiveInfoCache = Hashtbl.create 7;
+    archiveCache = Hashtbl.create 7;
+    archivePropCache = Hashtbl.create 7;
+    heldLocks = Hashtbl.create 4;
+    locked = false;
+    fileLength = 0;
+    t0 = 0.;
+    previousFindOptions = Hashtbl.create 7;
+  }
+
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let release_locks st =
+    Hashtbl.iter (fun l _ -> Lock.release l) st.heldLocks;
+    Hashtbl.clear st.heldLocks;
+    st.locked <- false
+
+  let reset st =
+    release_locks st;
+    st.foundArchives <- true;
+    Hashtbl.clear st.archiveInfoCache;
+    Hashtbl.clear st.archiveCache;
+    Hashtbl.clear st.archivePropCache;
+    st.fileLength <- 0;
+    st.t0 <- 0.;
+    Hashtbl.clear st.previousFindOptions
+end
+
+let foundArchives () = (State.current ()).foundArchives
 
 (*****************************************************************************)
 (*                           COMMON DEFINITIONS                              *)
@@ -616,7 +665,6 @@ let getArchiveInfo f =
        with Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) ->
          None)
 
-let archiveInfoCache = Hashtbl.create 7
 (* [postCommitArchive (fspath, v)] finishes the committing protocol by
    copying files from NewArch-files to MainArch-files *)
 let postCommitArchiveLocal (fspath,())
@@ -665,7 +713,7 @@ let postCommitArchiveLocal (fspath,())
        System.rename ftmp fto;
        System.fsync_dir (Filename.dirname fto);
        let arcFspath = Util.fileInUnisonDir toname in
-       Hashtbl.replace archiveInfoCache thisRoot (getArchiveInfo arcFspath)))
+       Hashtbl.replace (State.current ()).archiveInfoCache thisRoot (getArchiveInfo arcFspath)))
 
 (* [postCommitArchiveOnRoot root v] invokes [postCommitArchive fspath v] on
    the server, where [fspath] is the path to root on the server *)
@@ -677,29 +725,23 @@ let postCommitArchiveOnRoot: Common.root -> unit -> unit Lwt.t =
 (*                           Archive cache                               *)
 (*************************************************************************)
 
-(* archiveCache: map(rootGlobalName, archive) *)
-let archiveCache = Hashtbl.create 7
-
 (* Retrieve an archive from the cache *)
 let getArchive (thisRoot: string): archive =
-  Hashtbl.find archiveCache thisRoot
+  Hashtbl.find (State.current ()).archiveCache thisRoot
 
 (* Update the cache. *)
 let setArchiveLocal (thisRoot: string) (archive: archive) =
   (* Also this: *)
   debug (fun () -> Printf.eprintf "Setting archive for %s\n" thisRoot);
-  Hashtbl.replace archiveCache thisRoot archive
-
-(* archiveCache: map(rootGlobalName, property list) *)
-let archivePropCache = Hashtbl.create 7
+  Hashtbl.replace (State.current ()).archiveCache thisRoot archive
 
 (* Retrieve an archive property list from the cache *)
 let getArchiveProps (thisRoot: string): Proplist.t =
-  Hashtbl.find archivePropCache thisRoot
+  Hashtbl.find (State.current ()).archivePropCache thisRoot
 
 (* Update the property list cache. *)
 let setArchivePropsLocal (thisRoot: string) (props: Proplist.t) =
-  Hashtbl.replace archivePropCache thisRoot props
+  Hashtbl.replace (State.current ()).archivePropCache thisRoot props
 
 let fileUnchanged oldInfo newInfo =
   match oldInfo, newInfo with
@@ -719,7 +761,7 @@ let fileUnchanged oldInfo newInfo =
 
 let archiveUnchanged thisRoot newInfo =
   try
-    fileUnchanged (Hashtbl.find archiveInfoCache thisRoot) newInfo
+    fileUnchanged (Hashtbl.find (State.current ()).archiveInfoCache thisRoot) newInfo
   with Not_found ->
     false
 
@@ -944,7 +986,7 @@ let setArchiveData thisRoot fspath (arch, hash, magic, properties) info =
   setArchiveLocal thisRoot arch;
   setArchivePropsLocal thisRoot properties;
   internArchivePropsdata properties;
-  Hashtbl.replace archiveInfoCache thisRoot info;
+  Hashtbl.replace (State.current ()).archiveInfoCache thisRoot info;
   if archMode <> curMode then populateCacheFromArchive fspath arch;
   Lwt.return (Some (hash, magic))
 
@@ -953,7 +995,7 @@ let clearArchiveData thisRoot =
   setArchivePropsLocal thisRoot
     (Proplist.add caseKey (Case.ops ())#modeDesc Proplist.empty);
   internArchivePropsdata Proplist.empty;
-  Hashtbl.remove archiveInfoCache thisRoot;
+  Hashtbl.remove (State.current ()).archiveInfoCache thisRoot;
   Lwt.return (Some ("", ""))
 
 (* Load (main) root archive and cache it on the given server *)
@@ -991,7 +1033,7 @@ let loadArchiveOnRoot: Common.root -> bool -> (string * string) option Lwt.t =
        let arcFspath = Util.fileInUnisonDir arcName in
 
        if Prefs.read ignoreArchives then begin
-         foundArchives := false;
+         (State.current ()).foundArchives <- false;
          clearArchiveData thisRoot
        end else if optimistic then begin
          let (newArcName, _) = archiveName fspath NewArch in
@@ -1076,13 +1118,8 @@ let loadArchives (optimistic: bool) =
 (*                               Archive locking                             *)
 (*****************************************************************************)
 
-(* Keep track of acquired locks to attempt releasing stale locks at process
-   exit. There is no point in keeping unnecessary locks around. *)
-let heldLocks = Hashtbl.create 4
-
 let releaseHeldLocks () =
-  Hashtbl.iter (fun l _ -> Lock.release l) heldLocks;
-  Hashtbl.clear heldLocks
+  State.release_locks (State.current ())
 
 let () = at_exit releaseHeldLocks
 
@@ -1095,13 +1132,13 @@ let lockResourceAcquire, lockResourceRelease =
   let acquire reg_f name =
     if Lock.acquire name then begin
       ignore (reg_f name);
-      Hashtbl.add heldLocks name true;
+      Hashtbl.add (State.current ()).heldLocks name true;
       true
     end else
       false
   in
   let release name =
-    Hashtbl.remove heldLocks name;
+    Hashtbl.remove (State.current ()).heldLocks name;
     Lock.release name
   in
   let res = Remote.resourceWithConnCleanup release release in
@@ -1149,19 +1186,15 @@ let ignorelocks =
      ^ "not a good idea to set this option in a profile: it is intended for "
      ^ "command-line use.")
 
-let locked = ref false
-
-(* [unlockArchives] may not always be run in exceptional conditions even
-   though the locks are dropped when the connection is closed.
-
-   FIXME: [locked] is likely a relic that could be removed. It does not seem to
-   serve any functional purpose and it is not aware of multiple connections. *)
 let () =
   Remote.at_conn_close
-    (fun () -> if Hashtbl.length heldLocks = 0 then locked := false)
+    (fun () ->
+       let st = State.current () in
+       if Hashtbl.length st.heldLocks = 0 then st.locked <- false)
 
 let lockArchives () =
-  if !locked then
+  let st = State.current () in
+  if st.locked then
     Lwt.return ()
   else
   Globals.allRootsMap
@@ -1183,14 +1216,15 @@ let lockArchives () =
              @ whatToDo @
               ["Wait for the other instance to finish, or pass -ignorelocks if you are certain no other instance is running."]))))
     end else begin
-      locked := true;
+      st.locked <- true;
       Lwt.return ()
     end)
 
 let unlockArchives () =
-  if !locked then begin
+  let st = State.current () in
+  if st.locked then begin
     Globals.allRootsIter (fun r -> unlockArchiveOnRoot r ()) >>= (fun () ->
-    locked := false;
+    st.locked <- false;
     Lwt.return ())
   end else
     Lwt.return ()
@@ -1273,7 +1307,7 @@ let doArchiveCrashRecovery () =
   (* Now verify that there are old archives on all hosts *)
   if forall oldnamesExist then begin
     (* We're happy *)
-    foundArchives := true;
+    (State.current ()).foundArchives <- true;
     Lwt.return ()
   end else if exists oldnamesExist then
     Globals.allRootsMap
@@ -1296,7 +1330,7 @@ let doArchiveCrashRecovery () =
              ["Please delete archive files as appropriate and try again";
              "or invoke Unison with -ignorearchives flag."]))))
   else begin
-    foundArchives := false;
+    (State.current ()).foundArchives <- false;
     let expectedRoots =
       String.concat "\n\t" (List.map root2string (Globals.rootsList ())) in
      Util.warn
@@ -1544,8 +1578,6 @@ type scanInfo =
 let bigFileLength = 10 * 1024
 let bigFileLengthFS = Uutil.Filesize.ofInt bigFileLength
 let smallFileLength = 1024
-let fileLength = ref 0
-let t0 = ref 0.
 
 (* Note that we do *not* want to do any status displays from the server
    side, since this will cause the server to block until the client has
@@ -1553,35 +1585,38 @@ let t0 = ref 0.
    the status display message -- thus effectively serializing the client
    and server! *)
 let showStatusAddLength scanInfo info =
+  let st = State.current () in
   let len1 = Props.length info.Fileinfo.desc in
   let len2 = Osx.ressLength info.Fileinfo.osX.Osx.ressInfo in
     if len1 >= bigFileLengthFS || len2 >= bigFileLengthFS then
-      fileLength := bigFileLength
+      st.fileLength <- bigFileLength
     else
-      fileLength :=
+      st.fileLength <-
         min bigFileLength
-          (!fileLength + Uutil.Filesize.toInt len1 + Uutil.Filesize.toInt len2)
+          (st.fileLength + Uutil.Filesize.toInt len1 + Uutil.Filesize.toInt len2)
 
 let showStatus scanInfo path =
-  fileLength := !fileLength + smallFileLength;
-  if !fileLength >= bigFileLength then begin
-    fileLength := 0;
+  let st = State.current () in
+  st.fileLength <- st.fileLength + smallFileLength;
+  if st.fileLength >= bigFileLength then begin
+    st.fileLength <- 0;
     let t = Unix.gettimeofday () in
-      if t -. !t0 > 0.05 then begin
+      if t -. st.t0 > 0.05 then begin
         if scanInfo.showStatus then
           Uutil.showUpdateStatus (Path.toString path);
         Abort.checkAll ();
-        t0 := t
+        st.t0 <- t
       end
   end
 
 let showStatusDir scanInfo path =
+  let st = State.current () in
   let t = Unix.gettimeofday () in
-  if t -. !t0 > 0.05 then begin
+  if t -. st.t0 > 0.05 then begin
     if scanInfo.showStatus then
       Uutil.showUpdateStatus (Path.toString path);
     Abort.checkAll ();
-    t0 := t
+    st.t0 <- t
   end
 
 (* BCP (4/09) The code above tries to be smart about showing status messages
@@ -2532,9 +2567,7 @@ let checkNoUpdatePredicateChange thisRoot paths =
 
 (* This contains the list of synchronized paths and the directory stamps
    used by the previous update detection, when a watcher process is used.
-   This make it possible to know when the state of the watcher process
-   needs to be reset. *)
-let previousFindOptions = Hashtbl.create 7
+   Stored per-session in [State.t.previousFindOptions]. *)
 
 (* for the given path, find the archive and compute the list of update
    items; as a side effect, update the local archive w.r.t. time-stamps for
@@ -2569,9 +2602,10 @@ let t1 = Unix.gettimeofday () in
   let (cacheFilename, _) = archiveName fspath FPCache in
   let cacheFile = Util.fileInUnisonDir cacheFilename in
   Fpcache.init scanInfo.fastCheck (Prefs.read ignoreArchives) cacheFile;
+  let prevOpts = (State.current ()).previousFindOptions in
   let unchangedOptions =
     try
-      Hashtbl.find previousFindOptions scanInfo.archHash
+      Hashtbl.find prevOpts scanInfo.archHash
       = (scanInfo.dirStamp, pathList)
     with Not_found ->
       false
@@ -2619,10 +2653,10 @@ let t1 = Unix.gettimeofday () in
         filterPaths pathList (List.append unsynchronizedPaths paths)
     | _ ->
         if wantWatcher && Fswatch.start scanInfo.archHash then
-          Hashtbl.replace previousFindOptions
+          Hashtbl.replace prevOpts
             scanInfo.archHash (scanInfo.dirStamp, pathList)
         else
-          Hashtbl.remove previousFindOptions scanInfo.archHash;
+          Hashtbl.remove prevOpts scanInfo.archHash;
         List.map (fun p -> (p, Some PathTreeLeaf)) pathList
   in
   let (archive, updates) =
@@ -2669,7 +2703,7 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
        (fun () ->
           loadArchives true >>= (fun (ok, checksums) ->
           begin if ok then begin
-            if not (Prefs.read ignoreArchives) then foundArchives := true;
+            if not (Prefs.read ignoreArchives) then (State.current ()).foundArchives <- true;
             Lwt.return checksums
           end else begin
             doArchiveCrashRecovery () >>= (fun () ->

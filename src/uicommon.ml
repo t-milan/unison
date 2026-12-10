@@ -198,7 +198,7 @@ let testFunction =
 
 (* When no archives were found, we omit 'new' in status descriptions, since
    *all* files would be marked new and this won't make sense to the user. *)
-let choose s1 s2 = if !Update.foundArchives then s1 else s2
+let choose s1 s2 = if Update.foundArchives () then s1 else s2
 
 let showprev =
   Prefs.createBool "showprev" false
@@ -1020,7 +1020,7 @@ let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
   Globals.setRawRoots !cmdLineRawRoots;
 
   (* Tell the preferences module the name of the profile *)
-  Prefs.profileName := Some(profileName);
+  Prefs.setProfileName (Some profileName);
 
   (* Check whether the -selftest flag is present on the command line *)
   let testFlagPresent =
@@ -1382,7 +1382,7 @@ module Session = struct
        | _ -> ()
      with _ -> ());
     Globals.uninstallRoots ();
-    Prefs.profileName := None;
+    Prefs.setProfileName None;
     initComplete := false
 
   let finalize_roots_and_connect ~displayWaitMessage () =
@@ -1417,7 +1417,7 @@ module Session = struct
               profileName f));
     Prefs.resetToDefaults ();
     Globals.uninstallRoots ();
-    Prefs.profileName := Some profileName;
+    Prefs.setProfileName (Some profileName);
     Prefs.loadTheFile ();
     if List.length (Globals.rawRoots ()) <> 2 then
       raise
@@ -1430,7 +1430,7 @@ module Session = struct
     close_session ();
     Prefs.resetToDefaults ();
     Globals.uninstallRoots ();
-    Prefs.profileName := None;
+    Prefs.setProfileName None;
     Globals.setRawRoots [root1; root2];
     if prefs <> [] then Prefs.loadStrings prefs;
     finalize_roots_and_connect ~displayWaitMessage ()
@@ -1447,7 +1447,7 @@ module Session = struct
     let items, any_equal_updates, dangerous_paths =
       Recon.reconcileAll ~allowPartial:true updates
     in
-    let found_archives = !Update.foundArchives in
+    let found_archives = Update.foundArchives () in
     if not found_archives then Update.commitUpdates ();
     if items = [] && found_archives && Prefs.read repeat = `NoRepeat then
       Update.commitUpdates ();
@@ -1469,7 +1469,7 @@ module Session = struct
       reconItemList =
     let summary = summarize reconItemList in
     if summary.updates_to_do = 0 then begin
-      if commit_archive && !Update.foundArchives && Prefs.read repeat = `NoRepeat
+      if commit_archive && Update.foundArchives () && Prefs.read repeat = `NoRepeat
       then
         Update.commitUpdates ();
       {

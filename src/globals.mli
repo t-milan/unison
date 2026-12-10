@@ -4,6 +4,14 @@
 (* Global variables and functions needed by top-level modules and user       *)
 (* interfaces                                                                *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 (* The raw names of the roots as specified in the profile or on the command  *)
 (* line                                                                      *)
 val rawRoots : unit -> string list

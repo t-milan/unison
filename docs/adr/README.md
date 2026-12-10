@@ -13,3 +13,4 @@ This directory documents significant architectural decisions made for this Uniso
 | [0007](0007-modern-unicode-16.md) | Modern Unicode 16.0 Engine and Full Non-BMP Support | Accepted |
 | [0008](0008-retire-ubase-stdlib-forks.md) | Retire Obsolete `ubase` Stdlib Forks (`Safelist`, `MyMap`, `Rx`, `Uarg`) | Accepted |
 | [0009](0009-modern-lwt-and-poll-io.md) | Replace Vendored 2005 Lwt with Upstream `lwt` + `lwt.unix` and `poll(2)` Engine | Accepted |
+| [0010](0010-explicit-session-context.md) | Explicit Session `Context.t` and `Prefs.Config.t` via OCaml 5 `Domain.DLS` | Accepted |

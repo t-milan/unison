@@ -570,9 +570,10 @@ let contains_newline s =
 
 type session_state =
   | Idle
-  | Open of { profile : string option }
+  | Open of { profile : string option; ctx : Context.t }
   | Scanned of {
       profile : string option;
+      ctx : Context.t;
       mutable items : Common.reconItem array;
       dangerous_paths : Path.t list;
     }
@@ -582,7 +583,27 @@ let state_name = function
   | Open _ -> "open"
   | Scanned _ -> "scanned"
 
+let state_context = function
+  | Idle -> None
+  | Open { ctx; _ } -> Some ctx
+  | Scanned { ctx; _ } -> Some ctx
+
 let current_state : session_state ref = ref Idle
+
+let with_active_context f =
+  match state_context !current_state with
+  | Some ctx -> Context.with_context ctx f
+  | None -> f ()
+
+let close_active_session () =
+  match state_context !current_state with
+  | Some ctx ->
+      Context.with_context ctx (fun () ->
+        (try Uicommon.Session.close_session () with _ -> ());
+        Context.reset ctx);
+      current_state := Idle
+  | None ->
+      current_state := Idle
 let next_prompt_id = ref 1
 
 let alloc_prompt_id () =
@@ -981,7 +1002,7 @@ let handle_delete_profile params =
   if not (is_safe_profile_name name) then
     rpc_err "invalid_params" ("Invalid profile name: " ^ name);
   (match !current_state with
-   | Open { profile = Some p } | Scanned { profile = Some p; _ } when p = name ->
+   | Open { profile = Some p; _ } | Scanned { profile = Some p; _ } when p = name ->
        rpc_err "invalid_state" "Cannot delete the currently open profile"
    | _ -> ());
   let filename = Prefs.profilePathname name in
@@ -1012,28 +1033,29 @@ let handle_open_profile params =
   let displayWaitMessage () =
     emit_event "status" (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
   in
-  current_state := Idle;
-  match opt_string params "name" with
-  | Some name ->
-      if not (is_safe_profile_name name) then
-        rpc_err "invalid_params" ("Invalid profile name: " ^ name);
-      let filename = Prefs.profilePathname name in
-      if not (System.file_exists filename) then
-        rpc_err "not_found" ("Profile does not exist: " ^ name);
-      Uicommon.Session.open_profile ~displayWaitMessage name;
-      current_state := Open { profile = Some name };
-      current_roots_json (Some name)
-  | None ->
-      let root1 = req_string params "root1" in
-      let root2 = req_string params "root2" in
-      let prefs = Option.value ~default:[] (opt_string_list params "prefs") in
-      Uicommon.Session.open_roots ~displayWaitMessage ~prefs root1 root2;
-      current_state := Open { profile = None };
-      current_roots_json None
+  close_active_session ();
+  let ctx = Context.create () in
+  Context.with_context ctx (fun () ->
+    match opt_string params "name" with
+    | Some name ->
+        if not (is_safe_profile_name name) then
+          rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+        let filename = Prefs.profilePathname name in
+        if not (System.file_exists filename) then
+          rpc_err "not_found" ("Profile does not exist: " ^ name);
+        Uicommon.Session.open_profile ~displayWaitMessage name;
+        current_state := Open { profile = Some name; ctx };
+        current_roots_json (Some name)
+    | None ->
+        let root1 = req_string params "root1" in
+        let root2 = req_string params "root2" in
+        let prefs = Option.value ~default:[] (opt_string_list params "prefs") in
+        Uicommon.Session.open_roots ~displayWaitMessage ~prefs root1 root2;
+        current_state := Open { profile = None; ctx };
+        current_roots_json None)
 
 let handle_close_profile () =
-  Uicommon.Session.close_session ();
-  current_state := Idle;
+  close_active_session ();
   Json.Object [("closed", Json.bool true)]
 
 type scan_file_filter = {
@@ -1171,14 +1193,14 @@ let collect_equal_items items_arr =
   (Json.Array (List.rev !acc), !equal_count, !equal_bytes)
 
 let handle_scan params =
-  let profile =
+  let profile, ctx =
     match !current_state with
     | Idle -> rpc_err "invalid_state" "No profile or roots open; call open_profile first"
-    | Open { profile } -> profile
-    | Scanned { profile; _ } ->
+    | Open { profile; ctx } -> (profile, ctx)
+    | Scanned { profile; ctx; _ } ->
         Uicommon.Session.unlock_archives ();
-        current_state := Open { profile };
-        profile
+        current_state := Open { profile; ctx };
+        (profile, ctx)
   in
   let pathsOpt =
     match opt_string_list params "paths" with
@@ -1214,7 +1236,7 @@ let handle_scan params =
     with
     | e when Abort.testException e ->
         (try Uicommon.Session.unlock_archives () with _ -> ());
-        current_state := Open { profile };
+        current_state := Open { profile; ctx };
         Error `Aborted
     | e ->
         (try Uicommon.Session.unlock_archives () with _ -> ());
@@ -1240,12 +1262,13 @@ let handle_scan params =
       let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
       if Array.length items_arr = 0 then begin
         Uicommon.Session.unlock_archives ();
-        current_state := Open { profile }
+        current_state := Open { profile; ctx }
       end else
         current_state :=
           Scanned
             {
               profile;
+              ctx;
               items = items_arr;
               dangerous_paths = res.dangerous_paths;
             };
@@ -1361,7 +1384,7 @@ let handle_ignore params =
     | other -> rpc_err "invalid_params" ("Unknown ignore mode: " ^ other)
   in
   let persisted =
-    match !Prefs.profileName with
+    match Prefs.getProfileName () with
     | Some _ ->
         Uicommon.addIgnorePattern pattern;
         true
@@ -1450,7 +1473,7 @@ let handle_sync params =
       in
       if not proceed then begin
         Uicommon.Session.unlock_archives ();
-        current_state := Open { profile = s.profile };
+        current_state := Open { profile = s.profile; ctx = s.ctx };
         Json.Object
           [
             ("transferred", Json.int 0);
@@ -1535,7 +1558,7 @@ let handle_sync params =
           Fun.protect
             ~finally:(fun () ->
               (try Uicommon.Session.unlock_archives () with _ -> ());
-              current_state := Open { profile = s.profile })
+              current_state := Open { profile = s.profile; ctx = s.ctx })
             (fun () ->
               Uicommon.Session.propagate
                 ~on_progress
@@ -1600,29 +1623,28 @@ let dispatch_request id method_name params =
       send_result id (handle_close_profile ());
       true
   | "scan" ->
-      send_result id (handle_scan params);
+      send_result id (with_active_context (fun () -> handle_scan params));
       true
   | "set_direction" ->
-      send_result id (handle_set_direction params);
+      send_result id (with_active_context (fun () -> handle_set_direction params));
       true
   | "ignore" ->
-      send_result id (handle_ignore params);
+      send_result id (with_active_context (fun () -> handle_ignore params));
       true
   | "diff" ->
-      send_result id (handle_diff params);
+      send_result id (with_active_context (fun () -> handle_diff params));
       true
   | "sync" ->
-      send_result id (handle_sync params);
+      send_result id (with_active_context (fun () -> handle_sync params));
       true
   | "abort" ->
-      Abort.all ();
+      with_active_context (fun () -> Abort.all ());
       send_result id (Json.Object [("aborted", Json.bool true)]);
       true
   | "prompt_reply" ->
       rpc_err "invalid_state" "No prompt is currently active"
   | "quit" ->
-      Uicommon.Session.close_session ();
-      current_state := Idle;
+      close_active_session ();
       send_result id (Json.Object [("ok", Json.bool true)]);
       false
   | other ->
@@ -1649,7 +1671,7 @@ let start () =
          ("unison_dir", Json.string Util.unisonDir);
        ]);
   Fun.protect
-    ~finally:(fun () -> Uicommon.Session.close_session ())
+    ~finally:close_active_session
     (fun () ->
       let rec loop () =
         match read_line_blocking () with

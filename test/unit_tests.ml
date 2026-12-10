@@ -778,6 +778,113 @@ let test_json () =
   let deep = String.make 200 '[' ^ String.make 200 ']' in
   expect_parse_err "excessive nesting depth" deep
 
+(* ------------------------------------------------------------------------- *)
+(* 9. Explicit Context.t, Prefs.Config.t & OCaml 5 multicore Domain tests    *)
+(* ------------------------------------------------------------------------- *)
+
+let test_context_and_domains () =
+  (* 9a. Single-domain isolation between two independent Context.t sessions *)
+  with_temp_dir "unison_ctx_test" (fun dir ->
+  let write_s p s = let oc = open_out_bin p in output_string oc s; close_out oc in
+  write_s (Filename.concat dir "f1.txt") "context-1-data";
+  write_s (Filename.concat dir "f2.txt") "context-2-data";
+  let fsp = Fspath.canonize (Some dir) in
+  let fp1 =
+    let p = Path.fromString "f1.txt" in
+    snd (Os.safeFingerprint fsp p (Fileinfo.get false fsp p) None)
+  in
+  let fp2 =
+    let p = Path.fromString "f2.txt" in
+    snd (Os.safeFingerprint fsp p (Fileinfo.get false fsp p) None)
+  in
+  let ctx1 = Context.create () in
+  let ctx2 = Context.create () in
+  let test_pred = Pred.create "ctx_isolation_pred" ~category:(`Internal `Other) "" in
+
+  Context.with_context ctx1 (fun () ->
+    Prefs.set Globals.batch true;
+    Case.init false true;
+    Pred.intern test_pred ["Name *.ml"];
+    Xferhint.insertEntry fsp (Path.fromString "a.ml") fp1;
+    Abort.all ();
+    check "ctx1 sees batch=true" (Prefs.read Globals.batch);
+    check "ctx1 sees fp1 in xferhint" (Xferhint.lookup fp1 <> None);
+    check "ctx1 sees Abort.isAll=true" (Abort.isAll ());
+    check "ctx1 pred matches a.ml" (Pred.test test_pred "a.ml"));
+
+  Context.with_context ctx2 (fun () ->
+    check "ctx2 isolated from ctx1 batch" (not (Prefs.read Globals.batch));
+    check "ctx2 isolated from ctx1 xferhint" (Xferhint.lookup fp1 = None);
+    check "ctx2 isolated from ctx1 abort" (not (Abort.isAll ()));
+    check "ctx2 isolated from ctx1 pred" (not (Pred.test test_pred "a.ml"));
+    Case.init true true;
+    Pred.intern test_pred ["Name *.txt"];
+    Xferhint.insertEntry fsp (Path.fromString "b.txt") fp2;
+    check "ctx2 pred case-insensitive matches README.TXT" (Pred.test test_pred "README.TXT"));
+
+  (* Outer context was restored cleanly even across exceptions *)
+  check_raises "with_context propagates exception"
+    (function Exit -> true | _ -> false)
+    (fun () ->
+       Context.with_context ctx1 (fun () -> raise Exit));
+  check "outer context unaffected by ctx1 abort" (not (Abort.isAll ()));
+
+  (* 9b. True OCaml 5 multicore Domain isolation *)
+  let d1 =
+    Domain.spawn (fun () ->
+      let ctx = Context.create () in
+      Context.with_context ctx (fun () ->
+        Case.init false true;
+        Prefs.set Globals.batch true;
+        Pred.intern test_pred ["Name *.ml"];
+        Xferhint.insertEntry fsp (Path.fromString "d1.ml") fp1;
+        Abort.all ();
+        let ok = ref true in
+        for _ = 1 to 2000 do
+          if not (Prefs.read Globals.batch) then ok := false;
+          if not (Pred.test test_pred "src/foo.ml") then ok := false;
+          if Pred.test test_pred "src/FOO.ML" then ok := false;
+          if Pred.test test_pred "src/foo.txt" then ok := false;
+          if Xferhint.lookup fp1 = None || Xferhint.lookup fp2 <> None then ok := false;
+          if not (Abort.isAll ()) then ok := false
+        done;
+        !ok))
+  in
+  let d2 =
+    Domain.spawn (fun () ->
+      let ctx = Context.create () in
+      Context.with_context ctx (fun () ->
+        Case.init true true;
+        Prefs.set Globals.batch false;
+        Pred.intern test_pred ["Name *.txt"];
+        Xferhint.insertEntry fsp (Path.fromString "d2.txt") fp2;
+        let ok = ref true in
+        for _ = 1 to 2000 do
+          if Prefs.read Globals.batch then ok := false;
+          if not (Pred.test test_pred "NOTES.TXT") then ok := false;
+          if Pred.test test_pred "src/foo.ml" then ok := false;
+          if Xferhint.lookup fp2 = None || Xferhint.lookup fp1 <> None then ok := false;
+          if Abort.isAll () then ok := false
+        done;
+        !ok))
+  in
+  check "Domain 1 isolated under concurrent multicore execution" (Domain.join d1);
+  check "Domain 2 isolated under concurrent multicore execution" (Domain.join d2);
+
+  (* 9c. Cross-Domain Atomic Abort propagation *)
+  let shared_abort = Abort.State.create () in
+  let started = Atomic.make false in
+  let worker =
+    Domain.spawn (fun () ->
+      Abort.State.with_state shared_abort (fun () ->
+        Atomic.set started true;
+        while not (Abort.isAll ()) do Domain.cpu_relax () done;
+        true))
+  in
+  while not (Atomic.get started) do Domain.cpu_relax () done;
+  Abort.State.with_state shared_abort (fun () -> Abort.all ());
+  check "Cross-Domain Abort.all observed via Atomic" (Domain.join worker))
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -786,5 +893,6 @@ let () =
   test_fingerprint_rsync_quotes ();
   test_lock_fsync_fpcache ();
   test_json ();
+  test_context_and_domains ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

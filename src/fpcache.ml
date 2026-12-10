@@ -27,10 +27,6 @@ module PathTbl =
        let hash = Hashtbl.hash
      end)
 
-let tbl = PathTbl.create 101
-
-(* Information for writing to the on-disk cache *)
-
 type entry =
   int * string * (Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp)
 
@@ -45,14 +41,32 @@ type state_out_channel =
   | Closed of (unit -> state_out_channel)
   | Error
 
-type state =
+type writer_state =
   { mutable oc : state_out_channel;
     mutable count : int;
     mutable size : Uutil.Filesize.t;
     mutable last : string;
     mutable queue : entry list }
 
-let state = ref None
+module State = struct
+  type t = {
+    tbl : (Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp) PathTbl.t;
+    mutable writer : writer_state option;
+  }
+
+  let create () = { tbl = PathTbl.create 101; writer = None }
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    PathTbl.clear st.tbl;
+    st.writer <- None
+end
 
 (****)
 
@@ -115,10 +129,10 @@ let read st ic =
         raise End_of_file
   in
   debug (fun () -> Util.msg "read chunk of %d files\n" (List.length q));
-  List.iter (fun (l, p, i) -> PathTbl.add tbl (decompress st l p) i) q
+  List.iter (fun (l, p, i) -> PathTbl.add (State.current ()).tbl (decompress st l p) i) q
 
 let closeOut ?(commit = false) st =
-  state := None;
+  (State.current ()).writer <- None;
   match st.oc with
   | OpenForWriting (oc, tmpPath, finalPath) ->
       if commit then begin
@@ -172,8 +186,9 @@ let rec write ?(tries = 1) state =
 (* Start and finish dealing with the cache *)
 
 let finish () =
-  PathTbl.clear tbl;
-  match !state with
+  let cur = State.current () in
+  PathTbl.clear cur.tbl;
+  match cur.writer with
     Some st -> if st.queue <> [] then write st;
                closeOut ~commit:true st
   | None    -> ()
@@ -224,7 +239,7 @@ let init fastCheck ignorearchives fspath =
                            (System.fspathToDebugString fspath) error);
         Error
     in
-    state :=
+    (State.current ()).writer <-
       Some { oc = Closed open_cache_file; count = 0; size = Uutil.Filesize.zero;
              last = ""; queue = [] }
   end
@@ -237,7 +252,7 @@ let maxCount = 5000
 let maxSize = Uutil.Filesize.ofInt (100 * 1024 * 1024)
 
 let save path v =
-  match !state with
+  match (State.current ()).writer with
     None ->
       ()
   | Some state ->
@@ -327,7 +342,7 @@ let fingerprint ?(newfile=false) fastCheck currfspath path info optFp =
   let res =
     try
       let (cachedDesc, cachedFp, cachedStamp, cachedRess) =
-        PathTbl.find tbl (Path.toString path) in
+        PathTbl.find (State.current ()).tbl (Path.toString path) in
       if
         not (clearlyUnchanged
                fastCheck path info cachedDesc cachedStamp cachedRess)

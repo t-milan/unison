@@ -592,17 +592,41 @@ let rsyncActivated =
      ^ "repeated 'rsync failure' errors, setting it to "
      ^ "false should permit you to synchronize the offending files.")
 
-let decompressor = ref Remote.MsgIdMap.empty
+module State = struct
+  type t = {
+    mutable decompressor :
+      ((Transfer.transfer_instruction -> unit) * (in_channel option ref * out_channel option ref))
+      Remote.MsgIdMap.t;
+    filesBeingTransferred : (Os.fullfingerprint, unit Lwt.u Queue.t) Hashtbl.t;
+  }
+
+  let create () = {
+    decompressor = Remote.MsgIdMap.empty;
+    filesBeingTransferred = Hashtbl.create 17;
+  }
+
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    st.decompressor <- Remote.MsgIdMap.empty;
+    Hashtbl.clear st.filesBeingTransferred
+end
 
 let resetDecompressorState () =
-  decompressor := Remote.MsgIdMap.empty
+  (State.current ()).decompressor <- Remote.MsgIdMap.empty
 let () = Remote.at_conn_close resetDecompressorState
 
 let processTransferInstruction conn (file_id, ti) =
   Util.convertUnixErrorsToTransient
     "processing a transfer instruction"
     (fun () ->
-       ignore ((fst (Remote.MsgIdMap.find file_id !decompressor)) ti))
+       ignore ((fst (Remote.MsgIdMap.find file_id (State.current ()).decompressor)) ti))
 
 let marshalTransferInstruction =
   (fun _ (file_id, (data, pos, len)) rem ->
@@ -802,21 +826,22 @@ let transferFileContents
          if eof then close_all infd outfd)
     in
     let file_id = Remote.newMsgId () in
+    let st = State.current () in
     Lwt.catch
       (fun () ->
          debug (fun () -> Util.msg "Starting the actual transfer\n");
-         decompressor := Remote.MsgIdMap.add file_id (decompr, (infd, outfd)) !decompressor;
+         st.decompressor <- Remote.MsgIdMap.add file_id (decompr, (infd, outfd)) st.decompressor;
          compressRemotely connFrom
            ((bi, fspathFrom, pathFrom, fileKind), (srcFileSize, id, file_id))
            >>= fun () ->
-         decompressor :=
-           Remote.MsgIdMap.remove file_id !decompressor; (* For GC *)
+         st.decompressor <-
+           Remote.MsgIdMap.remove file_id st.decompressor; (* For GC *)
          close_all infd outfd;
            (* JV: FIX: the file descriptors are already closed... *)
          Lwt.return ())
       (fun e ->
-         decompressor :=
-           Remote.MsgIdMap.remove file_id !decompressor; (* For GC *)
+         st.decompressor <-
+           Remote.MsgIdMap.remove file_id st.decompressor; (* For GC *)
          close_all_no_error infd outfd;
          Lwt.fail e))
 
@@ -873,22 +898,21 @@ let reallyTransferFile
 
 (****)
 
-let filesBeingTransferred = Hashtbl.create 17
-
 let resetFileTransferState () =
   (* The waiting threads should be collected by GC *)
-  Hashtbl.clear filesBeingTransferred
+  Hashtbl.clear (State.current ()).filesBeingTransferred
 let () = Remote.at_conn_close resetFileTransferState
 
 let wakeupNextTransfer fp =
+  let tbl = (State.current ()).filesBeingTransferred in
   match
     try
-      Some (Queue.take (Hashtbl.find filesBeingTransferred fp))
+      Some (Queue.take (Hashtbl.find tbl fp))
     with Queue.Empty ->
       None
   with
     None ->
-      Hashtbl.remove filesBeingTransferred fp
+      Hashtbl.remove tbl fp
   | Some next ->
       Lwt.wakeup next ()
 
@@ -903,12 +927,13 @@ let executeTransfer fp f =
    skipped and replaced by a local copy. *)
 let rec registerFileTransfer pathTo fp f =
   if not (Prefs.read Xferhint.xferbycopying) then f () else
+  let tbl = (State.current ()).filesBeingTransferred in
   match
-    try Some (Hashtbl.find filesBeingTransferred fp) with Not_found -> None
+    try Some (Hashtbl.find tbl fp) with Not_found -> None
   with
     None ->
       let q = Queue.create () in
-      Hashtbl.add filesBeingTransferred fp q;
+      Hashtbl.add tbl fp q;
       executeTransfer fp f
   | Some q ->
       debug (fun () -> Util.msg "delaying transfer of file %s\n"

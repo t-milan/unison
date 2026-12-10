@@ -4,27 +4,105 @@
 let debug = Util.debug "prefs"
 
 type 'a t =
-  { mutable value : 'a; defaultValue : 'a; mutable names : string list;
-    mutable setInProfile : bool }
+  { id : int;
+    defaultValue : 'a;
+    mutable names : string list }
 
-let read p = p.value
+type 'a pref = 'a t
 
-let set p v = p.setInProfile <- true; p.value <- v
+let next_pref_id = Atomic.make 0
 
-let overrideDefault p v = if not p.setInProfile then p.value <- v
+let unset_sentinel : Obj.t = Obj.repr (ref ())
+
+module Config = struct
+  type pref_store =
+    { mutable values : Obj.t array;
+      mutable set_in_profile : bool array;
+      mutable profile_name : string option;
+      mutable profile_files : (string * Unix.LargeFile.stats) list }
+
+  type t = pref_store
+
+  let create () =
+    let cap = max 128 (Atomic.get next_pref_id) in
+    { values = Array.make cap unset_sentinel;
+      set_in_profile = Array.make cap false;
+      profile_name = None;
+      profile_files = [] }
+
+  let clone cfg =
+    { values = Array.copy cfg.values;
+      set_in_profile = Array.copy cfg.set_in_profile;
+      profile_name = cfg.profile_name;
+      profile_files = cfg.profile_files }
+
+  let ensure_cap cfg id =
+    let len = Array.length cfg.values in
+    if id >= len then begin
+      let new_len = max (id + 1) (len * 2) in
+      let vals = Array.make new_len unset_sentinel in
+      let flags = Array.make new_len false in
+      Array.blit cfg.values 0 vals 0 len;
+      Array.blit cfg.set_in_profile 0 flags 0 len;
+      cfg.values <- vals;
+      cfg.set_in_profile <- flags
+    end
+
+  let current_key : t Domain.DLS.key =
+    Domain.DLS.new_key ~split_from_parent:clone create
+
+  let current () = Domain.DLS.get current_key
+
+  let get cfg (p : 'a pref) : 'a =
+    if p.id < Array.length cfg.values then
+      let v = Array.unsafe_get cfg.values p.id in
+      if v != unset_sentinel then Obj.obj v else p.defaultValue
+    else
+      p.defaultValue
+
+  let set cfg (p : 'a pref) (v : 'a) =
+    ensure_cap cfg p.id;
+    Array.unsafe_set cfg.values p.id (Obj.repr v);
+    Array.unsafe_set cfg.set_in_profile p.id true
+
+  let set_without_profile_flag cfg (p : 'a pref) (v : 'a) =
+    ensure_cap cfg p.id;
+    Array.unsafe_set cfg.values p.id (Obj.repr v)
+
+  let override_default cfg (p : 'a pref) (v : 'a) =
+    ensure_cap cfg p.id;
+    if not (Array.unsafe_get cfg.set_in_profile p.id) then
+      Array.unsafe_set cfg.values p.id (Obj.repr v)
+
+  let reset cfg =
+    Array.fill cfg.values 0 (Array.length cfg.values) unset_sentinel;
+    Array.fill cfg.set_in_profile 0 (Array.length cfg.set_in_profile) false;
+    cfg.profile_files <- []
+
+  let with_config cfg f =
+    let prev = Domain.DLS.get current_key in
+    Domain.DLS.set current_key cfg;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set current_key prev) f
+end
+
+let read p = Config.get (Config.current ()) p
+
+let set p v = Config.set (Config.current ()) p v
+
+let overrideDefault p v = Config.override_default (Config.current ()) p v
 
 let name p = p.names
 
 let readDefault p = p.defaultValue
 
 let rawPref default name =
-  { value = default; defaultValue = default; names = [name];
-    setInProfile = false }
+  let id = Atomic.fetch_and_add next_pref_id 1 in
+  { id; defaultValue = default; names = [name] }
 
 (* ------------------------------------------------------------------------- *)
 
-let profileName = ref None
-let profileFiles = ref []
+let getProfileName () = (Config.current ()).Config.profile_name
+let setProfileName name = (Config.current ()).Config.profile_name <- name
 
 let profilePathname ?(add_ext=true) n =
   let f = Util.fileInUnisonDir n in
@@ -32,7 +110,7 @@ let profilePathname ?(add_ext=true) n =
   else Util.fileInUnisonDir (n ^ ".prf")
 
 let thePrefsFile () =
-  match !profileName with
+  match getProfileName () with
     None -> raise (Util.Transient("No preference file has been specified"))
   | Some(n) -> profilePathname n
 
@@ -46,7 +124,7 @@ let profileUnchanged () =
          info.Unix.LargeFile.st_size = newInfo.Unix.LargeFile.st_size
        with Unix.Unix_error _ ->
          false)
-    !profileFiles
+    (Config.current ()).Config.profile_files
 
 (* ------------------------------------------------------------------------- *)
 
@@ -60,15 +138,8 @@ let addprinter name f = printers := (name, f) :: !printers
 
 (* ---------------------------------------------------------------------- *)
 
-(* When we load a new profile, we need to reset all preferences to their     *)
-(* default values.  Each preference has a resetter for doing this.           *)
-
-let resetters = ref []
-
-let addresetter f = resetters := f :: !resetters
-
 let resetToDefaults () =
-  List.iter (fun f -> f()) !resetters; profileFiles := []
+  Config.reset (Config.current ())
 
 (* ------------------------------------------------------------------------- *)
 
@@ -284,21 +355,18 @@ let createPrefInternal name typ category cli_only local send default deprecated 
   adddumper name local
     (fun () -> match send with None -> true | Some f -> f ())
     (function
-     | 1 -> Umarshal.to_string m (newCell.value, newCell.names)
+     | 1 -> Umarshal.to_string m (read newCell, newCell.names)
      | v -> errRPCVersion v);
-  addprinter name (fun () -> printer newCell.value);
-  addresetter
-    (fun () ->
-       newCell.setInProfile <- false; newCell.value <- newCell.defaultValue);
+  addprinter name (fun () -> printer (read newCell));
   addloader name
     (fun rpcVer s ->
        if not cli_only then   (* Better for compatibility to not fail if cli_only *)
-       let (value, names) =
+       let (value, _names) =
          match rpcVer with
          | 1 -> Umarshal.from_string m s 0
          | v -> errRPCVersion v
        in
-       newCell.value <- value);
+       Config.set_without_profile_flag (Config.current ()) newCell value);
   newCell
 
 let create name ~category ?(cli_only=false) ?(local=false) ?send default ?(deprecated=false) doc fulldoc intern printer m =
@@ -405,7 +473,8 @@ let rec readAFile ?(fail=true) ?(add_ext=true) filename =
   in
   let chan =
     try
-      profileFiles := (path, System.stat path) :: !profileFiles;
+      let cfg = Config.current () in
+      cfg.Config.profile_files <- (path, System.stat path) :: cfg.Config.profile_files;
       Some (System.open_in_bin path)
     with Unix.Unix_error _ | Sys_error _ -> None
   in
@@ -492,7 +561,7 @@ let processLines lines =
     lines
 
 let loadTheFile () =
-  match !profileName with
+  match getProfileName () with
     None -> ()
   | Some(n) -> processLines(readAFile n)
 

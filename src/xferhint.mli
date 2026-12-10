@@ -7,6 +7,14 @@
    to be reliable -- the things it returns are only hints, and must be
    double-checked before they are used (to optimize file transfers). *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 val xferbycopying: bool Prefs.t
 
 type handle

@@ -107,19 +107,36 @@ let root2direction root =
         raise (Util.Fatal (Printf.sprintf "%s\nis not uniquely identifying one \
           of the current roots:\n  %s\n  %s" root r1 r2))
 
-let rootDirCache = ref []
+module State = struct
+  type t = {
+    mutable rootDirCache :
+      (string * [`None | `Older | `Newer | `Merge | `Replica1ToReplica2 | `Replica2ToReplica1]) list;
+  }
 
-let clearRootDirCache () = rootDirCache := []
+  let create () = { rootDirCache = [] }
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st = st.rootDirCache <- []
+end
+
+let clearRootDirCache () = State.reset (State.current ())
 
 let prefRoot prefV =
   (* Use physical equality with cache keys. The goal is not to avoid as many
      cache misses as possible but to make cache checking much cheaper than
      calculating the value (in this case, hashing and string comparison are
      not quite cheap enough). *)
-  match List.assq_opt prefV !rootDirCache with
+  let st = State.current () in
+  match List.assq_opt prefV st.rootDirCache with
   | Some x -> x
   | None -> let x = root2direction prefV in
-            rootDirCache := (prefV, x) :: !rootDirCache; x
+            st.rootDirCache <- (prefV, x) :: st.rootDirCache; x
 
 let forceRoot: string Prefs.t =
   Prefs.createString "force" ""

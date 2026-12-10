@@ -506,7 +506,7 @@ let interact prilist rilist =
           display "  ";
           Uicommon.addIgnorePattern pat;
           display ("  Permanently ignoring " ^ what ^ "\n");
-          begin match !Prefs.profileName with None -> assert false |
+          begin match Prefs.getProfileName () with None -> assert false |
             Some(n) ->
               display ("  To un-ignore, edit "
                        ^ Prefs.profilePathname n
@@ -1060,7 +1060,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
     (* JV (5/09): Don't save the archive in repeat mode as it has some
        costs and its unlikely there is much change to the archives in
        this mode. *)
-    if !Update.foundArchives && Prefs.read Uicommon.repeat = `NoRepeat then
+    if Update.foundArchives () && Prefs.read Uicommon.repeat = `NoRepeat then
       Update.commitUpdates ();
     display "No updates to propagate\n";
     if skipped > 0 then begin

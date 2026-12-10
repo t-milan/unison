@@ -81,12 +81,101 @@ let decodeInt int_buf i =
 (*                           LOW-LEVEL IO                                *)
 (*************************************************************************)
 
-let ioCleanups = ref []
+(* Message ids *)
+type msgId = int
+module MsgIdMap = Map.Make (struct type t = msgId let compare = compare end)
+
+(* I/O buffers *)
+type ioBuffer =
+  { channel : Lwt_unix.file_descr;
+    buffer : bytes;
+    mutable length : int;
+    mutable opened : bool }
+
+type kind = Normal | Idle | Last | Urgent
+
+type outputQueue =
+  { mutable available : bool;
+    mutable canWrite : bool;
+    mutable flowControl : bool;
+    writes : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
+    urgentWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
+    idleWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
+    flush : outputQueue -> unit Lwt.t }
+
+type connection =
+  { mutable version : int;
+    inputBuffer : ioBuffer;
+    outputBuffer : ioBuffer;
+    outputQueue : outputQueue }
+
+type client_conn =
+  { clroot : Clroot.clroot;
+    root : Common.root;
+    conn : connection }
+
+module State = struct
+  type t = {
+    mutable ioCleanups : ((Lwt_unix.file_descr * Lwt_unix.file_descr) * (unit -> unit)) list;
+    mutable receivedBytes : float;
+    mutable emittedBytes : float;
+    mutable connectionCheck : connection option;
+    mutable connections : client_conn list;
+    mutable atConnCloseHandlers : (connection * (unit -> unit)) list;
+    mutable streamAbortedSrc : int;
+    mutable streamAbortedDst : bool;
+    streamError : (int, exn) Hashtbl.t;
+    mutable ids : int;
+    mutable receivers : Bytearray.t Lwt.u MsgIdMap.t;
+  }
+
+  let create () = {
+    ioCleanups = [];
+    receivedBytes = 0.;
+    emittedBytes = 0.;
+    connectionCheck = None;
+    connections = [];
+    atConnCloseHandlers = [];
+    streamAbortedSrc = 0;
+    streamAbortedDst = false;
+    streamError = Hashtbl.create 7;
+    ids = 1;
+    receivers = MsgIdMap.empty;
+  }
+
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    st.ioCleanups <- [];
+    st.receivedBytes <- 0.;
+    st.emittedBytes <- 0.;
+    st.connectionCheck <- None;
+    st.connections <- [];
+    st.atConnCloseHandlers <- [];
+    st.streamAbortedSrc <- 0;
+    st.streamAbortedDst <- false;
+    Hashtbl.reset st.streamError;
+    st.ids <- 1;
+    st.receivers <- MsgIdMap.empty
+end
+
+let server_session_wrapper : ((unit -> unit) -> unit) ref =
+  ref (fun f -> f ())
+
+let set_server_session_wrapper f = server_session_wrapper := f
 
 let registerIOClose io f =
-  ioCleanups := (io, f) :: !ioCleanups
+  let st = State.current () in
+  st.ioCleanups <- (io, f) :: st.ioCleanups
 
 let lostConnectionHandler ch =
+  let st = State.current () in
   let aux ((i, o), f) =
     if i == ch || o == ch then begin
       f ();
@@ -94,7 +183,7 @@ let lostConnectionHandler ch =
     end else
       true
   in
-  ioCleanups := List.filter aux !ioCleanups
+  st.ioCleanups <- List.filter aux st.ioCleanups
 
 let lostConnection ch =
   begin try lostConnectionHandler ch with _ -> () end;
@@ -138,18 +227,10 @@ let catchIoErrors ch th =
 
 (****)
 
-let receivedBytes = ref 0.
-let emittedBytes = ref 0.
+let receivedBytes () = (State.current ()).receivedBytes
+let emittedBytes () = (State.current ()).emittedBytes
 
 (****)
-
-(* I/O buffers *)
-
-type ioBuffer =
-  { channel : Lwt_unix.file_descr;
-    buffer : bytes;
-    mutable length : int;
-    mutable opened : bool }
 
 let bufferSize = 16384
 (* No point in making this larger, as the Ocaml Unix library uses a
@@ -177,7 +258,8 @@ let fillInputBuffer conn =
        if len = 0 then
          lostConnection conn.channel
        else begin
-         receivedBytes := !receivedBytes +. float len;
+         let st = State.current () in
+         st.receivedBytes <- st.receivedBytes +. float len;
          conn.length <- len;
          Lwt.return ()
        end)
@@ -228,7 +310,8 @@ let rec sendOutput conn =
        debugV (fun() ->
          Util.msg "dump: %s\n"
            (String.escaped (Bytes.sub_string conn.buffer 0 len)));
-       emittedBytes := !emittedBytes +. float len;
+       let st = State.current () in
+       st.emittedBytes <- st.emittedBytes +. float len;
        conn.length <- conn.length - len;
        if conn.length > 0 then
          Bytes.blit
@@ -270,17 +353,6 @@ let rec flushBuffer conn =
 (****)
 
 (* Output scheduling *)
-
-type kind = Normal | Idle | Last | Urgent
-
-type outputQueue =
-  { mutable available : bool;
-    mutable canWrite : bool;
-    mutable flowControl : bool;
-    writes : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
-    urgentWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
-    idleWrites : (kind * (unit -> unit Lwt.t) * unit Lwt.u) Queue.t;
-    flush : outputQueue -> unit Lwt.t }
 
 let rec performOutputRec q (kind, action, res) =
   action () >>= fun () ->
@@ -371,12 +443,6 @@ let rpcSupportedVersionStrHdr =
 let rpcServerCmdlineOverride = "__new-rpc-mode"
 
 (****)
-
-type connection =
-  { mutable version : int;
-    inputBuffer : ioBuffer;
-    outputBuffer : ioBuffer;
-    outputQueue : outputQueue }
 
 let maybeFlush pendingFlush q buf =
   (* We return immediately if a flush is already scheduled, or if the
@@ -477,10 +543,9 @@ let enableFlowControl conn isServer =
 
 (****)
 
-let connectionCheck = ref None
-
 let checkConnection ioServer =
-  connectionCheck := Some ioServer;
+  let st = State.current () in
+  st.connectionCheck <- Some ioServer;
   (* Poke on the socket to trigger an error if connection has been lost. *)
   Lwt.finalize
     (fun () ->
@@ -494,10 +559,10 @@ let checkConnection ioServer =
          end
        in
        wait 10)
-    (fun () -> connectionCheck := None; Lwt.return_unit)
+    (fun () -> st.connectionCheck <- None; Lwt.return_unit)
 
 let isConnectionCheck conn =
-  match !connectionCheck with
+  match (State.current ()).connectionCheck with
   | None -> false
   | Some conn' -> connEq conn conn'
 
@@ -512,7 +577,7 @@ let isConnectionCheck conn =
    was in place for over 20 years and did not seem to cause any issues.
    The current code is safer than the previous code... *)
 module ClientConn = struct
-  type t =
+  type t = client_conn =
     { clroot : Clroot.clroot;
       root : Common.root;
       conn : connection }
@@ -538,19 +603,20 @@ module ClientConn = struct
 
   let clrootNeq clroot clroot' = not (clrootEq clroot clroot')
 
-  let connections = ref []
-
   let findByClroot clroot =
-    List.find (fun x -> clrootEq x.clroot clroot) !connections
+    List.find (fun x -> clrootEq x.clroot clroot) (State.current ()).connections
 
-  let findByRoot root = List.find (fun x -> x.root = root) !connections
+  let findByRoot root =
+    List.find (fun x -> x.root = root) (State.current ()).connections
 
   let register clroot root conn =
-    connections := { clroot; root; conn } ::
-      List.filter (fun x -> clrootNeq x.clroot clroot) !connections
+    let st = State.current () in
+    st.connections <- { clroot; root; conn } ::
+      List.filter (fun x -> clrootNeq x.clroot clroot) st.connections
 
   let unregister conn =
-    connections := List.filter (fun x -> connNeq x.conn conn) !connections
+    let st = State.current () in
+    st.connections <- List.filter (fun x -> connNeq x.conn conn) st.connections
 
   let ofRoot root =
     try (findByRoot root).conn with
@@ -609,14 +675,14 @@ let runConnCloseHandlers isServer =
   List.iter (fun (only_server, f) ->
     if not only_server || isServer then f ()) !atCloseHandlers
 
-let atConnCloseHandlers = ref []
-
 let at_conn_close' conn f =
-  atConnCloseHandlers := (conn, f) :: !atConnCloseHandlers
+  let st = State.current () in
+  st.atConnCloseHandlers <- (conn, f) :: st.atConnCloseHandlers
 
 let runConnCloseHandlers' conn =
-  atConnCloseHandlers := List.filter (fun (c, f) ->
-    if connEq c conn then (f (); false) else true) !atConnCloseHandlers
+  let st = State.current () in
+  st.atConnCloseHandlers <- List.filter (fun (c, f) ->
+    if connEq c conn then (f (); false) else true) st.atConnCloseHandlers
 
 let clientCloseCleanup () =
   runConnCloseHandlers false
@@ -962,20 +1028,17 @@ let processRequest conn id cmdName buf =
      other exception handlers than the one just above must avoid writing out
      additional data to the RPC connection. *)
 
-let streamAbortedSrc = ref 0
-let streamAbortedDst = ref false
-
-let streamError = Hashtbl.create 7
-
 let resetStreamErroState () =
-  streamAbortedSrc := 0;
-  streamAbortedDst := false;
-  Hashtbl.reset streamError
+  let st = State.current () in
+  st.streamAbortedSrc <- 0;
+  st.streamAbortedDst <- false;
+  Hashtbl.reset st.streamError
 let () = at_conn_close resetStreamErroState
 
 let abortStream conn id =
-  if not !streamAbortedDst then begin
-    streamAbortedDst := true;
+  let st = State.current () in
+  if not st.streamAbortedDst then begin
+    st.streamAbortedDst <- true;
     let request = encodeInt id :: marshalHeader conn StreamAbort [] in
     dumpUrgent conn request
   end else
@@ -983,7 +1046,8 @@ let abortStream conn id =
 
 let processStream conn id cmdName buf =
   let id = decodeInt id 0 in
-  if Hashtbl.mem streamError id then
+  let st = State.current () in
+  if Hashtbl.mem st.streamError id then
    abortStream conn id
   else begin
     begin try
@@ -994,25 +1058,25 @@ let processStream conn id cmdName buf =
       cmd conn buf;
       Lwt.return ()
     with e ->
-      Hashtbl.add streamError id e;
+      Hashtbl.add st.streamError id e;
       abortStream conn id
     end
   end
 
-(* Message ids *)
-type msgId = int
-module MsgIdMap = Map.Make (struct type t = msgId let compare = compare end)
 (* An integer just a little smaller than the maximum representable in
    30 bits *)
 let hugeint = 1000000000
-let ids = ref 1
-let newMsgId () = incr ids; if !ids = hugeint then ids := 2; !ids
+let newMsgId () =
+  let st = State.current () in
+  st.ids <- st.ids + 1;
+  if st.ids = hugeint then st.ids <- 2;
+  st.ids
 
 (* Threads waiting for a response from the other side *)
-let receivers = ref MsgIdMap.empty
 let failReceivers e =
-  let pending = !receivers in
-  receivers := MsgIdMap.empty;
+  let st = State.current () in
+  let pending = st.receivers in
+  st.receivers <- MsgIdMap.empty;
   MsgIdMap.iter (fun _ u ->
     try Lwt.wakeup_later_exn u e with Invalid_argument _ -> ()) pending
 
@@ -1021,9 +1085,10 @@ let resetReceivers () =
 let () = at_conn_close resetReceivers
 
 let find_receiver id =
-  match MsgIdMap.find_opt id !receivers with
+  let st = State.current () in
+  match MsgIdMap.find_opt id st.receivers with
   | Some thr ->
-      receivers := MsgIdMap.remove id !receivers;
+      st.receivers <- MsgIdMap.remove id st.receivers;
       thr
   | None ->
       raise (Util.Fatal (Printf.sprintf "Protocol error: unexpected message id %d" id))
@@ -1073,7 +1138,7 @@ let rec receive conn =
           processStream conn id cmdName buf >>= fun () ->
           receive conn
       | StreamAbort ->
-          streamAbortedSrc := num_id;
+          (State.current ()).streamAbortedSrc <- num_id;
           receive conn
       end)
     end)
@@ -1081,7 +1146,8 @@ let rec receive conn =
 
 let wait_for_reply id =
   let (res, u) = Lwt.wait () in
-  receivers := MsgIdMap.add id u !receivers;
+  let st = State.current () in
+  st.receivers <- MsgIdMap.add id u st.receivers;
   Lwt.catch
     (fun () ->
        res >>= (fun v -> Lwt.pause () >>= (fun () -> Lwt.return v)))
@@ -1198,10 +1264,11 @@ let registerStreamCmd
   let ping =
     registerServerCmd (cmdName ^ "Ping") Umarshal.int Umarshal.unit
       (fun conn (id : int) ->
+         let st = State.current () in
          try
-           let e = Hashtbl.find streamError id in
-           Hashtbl.remove streamError id;
-           streamAbortedDst := false;
+           let e = Hashtbl.find st.streamError id in
+           Hashtbl.remove st.streamError id;
+           st.streamAbortedDst <- false;
            Lwt.fail e
          with Not_found ->
            Lwt.return ())
@@ -1221,7 +1288,7 @@ let registerStreamCmd
   (* Create a client function and return it *)
   let client conn id serverArgs =
     debugE (fun () -> Util.msg "Sending stream chunk (id: %d)\n" id);
-    if !streamAbortedSrc = id then raise (Util.Transient "Streaming aborted");
+    if (State.current ()).streamAbortedSrc = id then raise (Util.Transient "Streaming aborted");
     let request =
       encodeInt id ::
       marshalHeader conn (Stream cmdName) (marshalArgs conn serverArgs [])
@@ -1240,7 +1307,7 @@ let registerStreamCmd
              (fun () -> sender (fun v -> client conn id v)))
         (fun v -> ping conn id >>= fun () -> Lwt.return v)
         (fun e ->
-           if !streamAbortedSrc = id then begin
+           if (State.current ()).streamAbortedSrc = id then begin
              debugE (fun () ->
                Util.msg "Pinging remote end after streaming error\n");
              ping conn id >>= fun () -> Lwt.fail e
@@ -2228,13 +2295,16 @@ let waitOnPort hosts port =
          let (connected, _) =
            serve @@ Lwt_main.run (Lwt.choose (List.mapi accept listening))
          in
-         registerIOClose (connected, connected) (fun () -> doCleanup connected);
-         begin try
-           (* Accept a connection *)
-           Lwt_main.run (commandLoop connected connected)
-         with Util.Fatal "Lost connection with the server" -> () end;
+         let should_kill = ref false in
+         !server_session_wrapper (fun () ->
+           registerIOClose (connected, connected) (fun () -> doCleanup connected);
+           begin try
+             (* Accept a connection *)
+             Lwt_main.run (commandLoop connected connected)
+           with Util.Fatal "Lost connection with the server" -> () end;
+           should_kill := Prefs.read killServer);
          (* The client has closed its end of the connection *)
-         if not (Prefs.read killServer) then handleClients ()
+         if not !should_kill then handleClients ()
        and doCleanup socket =
          Lwt_util.safe_close_fd socket;
          if not (Prefs.read killServer) then runConnCloseHandlers true
@@ -2262,7 +2332,8 @@ let beAServer () =
       "Environment variable HOME unbound: \
        executing server in current directory\n"
   end;
-  Lwt_main.run
-    (commandLoop
-       (Lwt_unix.of_unix_file_descr Unix.stdin)
-       (Lwt_unix.of_unix_file_descr Unix.stdout))
+  !server_session_wrapper (fun () ->
+    Lwt_main.run
+      (commandLoop
+         (Lwt_unix.of_unix_file_descr Unix.stdin)
+         (Lwt_unix.of_unix_file_descr Unix.stdout)))

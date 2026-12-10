@@ -1,6 +1,14 @@
 (* Unison file synchronizer: src/update.mli *)
 (* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 module NameMap : sig
   include Map.S with type key = Name.t
   val m : 'a Umarshal.t -> 'a t Umarshal.t
@@ -68,7 +76,7 @@ val commitUpdates : unit -> unit
    than 'new', which seems friendlier for new users.)  This flag gets set
    false by the crash recovery code when it determines that no archives were
    present. *)
-val foundArchives : bool ref
+val foundArchives : unit -> bool
 
 (* Unlock the archives, if they are locked. *)
 val unlockArchives : unit -> unit Lwt.t

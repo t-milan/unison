@@ -32,23 +32,58 @@ let maxerrors =
 
 (****)
 
-let files = Hashtbl.create 17
-let abortAll = ref false
+module State = struct
+  type t = {
+    mu : Mutex.t;
+    files : (Uutil.File.t, int ref) Hashtbl.t;
+    abortAll : bool Atomic.t;
+  }
 
-let errorCountCell id =
-  try
-    Hashtbl.find files id
-  with Not_found ->
-    let c = ref 0 in
-    Hashtbl.add files id c;
-    c
+  let create () = {
+    mu = Mutex.create ();
+    files = Hashtbl.create 17;
+    abortAll = Atomic.make false;
+  }
 
-let errorCount id = !(errorCountCell id)
-let bumpErrorCount id = incr (errorCountCell id)
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    Mutex.lock st.mu;
+    Hashtbl.clear st.files;
+    Mutex.unlock st.mu;
+    Atomic.set st.abortAll false
+end
+
+let errorCount id =
+  let st = State.current () in
+  Mutex.lock st.mu;
+  let n = match Hashtbl.find_opt st.files id with Some c -> !c | None -> 0 in
+  Mutex.unlock st.mu;
+  n
+
+let bumpErrorCount id =
+  let st = State.current () in
+  Mutex.lock st.mu;
+  let c =
+    match Hashtbl.find_opt st.files id with
+    | Some c -> c
+    | None ->
+        let c = ref 0 in
+        Hashtbl.add st.files id c;
+        c
+  in
+  incr c;
+  Mutex.unlock st.mu
 
 (****)
 
-let reset () = Hashtbl.clear files; abortAll := false
+let reset () = State.reset (State.current ())
 
 (****)
 
@@ -56,14 +91,14 @@ let file id =
   debug (fun() -> Util.msg "Aborting line %s\n" (Uutil.File.toString id));
   bumpErrorCount id
 
-let all () = abortAll := true
+let all () = Atomic.set (State.current ()).abortAll true
 
 (****)
 
-let isAll () = !abortAll
+let isAll () = Atomic.get (State.current ()).abortAll
 
 let checkAll () =
-  if !abortAll then raise (Util.Transient "Aborted by user request")
+  if isAll () then raise (Util.Transient "Aborted by user request")
 
 let check id =
   debug (fun() -> Util.msg "Checking line %s\n" (Uutil.File.toString id));

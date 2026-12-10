@@ -1,6 +1,17 @@
 (* Unison file synchronizer: src/remote.mli *)
 (* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
+(* Register a wrapper executed around each incoming server client session. *)
+val set_server_session_wrapper : ((unit -> unit) -> unit) -> unit
+
 module Thread : sig
   val unwindProtect : (unit -> 'a Lwt.t) -> (exn -> unit Lwt.t) -> 'a Lwt.t
 end
@@ -68,8 +79,8 @@ val isRootConnected : Common.root -> bool Lwt.t
 val clientCloseRootConnection : Common.root -> unit
 
 (* Statistics *)
-val emittedBytes : float ref
-val receivedBytes : float ref
+val emittedBytes : unit -> float
+val receivedBytes : unit -> float
 
 (* return the canonical name of the root. *)
 val canonize : Clroot.clroot -> Common.root

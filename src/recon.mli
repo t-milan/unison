@@ -1,6 +1,14 @@
 (* Unison file synchronizer: src/recon.mli *)
 (* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 val reconcileAll :
      ?allowPartial:bool         (* whether we allow partial synchronization
                                    of directories (default to false) *)

@@ -1,6 +1,14 @@
 (* Unison file synchronizer: src/fpcache.mli *)
 (* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
+module State : sig
+  type t
+  val create : unit -> t
+  val current : unit -> t
+  val with_state : t -> (unit -> 'a) -> 'a
+  val reset : t -> unit
+end
+
 (* Initialize the cache *)
 val init : bool -> bool -> string -> unit
 

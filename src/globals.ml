@@ -45,14 +45,33 @@ let setRawRoots l = Prefs.set rawroots (List.rev l)
 
 let rawRoots () = List.rev (Prefs.read rawroots)
 
-let parsedClrootCache = ref []
+module State = struct
+  type t = {
+    mutable theroots : Common.root list;
+    mutable parsedClrootCache : (string list * Clroot.clroot list) list;
+  }
+
+  let create () = { theroots = []; parsedClrootCache = [] }
+  let key : t Domain.DLS.key = Domain.DLS.new_key create
+  let current () = Domain.DLS.get key
+
+  let with_state st f =
+    let prev = Domain.DLS.get key in
+    Domain.DLS.set key st;
+    Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
+
+  let reset st =
+    st.theroots <- [];
+    st.parsedClrootCache <- []
+end
 
 let parsedClRawRoots () =
+  let st = State.current () in
   let key = Prefs.read rawroots in
-  match List.assq_opt key !parsedClrootCache with
+  match List.assq_opt key st.parsedClrootCache with
   | Some x -> x
   | None -> let x = List.map Clroot.parseRoot (rawRoots ()) in
-            parsedClrootCache := (key, x) :: !parsedClrootCache; x
+            st.parsedClrootCache <- (key, x) :: st.parsedClrootCache; x
 
 let wrongNumRootsExn roots =
   Util.Fatal (Printf.sprintf "Wrong number of roots: \
@@ -66,9 +85,7 @@ let rawRootPair () =
     [r1; r2] -> (r1, r2)
   | roots    -> raise (wrongNumRootsExn roots)
 
-let theroots = ref []
-
-let uninstallRoots () = theroots := []; parsedClrootCache := []
+let uninstallRoots () = State.reset (State.current ())
 
 open Lwt
 let installRoots termInteract =
@@ -90,18 +107,18 @@ let installRoots termInteract =
                    (Common.root2string r1) (Common.root2string r2)))
            | _ -> ()
   in
-  theroots := roots';
+  (State.current ()).theroots <- roots';
   Negotiate.features (Common.sortRoots roots') >>=
   return)
 
 let roots () =
-  match !theroots with
+  match (State.current ()).theroots with
     [root1;root2] -> (root1,root2)
   | _ -> assert false
 
-let rootsList() = !theroots
+let rootsList() = (State.current ()).theroots
 
-let rootsInCanonicalOrder() = Common.sortRoots (!theroots)
+let rootsInCanonicalOrder() = Common.sortRoots ((State.current ()).theroots)
 
 let localRoot () = List.hd (rootsInCanonicalOrder ())
 
