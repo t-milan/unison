@@ -72,8 +72,6 @@ answering mailinglist questions is also welcome.  Please do not answer
 questions asked in the bug tracker, which is contrary to bug tracker
 usage guidance.
 
-See `CONTRIBUTING.md` for a longer discussion.
-
 ## Community
 
 Unison activity is now centered on the two [Unison

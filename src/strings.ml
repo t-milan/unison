@@ -119,7 +119,7 @@ let docs =
       \032    https://github.com/bcpierce00/unison/wiki/Reporting-Bugs-and-Feature\n\
       \032    -Requests\n\
       \n\
-      \032  Help improving Unison is welcome; see CONTRIBUTING.md in the sources.\n\
+      \032  Help improving Unison is welcome.\n\
       \n\
       "))
 ::
