@@ -1,5 +1,5 @@
 (* Unison file synchronizer: src/ubase/umarshal.ml *)
-(* Copyright 2020, Stéphane Glondu
+(* Copyright 2020, StÃ©phane Glondu
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -43,10 +43,11 @@ let data_size header offset =
 
 let to_string m x =
   let buffer = Buffer.create 1024 in
+  Buffer.add_string buffer "\000\000\000\000\000\000\000\000";
   m.write (Buffer.add_subbytes buffer) x;
-  let header = Bytes.create header_size in
-  Bytes.set_int64_be header 0 (Int64.of_int (Buffer.length buffer));
-  Bytes.to_string header ^ Buffer.contents buffer
+  let res = Buffer.to_bytes buffer in
+  Bytes.set_int64_be res 0 (Int64.of_int (Bytes.length res - header_size));
+  Bytes.unsafe_to_string res
 
 let from_bytes m buffer offset =
   let total_len = Bytes.length buffer in
@@ -71,7 +72,8 @@ let from_bytes m buffer offset =
     )
 
 let from_string m buffer offset =
-  from_bytes m (Bytes.of_string buffer) offset
+  (* [from_bytes] only reads from [buffer]. *)
+  from_bytes m (Bytes.unsafe_of_string buffer) offset
 
 let from_channel m ic =
   let header = Bytes.create header_size in
@@ -91,24 +93,48 @@ let to_channel m oc x =
   seek_out oc end_pos
 
 let rec1 a =
-  let rec fa =
+  let impl = Atomic.make None in
+  let rec get () =
+    match Atomic.get impl with
+    | Some m -> m
+    | None ->
+        let m = a fa in
+        Atomic.set impl (Some m);
+        m
+  and fa =
     {
-      read = (fun recv -> (a fa).read recv);
-      write = (fun send x -> (a fa).write send x);
+      read = (fun recv -> (get ()).read recv);
+      write = (fun send x -> (get ()).write send x);
     }
   in
   fa
 
 let rec2 a b =
-  let rec fa =
+  let impl_a = Atomic.make None in
+  let impl_b = Atomic.make None in
+  let rec get_a () =
+    match Atomic.get impl_a with
+    | Some m -> m
+    | None ->
+        let m = a fb in
+        Atomic.set impl_a (Some m);
+        m
+  and get_b () =
+    match Atomic.get impl_b with
+    | Some m -> m
+    | None ->
+        let m = b fa in
+        Atomic.set impl_b (Some m);
+        m
+  and fa =
     {
-      read = (fun recv -> (a fb).read recv);
-      write = (fun send x -> (a fb).write send x);
+      read = (fun recv -> (get_a ()).read recv);
+      write = (fun send x -> (get_a ()).write send x);
     }
   and fb =
     {
-      read = (fun recv -> (b fa).read recv);
-      write = (fun send x -> (b fa).write send x);
+      read = (fun recv -> (get_b ()).read recv);
+      write = (fun send x -> (get_b ()).write send x);
     }
   in
   (fb, fa)
@@ -235,7 +261,7 @@ let string =
         if length <= max_string_chunk then begin
           let buffer = Bytes.create length in
           recv buffer 0 length;
-          Bytes.to_string buffer
+          Bytes.unsafe_to_string buffer
         end else begin
           let acc = Buffer.create max_string_chunk in
           let chunk = Bytes.create max_string_chunk in
@@ -255,7 +281,8 @@ let string =
       (fun send x ->
         let length = String.length x in
         int.write send length;
-        send (Bytes.of_string x) 0 length
+        (* All [send] callbacks in this module only read from their input. *)
+        if length > 0 then send (Bytes.unsafe_of_string x) 0 length
       );
   }
 
@@ -322,25 +349,32 @@ let bytearray =
   }
 
 let marshal_to_bytearray m x =
-  let data_size = ref 0 in
-  m.write (fun _ _ length -> data_size := !data_size + length) x;
-  let header = Bytes.create header_size in
-  Bytes.set_int64_be header 0 (Int64.of_int !data_size);
-  let total_size = header_size + !data_size in
+  (* Single-pass serialization into a growable bytes buffer, then one blit into
+     the exact-sized Bigarray. *)
+  let buf = ref (Bytes.create 1024) in
+  let pos = ref header_size in
+  let ensure need =
+    let cap = Bytes.length !buf in
+    if !pos + need > cap then begin
+      let new_cap = ref (max (cap * 2) (!pos + need)) in
+      if !new_cap > Sys.max_string_length then new_cap := !pos + need;
+      let nb = Bytes.create !new_cap in
+      Bytes.blit !buf 0 nb 0 !pos;
+      buf := nb
+    end
+  in
+  m.write
+    (fun src ofs len ->
+      if len > 0 then begin
+        ensure len;
+        Bytes.blit src ofs !buf !pos len;
+        pos := !pos + len
+      end)
+    x;
+  let total_size = !pos in
+  Bytes.set_int64_be !buf 0 (Int64.of_int (total_size - header_size));
   let result = Bigarray.(Array1.create char c_layout total_size) in
-  unsafe_blit_from_bytes header 0 result 0 header_size;
-  let offset = ref header_size in
-  m.write (fun buffer offset' length ->
-      let i = !offset in
-      if i + length <= total_size then (
-        unsafe_blit_from_bytes buffer offset' result i length;
-        offset := i + length
-      ) else (
-        raise (Error "marshal_to_bytearray: length inconsistency")
-      )
-    ) x;
-  if !offset <> total_size then
-    raise (Error "marshal_to_bytearray: universe inconsistency");
+  unsafe_blit_from_bytes !buf 0 result 0 total_size;
   result
 
 let unmarshal_from_bytearray m x offset =
@@ -377,30 +411,39 @@ let int32bigarray =
         let length = int.read recv in
         if length < 0 || length > max_int32bigarray_len then
           raise (Error "int32bigarray: invalid length");
-        let chunk_elems = 16384 in
+        let chunk_elems = 4096 in
         if length <= chunk_elems then begin
           let res = Bigarray.(Array1.create int32 c_layout length) in
-          for i = 0 to length - 1 do
-            res.{i} <- int32.read recv
-          done;
+          if length > 0 then begin
+            let buf = Bytes.create (length * 4) in
+            recv buf 0 (length * 4);
+            for i = 0 to length - 1 do
+              Bigarray.Array1.unsafe_set res i (Bytes.get_int32_be buf (i * 4))
+            done
+          end;
           res
         end else begin
+          (* Progressive chunk reads keep untrusted-length DoS protection while
+             eliminating per-int32 allocations. *)
           let rec read_chunks acc rem =
             if rem = 0 then List.rev acc
             else begin
               let n = min rem chunk_elems in
-              let arr = Array.init n (fun _ -> int32.read recv) in
-              read_chunks (arr :: acc) (rem - n)
+              let buf = Bytes.create (n * 4) in
+              recv buf 0 (n * 4);
+              read_chunks ((buf, n) :: acc) (rem - n)
             end
           in
           let chunks = read_chunks [] length in
           let res = Bigarray.(Array1.create int32 c_layout length) in
           let ofs = ref 0 in
-          List.iter (fun arr ->
-            for j = 0 to Array.length arr - 1 do
-              res.{!ofs + j} <- arr.(j)
+          List.iter (fun (buf, n) ->
+            let base = !ofs in
+            for j = 0 to n - 1 do
+              Bigarray.Array1.unsafe_set res (base + j)
+                (Bytes.get_int32_be buf (j * 4))
             done;
-            ofs := !ofs + Array.length arr
+            ofs := base + n
           ) chunks;
           res
         end
@@ -409,9 +452,22 @@ let int32bigarray =
       (fun send x ->
         let length = Bigarray.Array1.dim x in
         int.write send length;
-        for i = 0 to length - 1 do
-          int32.write send x.{i}
-        done
+        if length > 0 then begin
+          let chunk_elems = min length 4096 in
+          let buf = Bytes.create (chunk_elems * 4) in
+          let rec loop ofs rem =
+            if rem > 0 then begin
+              let n = min rem chunk_elems in
+              for j = 0 to n - 1 do
+                Bytes.set_int32_be buf (j * 4)
+                  (Bigarray.Array1.unsafe_get x (ofs + j))
+              done;
+              send buf 0 (n * 4);
+              loop (ofs + n) (rem - n)
+            end
+          in
+          loop 0 length
+        end
       );
   }
 
@@ -444,6 +500,28 @@ let list m =
       (fun send x ->
         int.write send (List.length x);
         List.iter (fun x -> m.write send x) x
+      );
+  }
+
+let map mk mv cardinal iter empty add =
+  {
+    read =
+      (fun recv ->
+        let length = int.read recv in
+        if length < 0 || length > max_list_len then
+          raise (Error "map: invalid length");
+        let acc = ref empty in
+        for _ = 1 to length do
+          let k = mk.read recv in
+          let v = mv.read recv in
+          acc := add k v !acc
+        done;
+        !acc
+      );
+    write =
+      (fun send m ->
+        int.write send (cardinal m);
+        iter (fun k v -> mk.write send k; mv.write send v) m
       );
   }
 

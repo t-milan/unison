@@ -10,26 +10,23 @@ type state
 external create : unit -> state = "unison_blake3_create"
 external update_string : state -> string -> int -> int -> unit = "unison_blake3_update"
 external update_bytes : state -> bytes -> int -> int -> unit = "unison_blake3_update"
+external update_int64 : state -> int64 -> unit = "unison_blake3_update_int64"
 external finalize : state -> t = "unison_blake3_finalize"
 
 external substring : string -> int -> int -> t = "unison_blake3_hash"
 external subbytes : bytes -> int -> int -> t = "unison_blake3_hash"
+external fd : Unix.file_descr -> int64 -> t = "unison_blake3_fd"
 
 let string s = substring s 0 (String.length s)
 let bytes b = subbytes b 0 (Bytes.length b)
 
-let update_int64 st v =
-  let b = Bytes.create 8 in
-  Bytes.set_int64_le b 0 v;
-  update_bytes st b 0 8
-
+let channel_buf_size = 65536
 let channel ic len =
   let st = create () in
-  let buf_size = 65536 in
-  let buf = Bytes.create buf_size in
+  let buf = Bytes.create channel_buf_size in
   if len < 0 then begin
     let rec loop () =
-      let n = Stdlib.input ic buf 0 buf_size in
+      let n = Stdlib.input ic buf 0 channel_buf_size in
       if n > 0 then begin
         update_bytes st buf 0 n;
         loop ()
@@ -40,7 +37,7 @@ let channel ic len =
   end else begin
     let rec loop rem =
       if rem > 0 then begin
-        let want = min buf_size rem in
+        let want = min channel_buf_size rem in
         let n = Stdlib.input ic buf 0 want in
         if n = 0 then raise End_of_file;
         update_bytes st buf 0 n;

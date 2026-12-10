@@ -22,6 +22,10 @@ val subbytes : bytes -> int -> int -> t
    Raises [End_of_file] if [len >= 0] and fewer than [len] bytes remain. *)
 val channel : in_channel -> int -> t
 
+(* Hash [len] bytes directly from OS file descriptor [fd] (or until EOF if
+   [len < 0]), releasing the OCaml runtime lock. *)
+val fd : Unix.file_descr -> int64 -> t
+
 val to_hex : t -> string
 val output : out_channel -> t -> unit
 val input : in_channel -> t

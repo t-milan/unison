@@ -49,9 +49,7 @@ module NameMap = struct
   include Map.Make (Name)
 
   let m vm =
-    Umarshal.(sum1 (list (prod2 Name.m vm id id))
-                bindings
-                (fun x -> List.fold_left (fun accu (k, v) -> add k v accu) empty x))
+    Umarshal.map Name.m vm cardinal iter empty add
 
   let findi x m =
     match find_first_opt (fun k -> Name.compare k x >= 0) m with
@@ -328,7 +326,10 @@ let archiveName fspath (v: archiveVersion): string * string =
    and (2) NoArchive appears only at root-level (indicated by [top]).
    Property: Two archives of the same labeled-tree structure have the same
    BLAKE3 digest. *)
-let rec checkArchiveRec
+let hex_digit n =
+  Char.unsafe_chr (if n < 10 then 48 + n else 87 + n)
+
+let rec checkArchiveRec buf
       (top: bool) (path: Name.t list) (arch: archive) (st: Blake3.state): unit =
   match arch with
     ArchiveDir (desc, children) ->
@@ -359,15 +360,30 @@ let rec checkArchiveRec
         (fun n a ->
            Blake3.update_string st "E" 0 1;
            Blake3.update_int64 st (Int64.of_int (Name.hash n));
-           checkArchiveRec false (n :: path) a st)
+           checkArchiveRec buf false (n :: path) a st)
         children;
       Blake3.update_string st "/" 0 1
   | ArchiveFile (desc, dig, _, _ress) ->
-      let dig_s = Os.fullfingerprint_to_string dig in
       Blake3.update_string st "F" 0 1;
       Blake3.update_int64 st (Int64.of_int (Props.hash desc 0));
-      Blake3.update_int64 st (Int64.of_int (String.length dig_s));
-      Blake3.update_string st dig_s 0 (String.length dig_s)
+      let fp_raw, rfp_raw = Os.fullfingerprint_raw_parts dig in
+      if String.length fp_raw = 32 && String.length rfp_raw = 0 then begin
+        (* Zero-alloc formatting of "(64-hex,)" matching fullfingerprint_to_string *)
+        Bytes.unsafe_set buf 0 '(';
+        for i = 0 to 31 do
+          let b = Char.code (String.unsafe_get fp_raw i) in
+          Bytes.unsafe_set buf (1 + 2 * i) (hex_digit (b lsr 4));
+          Bytes.unsafe_set buf (2 + 2 * i) (hex_digit (b land 0x0f))
+        done;
+        Bytes.unsafe_set buf 65 ',';
+        Bytes.unsafe_set buf 66 ')';
+        Blake3.update_int64 st 67L;
+        Blake3.update_bytes st buf 0 67
+      end else begin
+        let dig_s = Os.fullfingerprint_to_string dig in
+        Blake3.update_int64 st (Int64.of_int (String.length dig_s));
+        Blake3.update_string st dig_s 0 (String.length dig_s)
+      end
   | ArchiveSymlink content ->
       Blake3.update_string st "L" 0 1;
       Blake3.update_int64 st (Int64.of_int (String.length content));
@@ -378,7 +394,7 @@ let rec checkArchiveRec
 
 let checkArchive (top: bool) (path: Name.t list) (arch: archive): string =
   let st = Blake3.create () in
-  checkArchiveRec top path arch st;
+  checkArchiveRec (Bytes.create 67) top path arch st;
   Blake3.finalize st
 
 (* [archivesIdentical l] returns true if all elements in [l] are the
@@ -433,17 +449,23 @@ let mpayload = Umarshal.prod4
                  Umarshal.id Umarshal.id
 
 let read_all_bytes ic =
-  let buf = Buffer.create 4096 in
-  let tmp = Bytes.create 65536 in
-  let rec loop () =
-    let n = input ic tmp 0 65536 in
-    if n > 0 then begin
-      Buffer.add_subbytes buf tmp 0 n;
-      loop ()
-    end
-  in
-  loop ();
-  Bytes.of_string (Buffer.contents buf)
+  match in_channel_length ic with
+  | len when len >= 0 ->
+      let b = Bytes.create len in
+      really_input ic b 0 len;
+      b
+  | _ | exception Sys_error _ ->
+      let buf = Buffer.create 4096 in
+      let tmp = Bytes.create 65536 in
+      let rec loop () =
+        let n = input ic tmp 0 65536 in
+        if n > 0 then begin
+          Buffer.add_subbytes buf tmp 0 n;
+          loop ()
+        end
+      in
+      loop ();
+      Buffer.to_bytes buf
 
 let find_line_in_bytes data start limit =
   let rec scan i =
@@ -502,7 +524,7 @@ let loadArchiveLocal fspath (thisRoot: string) :
         let stored_mac = Bytes.sub_string data body_len Blake3.digest_length in
         if not (String.equal actual_mac stored_mac) then
           raise (Util.Fatal (Printf.sprintf
-            "Archive file integrity check failed (BLAKE3 checksum mismatch — possible disk corruption or truncation): %s\n\
+            "Archive file integrity check failed (BLAKE3 checksum mismatch â€” possible disk corruption or truncation): %s\n\
              Use the -ignorearchives option, or throw away archives on both machines and try again."
             fspath));
         let roots, after_line2 =

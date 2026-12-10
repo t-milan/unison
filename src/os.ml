@@ -305,6 +305,12 @@ let safeFingerprint fspath path info optFp =
 let fullfingerprint_to_string (fp,rfp) =
   Printf.sprintf "(%s,%s)" (Fingerprint.toString fp) (Fingerprint.toString rfp)
 
+let fullfingerprint_raw_parts (fp, rfp) =
+  (Fingerprint.to_raw_bytes fp, Fingerprint.to_raw_bytes rfp)
+
+let fullfingerprint_of_data fp fspath path typ =
+  (fp, Osx.ressFingerprint fspath path typ)
+
 let reasonForFingerprintMismatch (fpdata,fpress) (fpdata',fpress') =
   if fpdata = fpdata' then "resource fork"
   else if fpress = fpress' then "file contents"

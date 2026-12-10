@@ -200,9 +200,18 @@ let mtransferStatus = Umarshal.(sum3
    that we can check in checkForChangesToSource when we've
    calculated the current source fingerprint.
  *)
-let paranoidCheck fspathTo pathTo realPathTo desc fp ress =
+let paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress =
   let info = Fileinfo.getBasic false fspathTo pathTo in
-  let fp' = Os.fingerprint fspathTo pathTo info.Fileinfo.typ in
+  let fp' =
+    match inlineDataFp with
+    | Some data_fp
+      when info.Fileinfo.typ = `FILE
+        && Props.length info.Fileinfo.desc = Props.length desc
+        && Osx.ressLength ress = Uutil.Filesize.zero ->
+        Os.fullfingerprint_of_data data_fp fspathTo pathTo info.Fileinfo.typ
+    | _ ->
+        Os.fingerprint fspathTo pathTo info.Fileinfo.typ
+  in
   if Os.isPseudoFingerprint fp then begin
     Lwt.return (TransferNeedsDoubleCheckAgainstCurrentSource (info,fp'))
   end else if fp' <> fp then begin
@@ -455,36 +464,72 @@ let copyFileRange ~cacheKey src dst src_offs len fallback notify =
           " (copied " ^ (Uutil.Filesize.toString !bytesCopied) ^ ")"));
       fallback !bytesCopied
 
+external preallocate_fd : Unix.file_descr -> int64 -> unit = "unison_preallocate_fd"
+external copy_and_hash_chunk :
+  Unix.file_descr -> Unix.file_descr -> Blake3.state -> int -> int
+  = "unison_copy_and_hash_chunk"
+
+let copyAndHashFd src dst len notify =
+  let total_len = Uutil.Filesize.toInt64 len in
+  preallocate_fd dst total_len;
+  let hasher = Blake3.create () in
+  let chunk_max = 4 * 1024 * 1024 in
+  let rec loop rem copied =
+    if rem <= 0L then copied
+    else
+      let want =
+        if rem > Int64.of_int chunk_max then chunk_max else Int64.to_int rem
+      in
+      let n = copy_and_hash_chunk src dst hasher want in
+      if n > 0 then begin
+        notify (Uutil.Filesize.ofInt n);
+        loop (Int64.sub rem (Int64.of_int n)) (Int64.add copied (Int64.of_int n))
+      end else
+        copied
+  in
+  let copied = loop total_len 0L in
+  if copied = total_len then
+    Some (Fingerprint.of_blake3 (Blake3.finalize hasher))
+  else
+    None
+
 let copyFile ~cacheKey inCh outCh kind len fallback notify =
   (* Flush the buffered output channel just in case since we're going to
      manipulate the channel's underlying fd directly. *)
   flush outCh;
   let src = Unix.descr_of_in_channel inCh
   and dst = Unix.descr_of_out_channel outCh in
-  if kind = `DATA && Fs.clone_file src dst then
-    notify len
-  else
+  if kind = `DATA && Fs.clone_file src dst then begin
+    notify len;
+    None
+  end else
+    let inline_fp = ref None in
     let tryCopyFileRange src dst src_offs len fallback notify =
       let fallback' copied =
-        (* Fallback to read-write loop expects that seek positions in input
-           and output fds have not changed. By invariant, if [copyFileRange]
-           succeeded partially then the seek position of output fd was updated
-           accordingly. To not break fallback, the seek position of input fd
-           must be updated by the same amount. *)
         let open Uutil in
-        if copied <> Filesize.zero then begin
-          let pos =
-            Int64.add (Filesize.toInt64 src_offs) (Filesize.toInt64 copied) in
-          LargeFile.seek_in inCh pos
-        end;
-        fallback ()
+        if kind = `DATA && copied = Filesize.zero then
+          inline_fp := copyAndHashFd src dst len notify
+        else begin
+          (* Fallback to read-write loop expects that seek positions in input
+             and output fds have not changed. By invariant, if [copyFileRange]
+             succeeded partially then the seek position of output fd was updated
+             accordingly. To not break fallback, the seek position of input fd
+             must be updated by the same amount. *)
+          if copied <> Filesize.zero then begin
+            let pos =
+              Int64.add (Filesize.toInt64 src_offs) (Filesize.toInt64 copied) in
+            LargeFile.seek_in inCh pos
+          end;
+          fallback ()
+        end
       in
       copyFileRange ~cacheKey src dst src_offs len fallback' notify
     in
-    match kind with
-    | `DATA -> tryCopyFileRange src dst Uutil.Filesize.zero len fallback notify
-    | `DATA_APPEND offs -> tryCopyFileRange src dst offs len fallback notify
-    | `RESS -> fallback ()
+    (match kind with
+     | `DATA -> tryCopyFileRange src dst Uutil.Filesize.zero len fallback notify
+     | `DATA_APPEND offs -> tryCopyFileRange src dst offs len fallback notify
+     | `RESS -> fallback ());
+    !inline_fp
 
 let copyByPath fspathFrom pathFrom fspathTo pathTo =
   Fs.clone_path
@@ -499,9 +544,10 @@ let copyByPath fspathFrom pathFrom fspathTo pathTo =
    [closeFile*] functions). *)
 let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
   let use_id f = match ido with Some id -> f id | None -> () in
-  if fileKind = `DATA && copyByPath fspathFrom pathFrom fspathTo pathTo then
-    use_id (fun id -> Uutil.showProgress id fileLength "l")
-  else
+  if fileKind = `DATA && copyByPath fspathFrom pathFrom fspathTo pathTo then begin
+    use_id (fun id -> Uutil.showProgress id fileLength "l");
+    None
+  end else
   (* Open fds only if copying by path did not work *)
   let inFd = openFileIn fspathFrom pathFrom fileKind in
   protect
@@ -517,11 +563,14 @@ let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
             in
             let fallback () = Uutil.readWriteBounded inFd outFd fileLength
               (fun l -> showProgress (Uutil.Filesize.ofInt l)) in
-            copyFile ~cacheKey:(fspathFrom, fspathTo)
-              inFd outFd fileKind fileLength fallback showProgress;
+            let fp_opt =
+              copyFile ~cacheKey:(fspathFrom, fspathTo)
+                inFd outFd fileKind fileLength fallback showProgress
+            in
             closeFileIn inFd;
             closeFileOut outFd;
 (* ignore (Sys.command ("ls -l " ^ (Fspath.toString (Fspath.concat fspathTo pathTo)))) *)
+            fp_opt
          )
          (fun () -> closeFileOutNoErr outFd))
     (fun () -> closeFileInNoErr inFd)
@@ -535,18 +584,31 @@ let localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido =
           (Fspath.toDebugString fspathFrom) (Path.toString pathFrom)
           (Fspath.toDebugString fspathTo) (Path.toString pathTo));
       removeOldTempFile fspathTo pathTo;
-      copyContents
-        fspathFrom pathFrom fspathTo pathTo `DATA (Props.length desc) ido;
-      if ressLength > Uutil.Filesize.zero then
+      let fp_opt =
         copyContents
-          fspathFrom pathFrom fspathTo pathTo `RESS ressLength ido)
+          fspathFrom pathFrom fspathTo pathTo `DATA (Props.length desc) ido
+      in
+      if ressLength > Uutil.Filesize.zero then
+        ignore
+          (copyContents
+             fspathFrom pathFrom fspathTo pathTo `RESS ressLength ido);
+      fp_opt)
+
+let localFileWithFp
+     fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido =
+  Util.convertUnixErrorsToTransient "copying locally" (fun () ->
+    let fp_opt =
+      localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido
+    in
+    let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
+    setFileinfo fspathTo pathTo realPathTo update desc;
+    fp_opt)
 
 let localFile
      fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido =
-  Util.convertUnixErrorsToTransient "copying locally" (fun () ->
-    localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido;
-    let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
-    setFileinfo fspathTo pathTo realPathTo update desc)
+  ignore
+    (localFileWithFp
+       fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido)
 
 (****)
 
@@ -799,7 +861,7 @@ let transferFileContents
     Transfer.Rsync.aboveRsyncThreshold srcFileSize
   in
   rsyncThrottle useRsync srcFileSize destFileSize (fun () ->
-    let (bi, decompr) =
+    let (bi, decompr, get_inline_fp) =
       if useRsync then
         Util.convertUnixErrorsToTransient
           "preprocessing file"
@@ -814,32 +876,44 @@ let transferFileContents
              close_all infd outfd;
              (Some bi,
               (* Rsync decompressor *)
-              fun ti ->
-              let ifd = referenceFd fspathTo realPathTo fileKind infd in
-              let fd =
-                destinationFd
-                  fspathTo pathTo fileKind srcFileSize outfd id in
-              let eof =
-                Transfer.Rsync.rsyncDecompress blockSize ifd fd showProgress ti
-                  ~copyFn:(fun in_offs len ~fallback ->
-                    (* Flush the buffered output channel just in case since
-                       we manipulate the channel's underlying fd directly. *)
-                    flush fd;
-                    copyFileRange
-                      ~cacheKey:(fspathTo, fspathTo)
-                      (Unix.descr_of_in_channel ifd)
-                      (Unix.descr_of_out_channel fd)
-                      in_offs len fallback (fun _ -> ()))
-              in
-              if eof then close_all infd outfd))
-      else
+              (fun ti ->
+                 let ifd = referenceFd fspathTo realPathTo fileKind infd in
+                 let fd =
+                   destinationFd
+                     fspathTo pathTo fileKind srcFileSize outfd id in
+                 let eof =
+                   Transfer.Rsync.rsyncDecompress blockSize ifd fd showProgress ti
+                     ~copyFn:(fun in_offs len ~fallback ->
+                       (* Flush the buffered output channel just in case since
+                          we manipulate the channel's underlying fd directly. *)
+                       flush fd;
+                       copyFileRange
+                         ~cacheKey:(fspathTo, fspathTo)
+                         (Unix.descr_of_in_channel ifd)
+                         (Unix.descr_of_out_channel fd)
+                         in_offs len fallback (fun _ -> ()))
+                 in
+                 if eof then close_all infd outfd),
+              (fun () -> None)))
+      else begin
+        let hasher = if fileKind = `DATA then Some (Blake3.create ()) else None in
+        let saw_eof = ref false in
         (None,
          (* Simple generic decompressor *)
-         fun ti ->
-         let fd =
-           destinationFd fspathTo pathTo fileKind srcFileSize outfd id in
-         let eof = Transfer.receive fd showProgress ti in
-         if eof then close_all infd outfd)
+         (fun ti ->
+            let fd =
+              destinationFd fspathTo pathTo fileKind srcFileSize outfd id in
+            let eof = Transfer.receive ?hasher fd showProgress ti in
+            if eof then begin
+              saw_eof := true;
+              close_all infd outfd
+            end),
+         (fun () ->
+            match hasher with
+            | Some h when !saw_eof ->
+                Some (Fingerprint.of_blake3 (Blake3.finalize h))
+            | _ -> None))
+      end
     in
     let file_id = Remote.newMsgId () in
     let st = State.current () in
@@ -854,7 +928,7 @@ let transferFileContents
            Remote.MsgIdMap.remove file_id st.decompressor; (* For GC *)
          close_all infd outfd;
            (* JV: FIX: the file descriptors are already closed... *)
-         Lwt.return ())
+         Lwt.return (get_inline_fp ()))
       (fun e ->
          st.decompressor <-
            Remote.MsgIdMap.remove file_id st.decompressor; (* For GC *)
@@ -864,6 +938,7 @@ let transferFileContents
 (****)
 
 let transferResourceForkAndSetFileinfo
+      ?inlineDataFp
       connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
       update desc fp ress id =
   (* Resource fork *)
@@ -875,7 +950,7 @@ let transferResourceForkAndSetFileinfo
       (Path.toString pathTo));
     transferFileContents
       connFrom fspathFrom pathFrom fspathTo pathTo realPathTo update
-      `RESS ressLength id
+      `RESS ressLength id >>= fun _ -> Lwt.return ()
   end else
     Lwt.return ()
   end >>= fun () ->
@@ -883,7 +958,7 @@ let transferResourceForkAndSetFileinfo
   setFileinfo fspathTo pathTo realPathTo update desc;
   debug (fun() -> Util.msg "Resource fork transferred for %s; doing last paranoid check\n"
     (Path.toString realPathTo));
-  paranoidCheck fspathTo pathTo realPathTo desc fp ress
+  paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress
 
 let reallyTransferFile
       connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
@@ -907,8 +982,9 @@ let reallyTransferFile
   transferFileContents
     connFrom fspathFrom pathFrom fspathTo pathTo realPathTo update
     (match prefixLen with None -> `DATA | Some l -> `DATA_APPEND l)
-    (Props.length desc) id >>= fun () ->
+    (Props.length desc) id >>= fun inlineDataFp ->
   transferResourceForkAndSetFileinfo
+    ?inlineDataFp
     connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
     update desc fp ress id
 
@@ -1243,10 +1319,12 @@ let file rootFrom pathFrom rootTo fspathTo pathTo realPathTo
   let timer = Trace.startTimer "Transmitting file" in
   begin match rootFrom, rootTo with
     (Common.Local, fspathFrom), (Common.Local, realFspathTo) ->
-      localFile
-        fspathFrom pathFrom fspathTo pathTo realPathTo
-        update desc (Osx.ressLength ress) (Some id);
-        paranoidCheck fspathTo pathTo realPathTo desc fp ress
+      let inlineDataFp =
+        localFileWithFp
+          fspathFrom pathFrom fspathTo pathTo realPathTo
+          update desc (Osx.ressLength ress) (Some id)
+      in
+      paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress
   | _ ->
       transferFile
         rootFrom pathFrom rootTo fspathTo pathTo realPathTo

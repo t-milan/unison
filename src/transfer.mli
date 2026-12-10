@@ -55,7 +55,8 @@ val send :
  -> unit Lwt.t
 
 val receive :
-    out_channel            (* destination file descriptor *)
+    ?hasher:Blake3.state   (* optional inline BLAKE3 hasher *)
+ -> out_channel            (* destination file descriptor *)
  -> (int -> unit)          (* progress report *)
  -> transfer_instruction   (* transfer instruction received *)
  -> bool                   (* Whether we have reach the end of the file *)

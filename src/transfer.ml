@@ -262,8 +262,8 @@ let debug = Trace.debug "generic"
 let send infd length showProgress transmit =
   debug (fun() -> Util.msg "sending file\n");
   let timer = Trace.startTimer "Sending file using generic transmission" in
-  let bufSz = 8192 in
-  let bufSzFS = Uutil.Filesize.ofInt 8192 in
+  let bufSz = 65536 in
+  let bufSzFS = Uutil.Filesize.ofInt 65536 in
   let buf = Bytes.create bufSz in
   let q = makeQueue 0 in
   let rec sendSlice length =
@@ -288,23 +288,31 @@ let send infd length showProgress transmit =
   Trace.showTimer timer;
   return ())))
 
-let rec receiveRec outfd showProgress data pos maxPos =
+let rec receiveRec hasher buf outfd showProgress data pos maxPos =
   if pos = maxPos then false else
   match data.{pos} with
     'S' ->
       let length = decodeInt2 data (pos + 1) in
       if Trace.enabled "generic" then debug (fun() -> Util.msg
           "receiving %d bytes\n" length);
-      reallyWriteSubstring outfd (Bytearray.sub data (pos + 3) length) 0 length;
+      let b =
+        if length <= Bytes.length buf then buf else Bytes.create length
+      in
+      Bytearray.blit_to_bytes data (pos + 3) b 0 length;
+      (match hasher with
+       | Some h -> Blake3.update_bytes h b 0 length
+       | None -> ());
+      reallyWrite outfd b 0 length;
       showProgress length;
-      receiveRec outfd showProgress data (pos + length + 3) maxPos
+      receiveRec hasher buf outfd showProgress data (pos + length + 3) maxPos
   | 'E' ->
       true
   | _   ->
       assert false
 
-let receive outfd showProgress (data, pos, len) =
-  receiveRec outfd showProgress data pos (pos + len)
+let receive ?hasher outfd showProgress (data, pos, len) =
+  let buf = Bytes.create 65536 in
+  receiveRec hasher buf outfd showProgress data pos (pos + len)
 
 (*************************************************************************)
 (* RSYNC TRANSMISSION                                                    *)
@@ -464,7 +472,7 @@ struct
   (*** DECOMPRESSION ***)
 
   (* Decompression buffer size *)
-  let decomprBufSize = 8192
+  let decomprBufSize = 65536
 
   (* For each transfer instruction, either output a string or copy one or
      several blocks from the old file. *)
@@ -508,7 +516,11 @@ struct
           if Trace.enabled "rsynctoken" then
             debugToken (fun() ->
               Util.msg "decompressing string (%d bytes)\n" length);
-          reallyWriteSubstring outfd (Bytearray.sub data (pos + 3) length) 0 length;
+          let b =
+            if length <= decomprBufSize then decomprBuf else Bytes.create length
+          in
+          Bytearray.blit_to_bytes data (pos + 3) b 0 length;
+          reallyWrite outfd b 0 length;
           progress := !progress + length;
           decode (pos + length + 3)
       | 'B' ->

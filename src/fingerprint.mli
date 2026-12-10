@@ -8,6 +8,8 @@ val m : t Umarshal.t
 (* Os.safeFingerprint should usually be used rather than these functions *)
 val file : Fspath.t -> Path.local -> t
 val subfile : Fspath.t -> Int64.t -> Uutil.Filesize.t -> t
+val of_blake3 : Blake3.t -> t
+val to_raw_bytes : t -> string
 
 val toString : t -> string
 

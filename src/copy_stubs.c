@@ -34,10 +34,18 @@
 #endif /* _WIN32 */
 
 
+#include <caml/custom.h>
 #include <caml/memory.h>
 #include <caml/threads.h>
 #include <caml/unixsupport.h>
 #include <caml/version.h>
+
+#include "blake3_c.h"
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #if OCAML_VERSION_MAJOR < 5
 #define caml_unix_error unix_error
@@ -465,3 +473,156 @@ CAMLprim value unison_copy_file(value in_fd, value out_fd, value in_offs, value 
 
 
 #endif /* defined(__linux__) || defined(__FreeBSD__) || defined (__sun) || defined(_WIN32) */
+
+/* ------------------------------------------------------------------------- */
+/* Single-pass C file copy + BLAKE3 hashing (Phase 4.2)                      */
+/* ------------------------------------------------------------------------- */
+
+CAMLprim value unison_preallocate_fd(value v_fd, value v_len)
+{
+  CAMLparam2(v_fd, v_len);
+#ifdef _WIN32
+  int64_t len = Int64_val(v_len);
+  if (len >= 65536) {
+    HANDLE hout = Handle_val(v_fd);
+    FILE_ALLOCATION_INFO fai;
+    fai.AllocationSize.QuadPart = len;
+    caml_release_runtime_system();
+    /* Best-effort extent preallocation on NTFS/ReFS; ignore errors on FAT/SMB */
+    (void)SetFileInformationByHandle(hout, FileAllocationInfo, &fai, sizeof(fai));
+    caml_acquire_runtime_system();
+  }
+#endif
+  CAMLreturn(Val_unit);
+}
+
+/* Copy up to [v_len] bytes from [v_in_fd] to [v_out_fd] while feeding every
+ * byte into BLAKE3 hasher [v_b3_state], releasing the OCaml runtime lock.
+ * Returns the actual number of bytes copied (< v_len only on EOF). */
+CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
+                                          value v_b3_state, value v_len)
+{
+  CAMLparam4(v_in_fd, v_out_fd, v_b3_state, v_len);
+  intnat req_len = Long_val(v_len);
+  if (req_len <= 0) {
+    CAMLreturn(Val_long(0));
+  }
+
+  /* Copy hasher state off the OCaml heap before releasing the runtime lock
+     so OCaml 5 multicore GC can move the custom block safely. */
+  unison_b3_hasher h = *(unison_b3_hasher *)Data_custom_val(v_b3_state);
+
+#ifdef _WIN32
+  HANDLE hin = Handle_val(v_in_fd);
+  HANDLE hout = Handle_val(v_out_fd);
+  DWORD io_err = 0;
+#else
+  int in_fd = Int_val(v_in_fd);
+  int out_fd = Int_val(v_out_fd);
+  int io_err = 0;
+#endif
+
+  uint8_t stack_buf[65536];
+  uint8_t *heap_buf = NULL;
+  uint8_t *buf = stack_buf;
+  size_t buf_sz = sizeof(stack_buf);
+
+  if ((size_t)req_len > sizeof(stack_buf)) {
+    heap_buf = (uint8_t *)malloc(262144);
+    if (heap_buf != NULL) {
+      buf = heap_buf;
+      buf_sz = 262144;
+    }
+  }
+
+  size_t rem = (size_t)req_len;
+  size_t total = 0;
+
+  caml_release_runtime_system();
+
+  while (rem > 0) {
+    size_t want = rem < buf_sz ? rem : buf_sz;
+#ifdef _WIN32
+    DWORD nread = 0;
+    if (!ReadFile(hin, buf, (DWORD)want, &nread, NULL)) {
+      DWORD e = GetLastError();
+      if (e == ERROR_BROKEN_PIPE) {
+        nread = 0;
+      } else {
+        io_err = e;
+        break;
+      }
+    }
+    if (nread == 0) break;
+
+    unison_b3_hasher_update(&h, buf, (size_t)nread);
+
+    DWORD off = 0;
+    while (off < nread) {
+      DWORD nwritten = 0;
+      if (!WriteFile(hout, buf + off, nread - off, &nwritten, NULL)) {
+        io_err = GetLastError();
+        break;
+      }
+      if (nwritten == 0) {
+        io_err = ERROR_WRITE_FAULT;
+        break;
+      }
+      off += nwritten;
+    }
+    if (io_err != 0) break;
+    total += (size_t)nread;
+    rem -= (size_t)nread;
+#else
+    ssize_t nread;
+    do {
+      nread = read(in_fd, buf, want);
+    } while (nread < 0 && errno == EINTR);
+    if (nread < 0) {
+      io_err = errno;
+      break;
+    }
+    if (nread == 0) break;
+
+    unison_b3_hasher_update(&h, buf, (size_t)nread);
+
+    size_t off = 0;
+    while (off < (size_t)nread) {
+      ssize_t nwritten;
+      do {
+        nwritten = write(out_fd, buf + off, (size_t)nread - off);
+      } while (nwritten < 0 && errno == EINTR);
+      if (nwritten < 0) {
+        io_err = errno;
+        break;
+      }
+      if (nwritten == 0) {
+        io_err = EIO;
+        break;
+      }
+      off += (size_t)nwritten;
+    }
+    if (io_err != 0) break;
+    total += (size_t)nread;
+    rem -= (size_t)nread;
+#endif
+  }
+
+  caml_acquire_runtime_system();
+
+  if (heap_buf != NULL) {
+    free(heap_buf);
+  }
+
+  if (io_err != 0) {
+#ifdef _WIN32
+    caml_win32_maperr(io_err);
+    caml_uerror("copy_and_hash_chunk", Nothing);
+#else
+    caml_unix_error(io_err, "copy_and_hash_chunk", Nothing);
+#endif
+  }
+
+  *(unison_b3_hasher *)Data_custom_val(v_b3_state) = h;
+  CAMLreturn(Val_long((intnat)total));
+}

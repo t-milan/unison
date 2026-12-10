@@ -30,6 +30,9 @@ val delete : Fspath.t -> Path.local -> unit
 type fullfingerprint
 val mfullfingerprint : fullfingerprint Umarshal.t
 val fullfingerprint_to_string : fullfingerprint -> string
+val fullfingerprint_raw_parts : fullfingerprint -> string * string
+val fullfingerprint_of_data :
+  Fingerprint.t -> Fspath.t -> Path.local -> Fileinfo.typ -> fullfingerprint
 val reasonForFingerprintMismatch : fullfingerprint -> fullfingerprint -> string
 val fullfingerprint_dummy : fullfingerprint
 val fullfingerprintHash : fullfingerprint -> int

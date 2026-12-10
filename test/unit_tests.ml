@@ -589,6 +589,16 @@ let test_blake3_vectors () =
     let oc = open_out_bin f in
     output_string oc big;
     close_out oc;
+    let fd = Unix.openfile f [Unix.O_RDONLY] 0 in
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+      check "BLAKE3 fd exact prefix"
+        (Blake3.fd fd 1025L = Blake3.string (make_pattern 1025));
+      check "BLAKE3 fd continues from current offset to EOF"
+        (Blake3.fd fd (-1L) = Blake3.substring big 1025 (String.length big - 1025));
+      check "BLAKE3 fd short bounded input raises End_of_file"
+        (match Blake3.fd fd 1L with
+         | exception End_of_file -> true
+         | _ -> false));
     let ic = open_in_bin f in
     let d_all = Blake3.channel ic (-1) in
     close_in ic;

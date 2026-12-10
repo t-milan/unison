@@ -76,6 +76,13 @@ val int32bigarray : int32bigarray t
 
 val option : 'a t -> 'a option t
 val list : 'a t -> 'a list t
+val map :
+  'k t -> 'v t ->
+  ('m -> int) ->
+  (('k -> 'v -> unit) -> 'm -> unit) ->
+  'm ->
+  ('k -> 'v -> 'm -> 'm) ->
+  'm t
 
 val prod2 : 'a t -> 'b t -> ('r -> 'a * 'b) -> ('a * 'b -> 'r) -> 'r t
 val prod3 : 'a t -> 'b t -> 'c t -> ('r -> 'a * 'b * 'c) -> ('a * 'b * 'c-> 'r) -> 'r t

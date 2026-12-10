@@ -21,6 +21,9 @@ type t = string
 
 let m = Umarshal.string
 
+let of_blake3 (d : Blake3.t) : t = d
+let to_raw_bytes (fp : t) : string = fp
+
 let pseudo_prefix = "LEN"
 
 let pseudo path len = pseudo_prefix ^ (Uutil.Filesize.toString len) ^ "@" ^
@@ -38,15 +41,10 @@ let file fspath path =
   Util.convertUnixErrorsToTransient
     ("digesting " ^ Fspath.toPrintString f)
     (fun () ->
-       let ic = Fs.open_in_bin f in
-       try
-         let d = Blake3.channel ic (-1) in
-         close_in ic;
-         d
-       with e ->
-         close_in_noerr ic;
-         raise e
-    )
+       let fd = Fs.openfile f [Unix.O_RDONLY] 0 in
+       Fun.protect
+         ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+         (fun () -> Blake3.fd fd (-1L)))
 
 let maxLength = Uutil.Filesize.ofInt max_int
 let subfile path offset len =
@@ -57,23 +55,17 @@ let subfile path offset len =
   Util.convertUnixErrorsToTransient
     "digesting subfile"
     (fun () ->
-       let inch = Fs.open_in_bin path in
-       begin try
-         LargeFile.seek_in inch offset;
-         let res = Blake3.channel inch (Uutil.Filesize.toInt len) in
-         close_in inch;
-         res
-       with
-         End_of_file ->
-           close_in_noerr inch;
-           raise (Util.Transient
-                    (Format.sprintf
-                       "Error in digesting subfile '%s': truncated file"
-                       (Fspath.toPrintString path)))
-       | e ->
-           close_in_noerr inch;
-           raise e
-       end)
+       let fd = Fs.openfile path [Unix.O_RDONLY] 0 in
+       Fun.protect
+         ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+         (fun () ->
+           ignore (Unix.LargeFile.lseek fd offset Unix.SEEK_SET);
+           try Blake3.fd fd (Uutil.Filesize.toInt64 len)
+           with End_of_file ->
+             raise (Util.Transient
+                      (Format.sprintf
+                         "Error in digesting subfile '%s': truncated file"
+                         (Fspath.toPrintString path)))))
 
 let int2hexa quartet =
   if quartet < 10 then
