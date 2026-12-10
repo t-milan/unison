@@ -88,7 +88,7 @@ let root2direction root =
         Util.startswith host s
   in
   let partialRootMatches prefVal =
-    Safelist.map (partialMatch prefVal) (Globals.parsedClRawRoots ())
+    List.map (partialMatch prefVal) (Globals.parsedClRawRoots ())
   in
   if      root="older" then `Older
   else if root="newer" then `Newer
@@ -387,15 +387,15 @@ let filterRi ri =
        diff.direction <- Conflict reason
 
 let filterRis ris =
-  Safelist.iter filterRi ris
+  List.iter filterRi ris
 
 (* Use the current values of the '-prefer <ROOT>' and '-force <ROOT>'        *)
 (* preferences to override the reconciler's choices                          *)
 let overrideReconcilerChoices ris =
   clearRootDirCache ();
   let (dir, force) = lookupPreferredRoot () in
-  if dir <> `None then Safelist.iter (fun ri -> setDirection ri dir force) ris;
-  Safelist.iter (fun ri ->
+  if dir <> `None then List.iter (fun ri -> setDirection ri dir force) ris;
+  List.iter (fun ri ->
                    let (dir, forcep) = lookupPreferredRootPartial ri.path1 in
                    if dir <> `None then setDirection ri dir forcep) ris;
   filterRis ris
@@ -421,8 +421,8 @@ let checkThatPreferredRootIsValid () =
         raise (Util.Fatal ("Argument to preference '" ^ predname ^ "': " ^ err))
   in
   let checkPrefs ~explicitRoot extract prefs =
-    Safelist.iter (fun (pref, prefName) ->
-      Safelist.iter (test_root explicitRoot prefName) (extract pref)) prefs
+    List.iter (fun (pref, prefName) ->
+      List.iter (test_root explicitRoot prefName) (extract pref)) prefs
   in
   checkPrefs ~explicitRoot:false (fun x -> [Prefs.read x])
     [forceRoot, "force"; preferRoot, "prefer"];
@@ -451,7 +451,7 @@ let rec checkForError ui =
   | Updates (uc, _) ->
       match uc with
         Dir (_, children, _, _) ->
-          Safelist.iter (fun (_, uiSub) -> checkForError uiSub) children
+          List.iter (fun (_, uiSub) -> checkForError uiSub) children
       | Absent | File _ | Symlink _ ->
           ()
 
@@ -464,8 +464,9 @@ let rec collectErrors ui rem =
   | Updates (uc, _) ->
       match uc with
         Dir (_, children, _, _) ->
-          Safelist.fold_right
-            (fun (_, uiSub) rem -> collectErrors uiSub rem) children rem
+          List.fold_left
+            (fun rem (_, uiSub) -> collectErrors uiSub rem)
+            rem (List.rev children)
       | Absent | File _ | Symlink _ ->
           rem
 
@@ -601,7 +602,7 @@ let rec reconcileNoConflict allowPartial path props' ui props whatIsUpdated
       let r =
         if permchg = PropsSame then result else Tree.add result (different ())
       in
-      Safelist.fold_left
+      List.fold_left
         (fun result (theName, uiChild) ->
            Tree.leave
              (reconcileNoConflict allowPartial (Path.child path theName)
@@ -620,12 +621,12 @@ let combineChildren children1 children2 =
   let rec loop r children1 children2 =
     match children1,children2 with
       [],_ ->
-        Safelist.rev_append r
-          (Safelist.map
+        List.rev_append r
+          (List.map
              (fun (name,ui) -> (name,NoUpdates,name,ui)) children2)
     | _,[] ->
-        Safelist.rev_append r
-          (Safelist.map
+        List.rev_append r
+          (List.map
              (fun (name,ui) -> (name,ui,name,NoUpdates)) children1)
     | (name1,ui1)::rem1, (name2,ui2)::rem2 ->
         let dif = Name.compare name1 name2 in
@@ -732,7 +733,7 @@ let rec reconcile
                     errors1 = []; errors2 = []}))
          in
          (* Apply reconcile on children. *)
-         Safelist.fold_left
+         List.fold_left
            (fun (equals, unequals) (name1,ui1,name2,ui2) ->
               let (eq, uneq) =
                 reconcile
@@ -823,7 +824,7 @@ let reconcileList allowPartial
   let archiveUpdated = ref false in
   let () = Moves.reset () in
   let (equals, unequals, dangerous) =
-    Safelist.fold_left
+    List.fold_left
       (fun (equals, unequals, dangerous)
            ((path1,ui1,props1),(path2,ui2,props2)) ->
          (* We make the paths global as we may concatenate them with
@@ -850,7 +851,7 @@ let reconcileList allowPartial
       (fun (p1, p2) (nm1, nm2) -> (Path.child p1 nm1, Path.child p2 nm2)) [] in
   Moves.detect ();
   let unsorted =
-    Safelist.filterMap
+    List.filter_map
      (fun ((p1, p2), rplc) -> Moves.r {path1 = p1; path2 = p2; replicas = rplc})
      result in
   Moves.reset (); (* To release memory *)

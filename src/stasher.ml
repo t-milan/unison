@@ -450,7 +450,7 @@ let rec stashCurrentVersion fspath path sourcePathOpt =
       |	`DIRECTORY ->
            assert (sourcePathOpt = None);
            debug (fun () -> Util.msg "Stashing recursively because file is a directory\n");
-           ignore (Safelist.iter
+           ignore (List.iter
                      (fun n ->
                        let pathChild = Path.child path n in
                        if not (Globals.shouldIgnore pathChild) then

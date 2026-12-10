@@ -68,7 +68,7 @@ let resetters = ref []
 let addresetter f = resetters := f :: !resetters
 
 let resetToDefaults () =
-  Safelist.iter (fun f -> f()) !resetters; profileFiles := []
+  List.iter (fun f -> f()) !resetters; profileFiles := []
 
 (* ------------------------------------------------------------------------- *)
 
@@ -96,11 +96,11 @@ let addignored name =
   ignored := name :: !ignored
 
 let dump rpcVer =
-  Safelist.filter (fun (_, _, sf, _) -> sf ()) !dumpers
-  |> Safelist.map (fun (name, opt, _, f) -> (name, opt, f rpcVer))
+  List.filter (fun (_, _, sf, _) -> sf ()) !dumpers
+  |> List.map (fun (name, opt, _, f) -> (name, opt, f rpcVer))
 
 let load d rpcVer =
-  Safelist.iter
+  List.iter
     (fun (name, opt, dumpedval) ->
        match
          try Some (Util.StringMap.find name !loaders) with Not_found -> None
@@ -108,7 +108,7 @@ let load d rpcVer =
          Some loaderfn ->
            loaderfn rpcVer dumpedval
        | None ->
-           if not opt && not (Safelist.mem name !ignored) then
+           if not opt && not (List.mem name !ignored) then
              raise (Util.Fatal
                       ("Preference "^name^" not found: \
                         inconsistent Unison versions??")))
@@ -117,9 +117,9 @@ let load d rpcVer =
 (* For debugging *)
 let dumpPrefsToStderr() =
   Printf.eprintf "Preferences:\n";
-  Safelist.iter
+  List.iter
     (fun (name,f) ->
-       Safelist.iter
+       List.iter
          (fun s -> Printf.eprintf "%s = %s\n" name s)
          (f()))
     !printers
@@ -173,11 +173,16 @@ let topic = function
 type typ =
   [`BOOL | `INT | `STRING | `STRING_LIST | `BOOLDEF | `CUSTOM | `UNKNOWN]
 
+type pref_spec =
+  | Bool of (bool -> unit)
+  | Int of (int -> unit)
+  | String of (string -> unit)
+
 type apref =
   {
     category : group;
     doc : string;
-    pspec : Uarg.spec;
+    pspec : pref_spec;
     fulldoc : string;
     typ : typ;
     cli_only : bool;
@@ -228,23 +233,22 @@ let list include_cli_only =
 let alias pref newname =
   (* pref must have been registered, so name pref is not empty, and will be *)
   (* found in the map, no need for catching exception                       *)
-  let pref' = Util.StringMap.find (Safelist.hd (name pref)) !prefs in
+  let pref' = Util.StringMap.find (List.hd (name pref)) !prefs in
   let pref' = {pref' with category = `Internal `Other; doc = "*"; fulldoc = ""} in
   prefs := Util.StringMap.add newname pref' !prefs;
   let () =
     try
-      let loader = Util.StringMap.find (Safelist.hd (name pref)) !loaders in
+      let loader = Util.StringMap.find (List.hd (name pref)) !loaders in
       addloader newname loader
     with Not_found -> ()
   in
-  aliasMap := Util.StringMap.add newname (Safelist.hd (name pref)) !aliasMap;
+  aliasMap := Util.StringMap.add newname (List.hd (name pref)) !aliasMap;
   pref.names <- newname :: pref.names
 
 let combine_pspec f = function
-  | Uarg.Bool f' -> Uarg.Bool (fun x -> f' x; f ())
-  | Uarg.String f' -> Uarg.String (fun x -> f' x; f ())
-  | Uarg.Int f' -> Uarg.Int (fun x -> f' x; f ())
-  | _ -> assert false
+  | Bool f' -> Bool (fun x -> f' x; f ())
+  | String f' -> String (fun x -> f' x; f ())
+  | Int f' -> Int (fun x -> f' x; f ())
 
 let deprecatedPref name p =
   combine_pspec @@ fun () ->
@@ -299,32 +303,32 @@ let createPrefInternal name typ category cli_only local send default deprecated 
 
 let create name ~category ?(cli_only=false) ?(local=false) ?send default ?(deprecated=false) doc fulldoc intern printer m =
   createPrefInternal name `CUSTOM category cli_only local send default deprecated doc fulldoc printer
-    (fun cell -> Uarg.String (fun s -> set cell (intern (read cell) s)))
+    (fun cell -> String (fun s -> set cell (intern (read cell) s)))
     m
 
 let createBool name ~category ?(cli_only=false) ?(local=false) ?send default ?(deprecated=false) doc fulldoc =
   let doc = if default then doc ^ " (default true)" else doc in
   createPrefInternal name `BOOL category cli_only local send default deprecated doc fulldoc
     (fun v -> [if v then "true" else "false"])
-    (fun cell -> Uarg.Bool (fun b -> set cell b))
+    (fun cell -> Bool (fun b -> set cell b))
     Umarshal.bool
 
 let createInt name ~category ?(cli_only=false) ?(local=false) ?send default ?(deprecated=false) doc fulldoc =
   createPrefInternal name `INT category cli_only local send default deprecated doc fulldoc
     (fun v -> [string_of_int v])
-    (fun cell -> Uarg.Int (fun i -> set cell i))
+    (fun cell -> Int (fun i -> set cell i))
     Umarshal.int
 
 let createString name ~category ?(cli_only=false) ?(local=false) ?send default ?(deprecated=false) doc fulldoc =
   createPrefInternal name `STRING category cli_only local send default deprecated doc fulldoc
     (fun v -> [v])
-    (fun cell -> Uarg.String (fun s -> set cell s))
+    (fun cell -> String (fun s -> set cell s))
     Umarshal.string
 
 let createStringList name ~category ?(cli_only=false) ?(local=false) ?send ?(deprecated=false) doc fulldoc =
   createPrefInternal name `STRING_LIST category cli_only local send [] deprecated doc fulldoc
     (fun v -> v)
-    (fun cell -> Uarg.String (fun s -> set cell (s:: read cell)))
+    (fun cell -> String (fun s -> set cell (s:: read cell)))
     Umarshal.(list string)
 
 let createBoolWithDefault name ~category ?(cli_only=false) ?(local=false) ?send ?(deprecated=false) doc fulldoc =
@@ -334,7 +338,7 @@ let createBoolWithDefault name ~category ?(cli_only=false) ?(local=false) ?send 
                | `False   -> "false"
                | `Default -> "default"])
     (fun cell ->
-       Uarg.String
+       String
          (fun s ->
             let v =
               match s with
@@ -436,7 +440,7 @@ and parseLines lines =
                     "Included from %s, line %d:\n%s"
                     (String.uncapitalize_ascii locname) lineNum err))
               in
-              loop rest (Safelist.append sublines res)
+              loop rest (List.append sublines res)
           | _ -> raise (Util.Fatal(Printf.sprintf
                                      "%s, line %d:\nGarbled 'include' directive: %s"
                                      locname lineNum theLine)) in
@@ -462,7 +466,7 @@ and parseLines lines =
   loop lines []
 
 let processLines lines =
-  Safelist.iter
+  List.iter
     (fun ((locName, lineNum), varName, theResult) ->
        try
          let pref = Util.StringMap.find varName !prefs in
@@ -472,13 +476,12 @@ let processLines lines =
              ^ "\" is a command line-only option; "
              ^ "it must not be present in a profile."));
          match pref.pspec with
-           Uarg.Bool boolFunction ->
+           Bool boolFunction ->
              boolFunction (string2bool varName theResult)
-         | Uarg.Int intFunction ->
+         | Int intFunction ->
              intFunction (string2int varName theResult)
-         | Uarg.String stringFunction ->
+         | String stringFunction ->
              stringFunction theResult
-         | _ -> assert false
        with Not_found ->
          raise (Util.Fatal (locName ^ ", line " ^
                             string_of_int lineNum ^ ": `" ^
@@ -526,19 +529,18 @@ let _ = create "include" ()
   (fun v -> []) Umarshal.unit
 
 let prefArg = function
-    Uarg.Bool(_)   -> ""
-  | Uarg.Int(_)    -> "n"
-  | Uarg.String(_) -> "xxx"
-  | _             -> assert false
+    Bool(_)   -> ""
+  | Int(_)    -> "n"
+  | String(_) -> "xxx"
 
-(* Prepare a list of specs for [Uarg.parse] *)
+(* Prepare a map of CLI option specs ("-name" -> pref_spec) *)
 let argspecs hook =
   Util.StringMap.fold
-    (fun name pref l ->
+    (fun name pref m ->
        if pref.category <> `Internal `Pseudo then
-         ("-" ^ name, hook name pref.pspec, "") :: l
-       else l)
-    !prefs []
+         Util.StringMap.add ("-" ^ name) (hook name pref.pspec) m
+       else m)
+    !prefs Util.StringMap.empty
 
 let title = function
   | `Advanced `Sync -> "Fine-tune sync"
@@ -584,7 +586,7 @@ let oneLineDocs ?(hpre="") ?(hpost="") u =
     end
   in
   let formatTopics g =
-    Safelist.iter (fun t -> formatTopic (g t))
+    List.iter (fun t -> formatTopic (g t))
   in
 
   out u; if u <> "" then out "\n";
@@ -600,33 +602,92 @@ let oneLineDocs ?(hpre="") ?(hpost="") u =
 
   Buffer.contents buf
 
-let printUsage usage = Uarg.usage (argspecs (fun _ s -> s))
-                         (oneLineDocs usage)
+let printUsage usage =
+  Printf.printf "%s\n" (oneLineDocs usage)
 
 let printUsageForMan () =
   print_string ".Bd -literal\n";
   print_string (oneLineDocs ~hpre:".Sy \"" ~hpost:"\"" "");
   print_string ".Ed\n"
 
+let cli_eprintf fmt =
+  Printf.ksprintf (fun s ->
+    if System.has_stderr ~info:s then Printf.eprintf "%s" s else exit 2) fmt
+
+let parseArgv specs anonfun usage =
+  let argv = System.argv () in
+  let l = Array.length argv in
+  let progname = if l > 0 then argv.(0) else "(?)" in
+  let stop msg =
+    begin match msg with
+    | `Help ->
+        if not (System.has_stdout ~info:"") then exit 37
+    | `Unknown s ->
+        cli_eprintf "%s: unknown option `%s'.\n" progname s
+    | `Missing s ->
+        cli_eprintf "%s: option `%s' needs an argument.\n" progname s
+    | `Wrong (opt, arg, expected) ->
+        cli_eprintf "%s: wrong argument `%s'; option `%s' expects %s.\n"
+          progname arg opt expected
+    end;
+    printUsage usage;
+    exit 2
+  in
+  let current = ref 1 in
+  while !current < l do
+    let ss = argv.(!current) in
+    if String.length ss >= 1 && ss.[0] = '-' then begin
+      let (s, v) = Util.splitAtChar ss '=' in
+      let parse_arg conv mesg =
+        let a =
+          match v with
+          | Some a -> a
+          | None ->
+              if !current + 1 >= l then stop (`Missing s);
+              incr current;
+              argv.(!current)
+        in
+        try conv a
+        with Failure _ | Invalid_argument _ -> stop (`Wrong (s, a, mesg))
+      in
+      let action =
+        match Util.StringMap.find_opt s specs with
+        | Some a -> a
+        | None -> stop (if s = "-help" then `Help else `Unknown s)
+      in
+      begin match action with
+      | Bool f ->
+          begin match v with
+          | None -> f true
+          | Some _ -> f (parse_arg bool_of_string "a boolean")
+          end
+      | Int f ->
+          f (parse_arg int_of_string "an integer")
+      | String f ->
+          f (parse_arg (fun x -> x) "")
+      end
+    end else
+      anonfun ss;
+    incr current
+  done
+
 let processCmdLine usage hook =
-  Uarg.current := 0;
-  let argspecs = argspecs hook in
+  let specs = argspecs hook in
   let defaultanonfun _ =
     print_string "Anonymous arguments not allowed\n";
-    Uarg.usage argspecs (oneLineDocs usage);
+    printUsage usage;
     exit 2
   in
   let anonfun =
-    try
-      let {pspec = p; _} = Util.StringMap.find "rest" !prefs in
-      match hook "rest" p with
-        Uarg.String stringFunction -> stringFunction
-      | _                         -> defaultanonfun
-    with
-      Not_found -> defaultanonfun
+    match Util.StringMap.find_opt "rest" !prefs with
+    | Some {pspec = p; _} ->
+        (match hook "rest" p with
+         | String stringFunction -> stringFunction
+         | Bool _ | Int _ -> defaultanonfun)
+    | None -> defaultanonfun
   in
   try
-    Uarg.parse argspecs anonfun (oneLineDocs usage)
+    parseArgv specs anonfun usage
   with IllegalValue str ->
     raise (Util.Fatal str)
 
@@ -644,10 +705,9 @@ let scanCmdLine usage =
   processCmdLine usage
     (fun name p ->
        match p with
-         Uarg.Bool _   -> Uarg.Bool   (fun b -> insert name (string_of_bool b))
-       | Uarg.Int _    -> Uarg.Int    (fun i -> insert name (string_of_int i))
-       | Uarg.String _ -> Uarg.String (fun s -> insert name s)
-       | _             -> assert false);
+         Bool _   -> Bool   (fun b -> insert name (string_of_bool b))
+       | Int _    -> Int    (fun i -> insert name (string_of_int i))
+       | String _ -> String (fun s -> insert name s));
   !m
 
 (*****************************************************************************)
@@ -661,11 +721,11 @@ let listVisiblePrefs () =
          if not (isInternal category) then begin
            (name, pref) :: l
          end else l) !prefs [] in
-  Safelist.stable_sort (fun (name1, _) (name2, _) -> compare name1 name2) l
+  List.stable_sort (fun (name1, _) (name2, _) -> compare name1 name2) l
 
 let printFullTeXDocs () =
   Printf.eprintf "\\begin{description}\n";
-  Safelist.iter
+  List.iter
     (fun (name, {pspec; fulldoc; deprec; _}) ->
        Printf.eprintf "\\item [{%s \\tt %s}]\n%s%s\n\n"
          name (prefArg pspec) (if deprec then "{\\em (Deprecated)} " else "") fulldoc)
@@ -740,7 +800,7 @@ let printFullManDocs () =
     Util.trimWhitespace
   in
   Printf.printf ".Bl -tag\n";
-  Safelist.iter
+  List.iter
     (fun (name, {pspec; fulldoc; deprec; _}) ->
        Printf.printf ".It Ic %s%s\n%s%s\n"
          name

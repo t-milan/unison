@@ -591,7 +591,7 @@ struct
     let rec probe empty collision i =
       if i = hashTableLength then (empty, collision)
       else begin
-        let length = Safelist.length hashTable.(i) in
+        let length = List.length hashTable.(i) in
         let next =
           if length = 0 then probe (empty + 1) collision
           else if length > 1 then probe empty (collision + 1)
@@ -680,7 +680,7 @@ struct
     let pb = { hitHit = 0; hitMiss = 0; missMiss = 0 } in
 (*
     let transmit tokenList =
-      Safelist.iter
+      List.iter
         (fun token ->
            match token with
            | STRING s ->

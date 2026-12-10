@@ -52,7 +52,7 @@
   (flags :standard -Wall -Wextra -Wno-unused-parameter)
   (names bytearray_stubs osxsupport pty blake3_stubs props_xattr props_acl copy_stubs os_durability_stubs ipc_stubs system_win_stubs lwt_unix_stubs))
  (c_library_flags (:include c_library_flags.sexp))
- (libraries str unix))
+ (libraries re str unix))
 
 (executable
  (name linktext)

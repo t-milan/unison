@@ -42,12 +42,16 @@ let toDebugString (Fspath f) = String.escaped f
 let winStylePaths = Sys.win32 || Sys.cygwin
 
 (* Needed to hack around some ocaml/Windows bugs, see comment at stat, below *)
-let winRootRx = Rx.rx "(([a-zA-Z]:)?/|//[^?/]+/[^/]+/|//[?]/[Uu][Nn][Cc]/[^/]+/[^/]+/)|//[?]/([^Uu][^/]*|[Uu]|[Uu][^Nn][^/]*|[Uu][Nn]|[Uu][Nn][^Cc][^/]*|[Uu][Nn][Cc][^/]+)/"
+let winRootRe =
+  Re.compile
+    (Re.whole_string
+       (Re.Posix.re ~opts:[`NoSub]
+          "(([a-zA-Z]:)?/|//[^?/]+/[^/]+/|//[?]/[Uu][Nn][Cc]/[^/]+/[^/]+/)|//[?]/([^Uu][^/]*|[Uu]|[Uu][^Nn][^/]*|[Uu][Nn]|[Uu][Nn][^Cc][^/]*|[Uu][Nn][Cc][^/]+)/"))
 (* FIX I think we could just check the last character of [d]. *)
 let isRootDir d =
 (* We assume all path separators are slashes in d                            *)
   d="/" ||
-  (winStylePaths && Rx.match_string winRootRx d)
+  (winStylePaths && Re.execp winRootRe d)
 (* Here, backslashes are allowed as path separators in Windows               *)
 let isRootDirLocalString d =
   let d =
@@ -55,10 +59,12 @@ let isRootDirLocalString d =
   in
   isRootDir ((Fileutil.removeTrailingSlashes d) ^ "/")
 let winRootFix d =
-  if Rx.match_string winRootRx (d ^ "/") then d ^ "/" else d
-let winFNsPrefixRx = Rx.rx "[\\/][\\/][?][\\/][^\\/]+"
+  if Re.execp winRootRe (d ^ "/") then d ^ "/" else d
+let winFNsPrefixPat = Re.Posix.re ~opts:[`NoSub] "[\\/][\\/][?][\\/][^\\/]+"
+let winFNsPrefixExactRe = Re.compile (Re.whole_string winFNsPrefixPat)
+let winFNsPrefixRe = Re.compile (Re.seq [Re.start; Re.longest winFNsPrefixPat])
 let isInvalidWinPath p =
-  Rx.match_string winFNsPrefixRx p (* Is there a path after the prefix? *)
+  Re.execp winFNsPrefixExactRe p (* Is there a path after the prefix? *)
 let winSafeDirname p =
   if not winStylePaths then
     Filename.dirname p
@@ -77,9 +83,10 @@ let winSafeDirname p =
        As a workaround, first remove the \\?\ prefix and the first component of
        the path (usually this would be the "volume", except for UNC paths).
        Then add the removed prefix back to the result of [dirname]. *)
-    match Rx.match_prefix winFNsPrefixRx p 0 with
+    match Re.exec_opt ~pos:0 winFNsPrefixRe p with
     | None -> Filename.dirname p
-    | Some pos ->
+    | Some g ->
+        let pos = Re.Group.stop g 0 in
         String.sub p 0 pos ^
           Filename.dirname (String.sub p pos (String.length p - pos))
 

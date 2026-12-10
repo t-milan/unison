@@ -94,7 +94,7 @@ let lostConnectionHandler ch =
     end else
       true
   in
-  ioCleanups := Safelist.filter aux !ioCleanups
+  ioCleanups := List.filter aux !ioCleanups
 
 let lostConnection ch =
   begin try lostConnectionHandler ch with _ -> () end;
@@ -349,16 +349,16 @@ let makeOutputQueue isServer flush =
    It was used for 2.51-compatibility mode and is never negotiated. *)
 (* Supported RPC versions should be ordered from newest to oldest. *)
 let rpcSupportedVersions = [1]
-let rpcDefaultVersion = Safelist.hd rpcSupportedVersions
+let rpcDefaultVersion = List.hd rpcSupportedVersions
 
 let rpcSupportedVersionStr =
   String.concat ", "
-    (Safelist.map (fun v -> "\"" ^ string_of_int v ^ "\"")
+    (List.map (fun v -> "\"" ^ string_of_int v ^ "\"")
        rpcSupportedVersions)
 
 let rpcSupportedVersionStrHdr =
   String.concat " "
-    (Safelist.map (fun v -> string_of_int v)
+    (List.map (fun v -> string_of_int v)
        rpcSupportedVersions)
 
 (* FIXME: [2026-03] This is used for interop with 2.52 - 2.53.8 servers that
@@ -544,16 +544,16 @@ module ClientConn = struct
   let connections = ref []
 
   let findByClroot clroot =
-    Safelist.find (fun x -> clrootEq x.clroot clroot) !connections
+    List.find (fun x -> clrootEq x.clroot clroot) !connections
 
-  let findByRoot root = Safelist.find (fun x -> x.root = root) !connections
+  let findByRoot root = List.find (fun x -> x.root = root) !connections
 
   let register clroot root conn =
     connections := { clroot; root; conn } ::
-      Safelist.filter (fun x -> clrootNeq x.clroot clroot) !connections
+      List.filter (fun x -> clrootNeq x.clroot clroot) !connections
 
   let unregister conn =
-    connections := Safelist.filter (fun x -> connNeq x.conn conn) !connections
+    connections := List.filter (fun x -> connNeq x.conn conn) !connections
 
   let ofRoot root =
     try (findByRoot root).conn with
@@ -611,7 +611,7 @@ let at_conn_close ?(only_server = false) f =
   atCloseHandlers := (only_server, f) :: !atCloseHandlers
 
 let runConnCloseHandlers isServer =
-  Safelist.iter (fun (only_server, f) ->
+  List.iter (fun (only_server, f) ->
     if not only_server || isServer then f ()) !atCloseHandlers
 
 let atConnCloseHandlers = ref []
@@ -620,7 +620,7 @@ let at_conn_close' conn f =
   atConnCloseHandlers := (conn, f) :: !atConnCloseHandlers
 
 let runConnCloseHandlers' conn =
-  atConnCloseHandlers := Safelist.filter (fun (c, f) ->
+  atConnCloseHandlers := List.filter (fun (c, f) ->
     if connEq c conn then (f (); false) else true) !atConnCloseHandlers
 
 let clientCloseCleanup () =
@@ -1304,7 +1304,7 @@ let receiveUntilNewlineNb conn =
 
 let sendStrings conn slist =
   dump conn
-    (Safelist.map (fun s -> (Bytearray.of_string s, 0, String.length s)) slist)
+    (List.map (fun s -> (Bytearray.of_string s, 0, String.length s)) slist)
 
 let sendString conn s = sendStrings conn [s]
 
@@ -1394,7 +1394,7 @@ let rpcVersionTag = "VERSION "
 let rpcVersionStr ver = rpcVersionTag ^ string_of_int ver ^ "\n"
 
 let verIsSupported ver =
-  Safelist.exists (fun v -> v = ver) rpcSupportedVersions
+  List.exists (fun v -> v = ver) rpcSupportedVersions
 
 let handshakeFail err =
   Lwt.fail (Util.Fatal err)
@@ -1430,8 +1430,8 @@ let parseServerVersions inp =
   try
     let vs = String.split_on_char ' ' inp in
     if vs = [""] then ignore (parseVersion "server" ""); (* Trigger the error *)
-    let intersect = Safelist.fold_left supported [] vs in
-    Lwt.return (Safelist.rev (Safelist.sort compare intersect))
+    let intersect = List.fold_left supported [] vs in
+    Lwt.return (List.rev (List.sort compare intersect))
   with
   | Util.Transient e -> handshakeFail e
 
@@ -1789,7 +1789,7 @@ let postponeUnixSocketCleanup path =
   createdUnixSockets := path :: !createdUnixSockets
 
 let unixSocketCleanup () =
-  Safelist.iter
+  List.iter
     (fun path -> try Unix.unlink path with Unix.Unix_error _ -> ())
     !createdUnixSockets
 
@@ -1808,14 +1808,13 @@ let buildListenSocket hosts port =
   if not isPort then buildListenSocketUnix port else
   let options = [ Unix.AI_SOCKTYPE Unix.SOCK_STREAM ; Unix.AI_PASSIVE ] in
   hosts
-  |> Safelist.map (fun host -> Unix.getaddrinfo host port options)
-  |> Safelist.concat
+  |> List.concat_map (fun host -> Unix.getaddrinfo host port options)
   |> Lwt_util.map (buildSocket "" port `Bind) >>= fun res ->
-  match Safelist.filter (fun x -> x <> None) res with
+  match List.filter_map Fun.id res with
   | [] ->
       Lwt.fail (Util.Fatal (Printf.sprintf "Can't bind socket to port %s" port))
   | s ->
-      Lwt.return (Safelist.map (function None -> assert false | Some x -> x) s)
+      Lwt.return s
 
 let buildSocketConnection host port =
   buildConnectSocket host port >>= fun socket ->
@@ -2320,7 +2319,7 @@ let waitOnPort hosts port =
             accessible to this user.\n"
            (String.concat ", " hosts);
        let listening = Lwt_unix.run (buildListenSocket hosts port) in
-       let accepting = Array.make (Safelist.length listening) None in
+       let accepting = Array.make (List.length listening) None in
        let rec accept i l =
          match accepting.(i) with
            | None ->

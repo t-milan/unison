@@ -974,7 +974,7 @@ let formatConnectionInfo root =
   | Common.Remote h, _ ->
       (* Find the (unique) nonlocal root *)
       match
-         Safelist.find (function Clroot.ConnectLocal _ -> false | _ -> true)
+         List.find (function Clroot.ConnectLocal _ -> false | _ -> true)
            (Globals.parsedClRawRoots ())
       with
         Clroot.ConnectByShell (_,rawhost,uo,_,_) ->
@@ -1261,7 +1261,7 @@ let recursively fspathFrom pathFrom fspathTo pathTo =
           (Fspath.toDebugString fspathTo) (Path.toString pTo));
         Os.createDir fspathTo pTo (Props.perms info.Fileinfo.desc);
         let ch = Os.childrenOf fspathFrom pFrom in
-        Safelist.iter
+        List.iter
           (fun n -> copy (Path.child pFrom n) (Path.child pTo n)) ch
     | `ABSENT ->
         (* BCP 4/16: Was "assert false", but this causes unison to

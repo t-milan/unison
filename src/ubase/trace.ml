@@ -61,21 +61,21 @@ let enabled modname =
     m <> [] && (   (* tracing labeled "" is enabled if anything is *)
                    (modname = "")
                 || (* '-debug verbose' enables everything *)
-                   (Safelist.mem "verbose" m)
+                   (List.mem "verbose" m)
                 || (* '-debug all+' likewise *)
-                   (Safelist.mem "all+" m)
+                   (List.mem "all+" m)
                 || (* '-debug all' enables all tracing not marked + *)
-                   (Safelist.mem "all" m && not (Util.endswith modname "+"))
+                   (List.mem "all" m && not (Util.endswith modname "+"))
                 || (* '-debug m' enables m and '-debug m+' enables m+ *)
-                   (Safelist.mem modname m)
+                   (List.mem modname m)
                 || (* '-debug m+' also enables m *)
-                   (Safelist.mem (modname ^ "+") m)
+                   (List.mem (modname ^ "+") m)
                ) in
   en
 
 let enable modname onoff =
   let m = Prefs.read debugmods in
-  let m' = if onoff then (modname::m) else (Safelist.remove modname m) in
+  let m' = if onoff then (modname::m) else (List.filter ((<>) modname) m) in
   Prefs.set debugmods m'
 
 let debug modname thunk =

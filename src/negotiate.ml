@@ -22,7 +22,7 @@ let debug = Util.debug "features"
 let debugFeatures name features =
   debug (fun () ->
     Util.msg "%s:\n" name;
-    Safelist.iter (fun n -> Util.msg "  - %s\n" n) features)
+    List.iter (fun n -> Util.msg "  - %s\n" n) features)
 
 let getCommonFeaturesLocal (root, features) =
   Features.resetEnabled ();
@@ -65,7 +65,7 @@ let allRootsSupportFeatures roots =
     supp >>= fun supp' ->
     Lwt.return (k' && supp')
   in
-  Safelist.fold_left aux (Lwt.return true) roots
+  List.fold_left aux (Lwt.return true) roots
 
 let features roots =
   Features.resetEnabled ();
@@ -76,7 +76,7 @@ let features roots =
     debug (fun () -> Util.msg "The server does not support \"features\".\n");
     Lwt.return (Features.empty)
   end else
-    Safelist.fold_left (fun fts r -> fts >>= commonFeatures r)
+    List.fold_left (fun fts r -> fts >>= commonFeatures r)
       (Lwt.return supportedFeatures) roots
   ) >>= fun common ->
   debugFeatures "Enabled features" common;

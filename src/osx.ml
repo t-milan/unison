@@ -280,7 +280,7 @@ let getFileInfos dataFspath dataPath typ =
               openDouble workingDir realPath in
             let (rsrcOffset, rsrcLength) =
               try
-                let (offset, len) = Safelist.assoc `RSRC entries in
+                let (offset, len) = List.assoc `RSRC entries in
                 (* We need to check that the resource fork is not a
                    dummy one included for compatibility reasons *)
                 if len = 286L &&
@@ -306,7 +306,7 @@ let getFileInfos dataFspath dataPath typ =
             let finfo =
               protect (fun () ->
                 try
-                  let (ofs, len) = Safelist.assoc `FINFO entries in
+                  let (ofs, len) = List.assoc `FINFO entries in
                   if len < finfoLength then
                     fail dataFspath dataPath doubleFspath "bad finder info";
                   readDoubleFromOffset
@@ -366,7 +366,7 @@ let setFileInfos dataFspath dataPath finfo =
       begin try
         let (doubleFspath, inch, entries) = openDouble workingDir realPath in
         begin try
-          let (ofs, len) = Safelist.assoc `FINFO entries in
+          let (ofs, len) = List.assoc `FINFO entries in
           if len < finfoLength then begin
             close_in_noerr inch;
             fail dataFspath dataPath doubleFspath "bad finder info"
@@ -507,7 +507,7 @@ let openRessIn fspath path =
     with Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) ->
       let (doublePath, inch, entries) = openDouble fspath path in
       try
-        let (rsrcOffset, rsrcLength) = Safelist.assoc `RSRC entries in
+        let (rsrcOffset, rsrcLength) = List.assoc `RSRC entries in
         protect (fun () -> LargeFile.seek_in inch rsrcOffset)
           (fun () -> close_in_noerr inch);
         inch

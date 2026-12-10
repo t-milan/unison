@@ -41,9 +41,9 @@ let rawroots =
      ^ "that, if Unison is invoked later with a slightly different name "
      ^ "for the same root, it will be able to locate the correct archives.")
 
-let setRawRoots l = Prefs.set rawroots (Safelist.rev l)
+let setRawRoots l = Prefs.set rawroots (List.rev l)
 
-let rawRoots () = Safelist.rev (Prefs.read rawroots)
+let rawRoots () = List.rev (Prefs.read rawroots)
 
 let parsedClrootCache = ref []
 
@@ -51,14 +51,14 @@ let parsedClRawRoots () =
   let key = Prefs.read rawroots in
   match List.assq_opt key !parsedClrootCache with
   | Some x -> x
-  | None -> let x = Safelist.map Clroot.parseRoot (rawRoots ()) in
+  | None -> let x = List.map Clroot.parseRoot (rawRoots ()) in
             parsedClrootCache := (key, x) :: !parsedClrootCache; x
 
 let wrongNumRootsExn roots =
   Util.Fatal (Printf.sprintf "Wrong number of roots: \
     2 expected, but %d provided (%s)\n(Maybe you specified \
     roots both on the command line and in the profile?)"
-    (Safelist.length roots)
+    (List.length roots)
     (String.concat ", " roots))
 
 let rawRootPair () =
@@ -74,8 +74,8 @@ open Lwt
 let installRoots termInteract =
   let () = uninstallRoots () in (* Clear out potential old roots *)
   let roots = rawRoots () in
-  if Safelist.length roots <> 2 then raise (wrongNumRootsExn roots);
-  Safelist.fold_right
+  if List.length roots <> 2 then raise (wrongNumRootsExn roots);
+  List.fold_right
     (fun r cont ->
        Remote.canonizeRoot r (Clroot.parseRoot r) termInteract
        >>= (fun r' ->
@@ -107,7 +107,7 @@ let localRoot () = List.hd (rootsInCanonicalOrder ())
 
 let reorderCanonicalListToUsersOrder l =
   if rootsList() = rootsInCanonicalOrder() then l
-  else Safelist.rev l
+  else List.rev l
 
 let rec nice_rec i
   : unit Lwt.t =
@@ -129,22 +129,22 @@ let allRootsIter f =
     (fun r -> nice r >>= (fun () -> f r)) (rootsInCanonicalOrder ())
 
 let allRootsIter2 f l =
-  let l = Safelist.combine (rootsList ()) l in
+  let l = List.combine (rootsList ()) l in
   Lwt_util.iter (fun (r, v) -> nice r >>= (fun () -> f r v))
-    (Safelist.sort (fun (r, _) (r', _) -> Common.compareRoots r r') l)
+    (List.sort (fun (r, _) (r', _) -> Common.compareRoots r r') l)
 
 let allRootsMap f =
   Lwt_util.map
     (fun r -> nice r >>= (fun () -> f r >>= (fun v -> return (r, v))))
     (rootsInCanonicalOrder ()) >>= (fun l ->
-      return (Safelist.map snd (reorderCanonicalListToUsersOrder l)))
+      return (List.map snd (reorderCanonicalListToUsersOrder l)))
 
 let allRootsMapWithWaitingAction f wa =
   Lwt_util.map_with_waiting_action
     (fun r -> nice r >>= (fun () -> f r >>= (fun v -> return (r, v))))
     (fun r -> wa r)
     (rootsInCanonicalOrder ()) >>= (fun l ->
-      return (Safelist.map snd (reorderCanonicalListToUsersOrder l)))
+      return (List.map snd (reorderCanonicalListToUsersOrder l)))
 
 let paths =
   Prefs.create "path" []
@@ -157,8 +157,8 @@ let paths =
      ^ "for doing a fast sync of just one directory, for example.)  "
      ^ "Note that {\\tt path} preferences are interpreted literally---they "
      ^ "are not regular expressions.")
-    (fun oldpaths string -> Safelist.append oldpaths [Path.fromString string])
-    (fun l -> Safelist.map Path.toString l)
+    (fun oldpaths string -> List.append oldpaths [Path.fromString string])
+    (fun l -> List.map Path.toString l)
     Umarshal.(list Path.m)
 
 (* FIX: this does weird things in case-insensitive mode... *)
@@ -176,7 +176,7 @@ let globPath lr p =
                   (Path.toString p)
                   "but first root (after canonizing) is non-local"))
       | Some lrfspath ->
-          Safelist.map (fun c -> Path.makeGlobal (Path.child parent c))
+          List.map (fun c -> Path.makeGlobal (Path.child parent c))
             (Os.childrenOf lrfspath parent)
       end
   | _ -> [Path.makeGlobal p]
@@ -187,7 +187,7 @@ let expandWildcardPaths() =
       [(Local, fspath); _] -> Some fspath
     | _ -> None in
   Prefs.set paths
-    (Safelist.flatten_map (globPath lr) (Prefs.read paths))
+    (List.concat_map (globPath lr) (Prefs.read paths))
 
 (*****************************************************************************)
 (*                         PROPAGATION OF PREFERENCES                        *)

@@ -169,7 +169,7 @@ and delete fspath path =
           begin try
             Fs.chmod absolutePath 0o700
           with Unix.Unix_error _ -> () end;
-          Safelist.iter
+          List.iter
             (fun child -> delete fspath (Path.child path child))
             (allChildrenOf fspath path);
           Fs.rmdir absolutePath

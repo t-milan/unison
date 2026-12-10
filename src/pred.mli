@@ -22,7 +22,7 @@
    Three forms of <TYPE>/<PAT> are recognized:
    "Name <name>": ..../<name> (using globx)
    "Path <path>": <path>, not starting with "/" (using globx)
-   "Regex <regex>": <regex> (using rx)
+   "Regex <regex>": <regex> (using Re.Posix)
 *)
 
 

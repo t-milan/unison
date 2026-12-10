@@ -116,7 +116,7 @@ let repeat =
       match String.trim x with "" -> None | s -> Some (String.lowercase_ascii s)
     in
     try
-      match Safelist.filterMap nonBlankLower (String.split_on_char '+' s) with
+      match List.filter_map nonBlankLower (String.split_on_char '+' s) with
       | [] -> `NoRepeat
       | ["watch"] -> `Watch
       | ["watch"; i] | [i; "watch"] -> `WatchAndInterval (parseTime i)
@@ -334,7 +334,7 @@ let displayPath previousPath path =
     | _ -> (level,names2) in
   let (level,suffixNames) = loop 0 previousNames names in
   let suffixPath =
-    Safelist.fold_left Path.child Path.empty suffixNames in
+    List.fold_left Path.child Path.empty suffixNames in
   let spaces = String.make (level*3) ' ' in
   spaces ^ (Path.toString suffixPath)
 
@@ -453,7 +453,7 @@ let dangerousPathMsg dangerousPaths =
        Unison may delete everything below these paths in the other replica.\n
        (Set the 'confirmbigdel' preference to false to disable this check.)\n"
       (String.concat "\n  "
-         (Safelist.map (fun p -> "'" ^ (Path.toString p) ^ "'")
+         (List.map (fun p -> "'" ^ (Path.toString p) ^ "'")
             dangerousPaths))
 
 (**********************************************************************
@@ -844,13 +844,13 @@ let validateAndFixupPrefs () =
   Props.validatePrefs();
   Globals.allRootsMap (fun r -> architecture r ()) >>= (fun archs ->
   let someHostIsRunningWindows =
-    Safelist.exists (fun (isWin, _, _) -> isWin) archs in
+    List.exists (fun (isWin, _, _) -> isWin) archs in
   let allHostsAreRunningWindows =
-    Safelist.for_all (fun (isWin, _, _) -> isWin) archs in
+    List.for_all (fun (isWin, _, _) -> isWin) archs in
   let someHostIsRunningCygwin =
-    Safelist.exists (fun (_, _, isCyg) -> isCyg) archs in
+    List.exists (fun (_, _, isCyg) -> isCyg) archs in
   let someHostRunningOsX =
-    Safelist.exists (fun (_, isOSX, _) -> isOSX) archs in
+    List.exists (fun (_, isOSX, _) -> isOSX) archs in
   let someHostIsCaseInsensitive =
     someHostIsRunningWindows || someHostRunningOsX || someHostIsRunningCygwin in
   if Prefs.read Globals.fatFilesystem then begin
@@ -904,7 +904,7 @@ let scanProfiles () =
   Os.createUnisonDir ();
   Array.iteri (fun i _ -> profileKeymap.(i) <- None) profileKeymap;
   profilesAndRoots :=
-    (Safelist.filterMap
+    (List.filter_map
        (fun f ->
           let f = Filename.chop_suffix f ".prf" in
           let filename = Prefs.profilePathname f in
@@ -919,24 +919,24 @@ let scanProfiles () =
           match prefs with
           | None -> None
           | Some prefs ->
-          let fileContents = Safelist.map (fun (_, n, v) -> (n, v)) prefs in
+          let fileContents = List.map (fun (_, n, v) -> (n, v)) prefs in
           let roots =
-            Safelist.map snd
-              (Safelist.filter (fun (n, _) -> n = "root") fileContents) in
+            List.map snd
+              (List.filter (fun (n, _) -> n = "root") fileContents) in
           let label =
-            try Some(Safelist.assoc "label" fileContents)
+            try Some(List.assoc "label" fileContents)
             with Not_found -> None in
           let key =
-            try Some (Safelist.assoc "key" fileContents)
+            try Some (List.assoc "key" fileContents)
             with Not_found -> None in
           let info = {roots=roots; label=label; key=key} in
           (* If this profile has a 'key' binding, put it in the keymap *)
           (try
-             let k = Safelist.assoc "key" fileContents in
+             let k = List.assoc "key" fileContents in
              provideProfileKey filename k f info
            with Not_found -> ());
           Some (f, info))
-       (Safelist.filter (fun name -> not (   Util.startswith name ".#"
+       (List.filter (fun name -> not (   Util.startswith name ".#"
                                           || Util.startswith name Os.tempFilePrefix))
           (Files.ls Util.unisonDir "*.prf")))
 
@@ -968,14 +968,14 @@ let initRoots displayWaitMessage termInteract =
 
   debug (fun() ->
        Printf.eprintf "Roots: \n";
-       Safelist.iter (fun clr -> Printf.eprintf "        %s\n" clr)
+       List.iter (fun clr -> Printf.eprintf "        %s\n" clr)
          (Globals.rawRoots ());
        Printf.eprintf "  i.e. \n";
-       Safelist.iter (fun clr -> Printf.eprintf "        %s\n"
+       List.iter (fun clr -> Printf.eprintf "        %s\n"
                         (Clroot.clroot2string (Clroot.parseRoot clr)))
          (Globals.rawRoots ());
        Printf.eprintf "  i.e. (in canonical order)\n";
-       Safelist.iter (fun r ->
+       List.iter (fun r ->
                         Printf.eprintf "       %s\n" (root2string r))
          (Globals.rootsInCanonicalOrder());
        Printf.eprintf "\n");
@@ -1095,7 +1095,7 @@ let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
   end;
 
   Trace.logonly "Roots:\n";
-  Globals.rawRoots () |> Safelist.iter
+  Globals.rawRoots () |> List.iter
     (fun s -> Trace.logonly "  "; Trace.logonly s; Trace.logonly "\n");
   Trace.logonly "\n";
 
@@ -1108,7 +1108,7 @@ let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
 
   (* Check to be sure that there is at most one remote root *)
   let numRemote =
-    Safelist.fold_left
+    List.fold_left
       (fun n (r : Clroot.clroot) -> match r with
         ConnectLocal _ -> n | ConnectByShell _ | ConnectBySocket _ -> n+1)
       0
@@ -1127,7 +1127,7 @@ let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
   initComplete := true
 
 let connectRoots ?termInteract ~displayWaitMessage () =
-  let numRoots = Safelist.length (Globals.rawRoots ()) in
+  let numRoots = List.length (Globals.rawRoots ()) in
   if !initComplete && numRoots > 1 then
   let numConn = ref 0 in
   Lwt_unix.run (Globals.allRootsIter
@@ -1285,7 +1285,7 @@ module Session = struct
 
   let summarize items =
     let updates_to_do, skipped, bytes_to_root1, bytes_to_root2 =
-      Safelist.fold_left
+      List.fold_left
         (fun (howmany, skipped, bytes1, bytes2) ri ->
           if Common.problematic ri then
             (howmany, skipped + 1, bytes1, bytes2)
@@ -1306,7 +1306,7 @@ module Session = struct
         items
     in
     let total_bytes =
-      Safelist.fold_left
+      List.fold_left
         (fun acc ri -> Uutil.Filesize.add (Common.riLength ri) acc)
         Uutil.Filesize.zero items
     in
@@ -1392,7 +1392,7 @@ module Session = struct
           raise (Util.Fatal ("There's a problem with one of the roots:\n" ^ s))
     in
     let numRemote =
-      Safelist.fold_left
+      List.fold_left
         (fun n (r : Clroot.clroot) ->
           match r with
           | ConnectLocal _ -> n
@@ -1419,7 +1419,7 @@ module Session = struct
     Globals.uninstallRoots ();
     Prefs.profileName := Some profileName;
     Prefs.loadTheFile ();
-    if Safelist.length (Globals.rawRoots ()) <> 2 then
+    if List.length (Globals.rawRoots ()) <> 2 then
       raise
         (Util.Fatal
            (Printf.sprintf "Profile '%s' must define exactly two roots"
@@ -1599,9 +1599,9 @@ module Session = struct
           Trace.status "Saving synchronizer state";
         Update.commitUpdates ()
       end;
-      let failed = Safelist.rev !failed_paths in
-      let partial = Safelist.rev !partial_paths in
-      let failures = Safelist.length failed in
+      let failed = List.rev !failed_paths in
+      let partial = List.rev !partial_paths in
+      let failures = List.length failed in
       let transferred = max 0 (summary.updates_to_do - !not_started - failures) in
       {
         transferred;

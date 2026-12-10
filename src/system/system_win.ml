@@ -27,15 +27,18 @@ include System_generic
 (****)
 
 let fixPath f = String.map (function '/' -> '\\' | c -> c) f
-let winRootRx = Rx.rx "[a-zA-Z]:[/\\].*"
-let winUncRx = Rx.rx "[/\\][/\\][^?/\\]+[/\\][^/\\]+[/\\].*"
-let winFileNsPathRx = Rx.rx "//[?]/.+"
+let winRootRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[a-zA-Z]:[/\\].*"))
+let winUncRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[/\\][/\\][^?/\\]+[/\\][^/\\]+[/\\].*"))
+let winFileNsPathRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "//[?]/.+"))
 let extendedPath f =
-  if Rx.match_string winRootRx f then
+  if Re.execp winRootRe f then
     fixPath ("\\\\?\\" ^ f)
-  else if Rx.match_string winUncRx f then
+  else if Re.execp winUncRe f then
     fixPath ("\\\\?\\UNC" ^ String.sub f 1 (String.length f - 1))
-  else if Rx.match_string winFileNsPathRx f then
+  else if Re.execp winFileNsPathRe f then
     fixPath f
   else
     f
@@ -174,15 +177,17 @@ let getcwd () =
     | _ -> s
   with e -> sys_error e
 
-let badFileRx = Rx.rx ".*[?*].*"
-let winFileNsPathRx = Rx.rx "[/\\][/\\][?][/\\].+"
+let badFileRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] ".*[?*].*"))
+let winFileNsPathRe2 =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[/\\][/\\][?][/\\].+"))
 
 let opendir d =
   (* Windows uses wildcards to retrieve the list of files in a directory.
      It is not possible to list files in a directory when the path name
      itself contains the wildcards "*" or "?". *)
-  let d' = if Rx.match_string winFileNsPathRx d then String.sub d 4 (String.length d - 4) else d in
-  if Rx.match_string badFileRx d' then
+  let d' = if Re.execp winFileNsPathRe2 d then String.sub d 4 (String.length d - 4) else d in
+  if Re.execp badFileRe d' then
     raise (Unix.Unix_error (Unix.ENOENT, "opendir", d));
   System_generic.opendir d
 

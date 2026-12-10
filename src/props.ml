@@ -876,11 +876,11 @@ let toString' style = function
         | `Simple -> ": " ^ n
         | `Verbose -> ": " ^ attrToString x)
   | Some (l, z) ->
-      Printf.sprintf "%u xattrs (%s bytes)%s" (Safelist.length l) (Size.toString z)
+      Printf.sprintf "%u xattrs (%s bytes)%s" (List.length l) (Size.toString z)
         (match style with
         | `Summary -> ""
-        | `Simple -> ": " ^ (String.concat ", " (Safelist.map (fun (n, _) -> n) l))
-        | `Verbose -> "\n  " ^ (String.concat "\n  " (Safelist.map attrToString l)))
+        | `Simple -> ": " ^ (String.concat ", " (List.map (fun (n, _) -> n) l))
+        | `Verbose -> "\n  " ^ (String.concat "\n  " (List.map attrToString l)))
   | None -> ""
 
 let toString = function
@@ -917,8 +917,8 @@ let similar t t' =
   | None, None -> true
   | Some (l, z), Some (l', z') ->
       Int64.equal (Size.toInt64 z) (Size.toInt64 z') &&
-      Safelist.length l = Safelist.length l' &&
-        Safelist.for_all (fun m -> attrlist_mem m l') l
+      List.length l = List.length l' &&
+        List.for_all (fun m -> attrlist_mem m l') l
   | _ -> false
 
 let override t t' = t'
@@ -935,7 +935,7 @@ let wrapFail default f =
         ". You can set preference \"xattrs\" to false to avoid this error."))
 
 let optMap f = function None -> None | Some x -> Some (f x)
-let optAttrsMap f = optMap (fun (l, z) -> (Safelist.map f l, z))
+let optAttrsMap f = optMap (fun (l, z) -> (List.map f l, z))
 
 let purge t =
   optAttrsMap (function (n, Loaded (_, h)) -> (n, Hash h) | x -> x) t
@@ -984,7 +984,7 @@ let getAll t =
     t
 
 let skipIgnoredXattr l =
-  Safelist.filter (fun (n, _) ->
+  List.filter (fun (n, _) ->
     let keep =
       not (Pred.test xattrIgnorePred n) || (Pred.test xattrIgnorenotPred n) in
     debugverbose (fun () ->
@@ -995,7 +995,7 @@ let skipIgnoredXattr l =
 let getXattrs path =
   let sumSize total (_, len) = total + len in (* No fear of overflow *)
   let xattrNameCompare (a, _) (b, _) = String.compare a b in
-  let sortXattrs = Safelist.sort xattrNameCompare in
+  let sortXattrs = List.sort xattrNameCompare in
   let readXattr (n, len) =
     if len > 16777211 then (* Max length of strings on 32-bit OCaml *)
       failwith ("The value of extended attribute '" ^ n ^
@@ -1012,8 +1012,8 @@ let getXattrs path =
   in
   wrapFail None (fun () ->
     let names = Fs.xattr_list path |> skipIgnoredXattr |> sortXattrs in
-    let size = Size.ofInt (Safelist.fold_left sumSize 0 names) in
-    Some (Safelist.map readXattr names, size))
+    let size = Size.ofInt (List.fold_left sumSize 0 names) in
+    Some (List.map readXattr names, size))
 
 let setXattrs path t =
   match t with
@@ -1022,7 +1022,7 @@ let setXattrs path t =
       | Some (xattrs0, _) -> begin
           try
             let xattrs = skipIgnoredXattr l in
-            xattrs |> Safelist.iter (fun ((n, v) as m) ->
+            xattrs |> List.iter (fun ((n, v) as m) ->
               if not (attrlist_mem m xattrs0) then
               begin
                 debugverbose (fun () -> Util.msg "Writing xattr: %s\n" n);
@@ -1030,8 +1030,8 @@ let setXattrs path t =
                 | String x | Loaded (x, _) -> Fs.xattr_set path n x
                 | Hash _ -> () (* This should not happen; just skip it *)
               end);
-            xattrs0 |> Safelist.iter (fun (n, _) ->
-              if not (Safelist.exists (fun (n', _) -> n' = n) xattrs) then
+            xattrs0 |> List.iter (fun (n, _) ->
+              if not (List.exists (fun (n', _) -> n' = n) xattrs) then
               begin
                 debugverbose (fun () -> Util.msg "Removing xattr: %s\n" n);
                 Fs.xattr_remove path n
@@ -1525,7 +1525,7 @@ module Data = struct
   let enabled () =
     xattrEnabled () || aclEnabled ()
 
-  let extract k pd = try Safelist.assoc k pd with Not_found -> []
+  let extract k pd = try List.assoc k pd with Not_found -> []
 
   let extern kind =
     let add_nonempty k v pd =

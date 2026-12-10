@@ -84,7 +84,7 @@ let readChannelTillEof c =
     loop ()
   in
   begin try loop () with End_of_file -> () end;
-  String.concat "\n" (Safelist.rev !lst)
+  String.concat "\n" (List.rev !lst)
 
 let readChannelTillEof_lwt c =
   let rec loop lines =
@@ -93,7 +93,7 @@ let readChannelTillEof_lwt c =
       (fun l  -> loop (l :: lines))
       (fun e  -> if e = End_of_file then Lwt.return lines else Lwt.fail e)
   in
-  String.concat "\n" (Safelist.rev (Lwt_unix.run (loop [])))
+  String.concat "\n" (List.rev (Lwt_unix.run (loop [])))
 
 let readChannelsTillEof l =
   let rec suckitdry lines c =
@@ -105,7 +105,7 @@ let readChannelsTillEof l =
   Lwt_util.map
     (fun c ->
        suckitdry [] c
-       >>= (fun res -> return (String.concat "\n" (Safelist.rev res))))
+       >>= (fun res -> return (String.concat "\n" (List.rev res))))
     l
 
 

@@ -163,8 +163,8 @@ let moveDiffer rep a b =
       (Path.toString a.path) (Path.toString b.path) (repToString rep));
   let rc' = moveRc (getRc a rep) b.path (getRc b rep) (getOtherRc b rep) in
   let diff = withRc a rc' rep
-  and errors1 = Safelist.append a.differ.errors1 b.differ.errors1
-  and errors2 = Safelist.append a.differ.errors2 b.differ.errors2 in
+  and errors1 = List.append a.differ.errors1 b.differ.errors1
+  and errors2 = List.append a.differ.errors2 b.differ.errors2 in
   Different {diff with errors1; errors2}
 
 (* A pair of a delete and a create items identified as a potential move is
@@ -303,7 +303,7 @@ let takeNth l n =
   if n < 0 then invalid_arg "takeNth" else
   let rec nth_aux n accu = function
     | [] -> failwith "takeNth"
-    | a :: l -> if n = 0 then (a, Safelist.rev_append accu l)
+    | a :: l -> if n = 0 then (a, List.rev_append accu l)
                 else nth_aux (n - 1) (a :: accu) l
   in nth_aux n [] l
 
@@ -345,12 +345,12 @@ let matches t heurf rep (al, dl) =
         prepMove rep del add;
         adds'
   in
-  ignore (Safelist.fold_left matches_aux al dl)
+  ignore (List.fold_left matches_aux al dl)
 
 let detect () =
   let t = Unix.gettimeofday () in
   try
-    [`REP1; `REP2] |> Safelist.iter (fun rep ->
+    [`REP1; `REP2] |> List.iter (fun rep ->
       FPMap.iter (fun _ l -> matches t filePref rep !l) (filesOfRep rep);
       Hashtbl.iter (fun _ l -> matches t commonPref rep !l) (dirsOfRep rep))
   with Time ->

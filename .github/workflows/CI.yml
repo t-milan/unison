@@ -28,8 +28,8 @@ jobs:
           windows-compiler: ${{ matrix.job.win-comp || 'mingw' }}
           opam-pin: false
 
-      - name: Install Dune
-        run: opam install dune
+      - name: Install Dune and dependencies
+        run: opam install dune re
 
       - name: Build unison and unison-fsmonitor
         run: opam exec -- dune build @all

@@ -151,7 +151,7 @@ let rec write ?(tries = 1) state =
       closeOut ~commit:false state
   | OpenForWriting (oc, _, _) ->
       debug (fun () -> Util.msg "Writing cache...\n");
-      let q = Safelist.rev state.queue in
+      let q = List.rev state.queue in
       let s = Umarshal.to_string mentry_list q in
       let fp1 = Blake3.substring s 0 Umarshal.header_size in
       let fp2 = Blake3.string s in

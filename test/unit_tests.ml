@@ -398,25 +398,115 @@ let test_unicode_and_case () =
   Case.init false true
 
 (* ------------------------------------------------------------------------- *)
-(* 3. Rx, Pred, and Path tests                                               *)
+(* 3. Re, Pred, NameMap, Name, and Path tests                                *)
 (* ------------------------------------------------------------------------- *)
 
 let test_rx_pred_path () =
-  (* Rx BOL vs non-BOL cache isolation *)
-  let r_bol = Rx.rx "^abc" in
-  check "rx ^abc matches abc" (Rx.match_string r_bol "abc");
-  check "rx ^abc does not match substring xabc" (not (Rx.match_substring r_bol "xabc"));
-  check "rx ^abc matches substring after newline" (Rx.match_substring r_bol "x\nabc");
+  (* Re POSIX & Glob semantics *)
+  let r_bol = Re.compile (Re.Posix.re ~opts:[`Newline; `NoSub] "^abc") in
+  check "re ^abc matches abc" (Re.execp r_bol "abc");
+  check "re ^abc does not match substring xabc" (not (Re.execp r_bol "xabc"));
+  check "re ^abc matches substring after newline" (Re.execp r_bol "x\nabc");
 
-  (* Rx.globx trailing backslash must raise Parse_error, not Invalid_argument *)
-  check_raises "rx globx trailing backslash raises Parse_error"
-    (function Rx.Parse_error -> true | _ -> false)
-    (fun () -> Rx.globx "trailing\\");
+  let g =
+    Re.compile
+      (Re.Glob.glob ~anchored:true ~pathname:true ~period:true
+         ~expand_braces:true ~double_asterisk:false "*.{ml,mli}")
+  in
+  check "re globx matches foo.ml" (Re.execp g "foo.ml");
+  check "re globx matches foo.mli" (Re.execp g "foo.mli");
+  check "re globx rejects foo.c" (not (Re.execp g "foo.c"));
+  check "re globx rejects leading dot .foo.ml" (not (Re.execp g ".foo.ml"));
 
-  let g = Rx.globx "*.{ml,mli}" in
-  check "rx globx matches foo.ml" (Rx.match_string g "foo.ml");
-  check "rx globx matches foo.mli" (Rx.match_string g "foo.mli");
-  check "rx globx rejects foo.c" (not (Rx.match_string g "foo.c"));
+  (* Pred patterns backed by ocaml-re *)
+  Case.init false true;
+  let pred = Pred.create "unit_test_pred" ~category:(`Internal `Other) "" in
+  (* Trailing unescaped backslash must raise Prefs.IllegalValue, not Invalid_argument *)
+  check_raises "pred Name trailing backslash raises IllegalValue"
+    (function Prefs.IllegalValue _ -> true | _ -> false)
+    (fun () -> Pred.intern pred ["Name trailing\\"]; ignore (Pred.test pred "x"));
+  check_raises "pred Path leading slash raises IllegalValue"
+    (function Prefs.IllegalValue _ -> true | _ -> false)
+    (fun () -> Pred.intern pred ["Path /abs"]; ignore (Pred.test pred "x"));
+  check_raises "pred bad Regex raises IllegalValue"
+    (function Prefs.IllegalValue _ -> true | _ -> false)
+    (fun () -> Pred.intern pred ["Regex [unclosed"]; ignore (Pred.test pred "x"));
+
+  Pred.intern pred [
+    "Name *.{ml,mli} -> ocaml";
+    "Path sub/*.txt";
+    "BelowPath build";
+    "Regex ^exact[0-9]+$ -> num";
+  ];
+  check "pred Name matches root file" (Pred.test pred "foo.ml");
+  check "pred Name matches nested file" (Pred.test pred "a/b/bar.mli");
+  check "pred Name rejects dotfile" (not (Pred.test pred ".hidden.ml"));
+  check "pred Name rejects nested dotfile" (not (Pred.test pred "a/.hidden.ml"));
+  check "pred Path matches sub/a.txt" (Pred.test pred "sub/a.txt");
+  check "pred Path rejects deeper sub/x/a.txt" (not (Pred.test pred "sub/x/a.txt"));
+  check "pred BelowPath matches dir itself" (Pred.test pred "build");
+  check "pred BelowPath matches descendant" (Pred.test pred "build/x/y.o");
+  check "pred BelowPath rejects sibling prefix" (not (Pred.test pred "builder/x"));
+  check "pred Regex matches exact123" (Pred.test pred "exact123");
+  check "pred Regex rejects partial xexact123" (not (Pred.test pred "xexact123"));
+  check_eq ~pp:(fun s -> s) "pred assoc ocaml" "ocaml" (Pred.assoc pred "src/a.ml");
+  check_eq ~pp:(fun s -> s) "pred assoc num" "num" (Pred.assoc pred "exact7");
+
+  (* Case-insensitive Pred matching *)
+  Case.init true true;
+  check "pred case-insensitive Name matches FOO.ML" (Pred.test pred "FOO.ML");
+  check "pred case-insensitive BelowPath matches BUILD/Out" (Pred.test pred "BUILD/Out");
+  Case.init false true;
+
+  (* Update.NameMap (stdlib Map.Make + findi/mapii/validate/Umarshal) *)
+  Case.init true true;
+  let nm_foo = Name.fromString "Foo" in
+  let nm_bar = Name.fromString "Bar" in
+  let nm_foo_lo = Name.fromString "foo" in
+  let nm_baz = Name.fromString "baz" in
+  let m = Update.NameMap.(empty |> add nm_bar 1 |> add nm_foo 2) in
+  let (stored_k, stored_v) = Update.NameMap.findi nm_foo_lo m in
+  check_eq ~pp:(fun s -> s) "NameMap.findi preserves stored key" "Foo" (Name.toString stored_k);
+  check_eq ~pp:string_of_int "NameMap.findi value" 2 stored_v;
+  check_raises "NameMap.findi missing raises Not_found"
+    (function Not_found -> true | _ -> false)
+    (fun () -> Update.NameMap.findi nm_baz m);
+  let m2 =
+    Update.NameMap.mapii
+      (fun k v ->
+         if Name.compare k nm_foo = 0 then (nm_foo_lo, v * 10) else (k, v))
+      m
+  in
+  let (k2, v2) = Update.NameMap.findi nm_foo m2 in
+  check_eq ~pp:(fun s -> s) "NameMap.mapii updates equivalent key" "foo" (Name.toString k2);
+  check_eq ~pp:string_of_int "NameMap.mapii value" 20 v2;
+  check_raises "NameMap.mapii rejects non-equivalent key"
+    (function Invalid_argument _ -> true | _ -> false)
+    (fun () -> Update.NameMap.mapii (fun _ v -> (nm_baz, v)) m);
+  check "NameMap.validate Ok" (Update.NameMap.validate m = `Ok);
+  let enc = Umarshal.to_string (Update.NameMap.m Umarshal.int) m in
+  let dec = Umarshal.from_string (Update.NameMap.m Umarshal.int) enc 0 in
+  check "NameMap Umarshal round-trip" (Update.NameMap.equal Int.equal m dec);
+
+  (* NameMap.validate catches duplicates when switching from case-sensitive to case-insensitive *)
+  Case.init false true;
+  let m_cs = Update.NameMap.(empty |> add (Name.fromString "Foo") 1 |> add (Name.fromString "foo") 2) in
+  check "NameMap.validate Ok in CS mode" (Update.NameMap.validate m_cs = `Ok);
+  Case.init true true;
+  (match Update.NameMap.validate m_cs with
+   | `Duplicate _ -> check "NameMap.validate detects duplicate in CI mode" true
+   | _ -> check "NameMap.validate detects duplicate in CI mode" false);
+  Case.init false true;
+
+  (* Name.badFile (Windows reserved names & illegal characters) *)
+  check "Name.badFile rejects CON" (Name.badFile (Name.fromString "CON"));
+  check "Name.badFile rejects con.txt" (Name.badFile (Name.fromString "con.txt"));
+  check "Name.badFile rejects com1" (Name.badFile (Name.fromString "com1"));
+  check "Name.badFile rejects colon" (Name.badFile (Name.fromString "a:b"));
+  check "Name.badFile rejects trailing space" (Name.badFile (Name.fromString "foo "));
+  check "Name.badFile rejects trailing dot" (Name.badFile (Name.fromString "foo."));
+  check "Name.badFile rejects control char" (Name.badFile (Name.fromString "a\nb"));
+  check "Name.badFile accepts normal file" (not (Name.badFile (Name.fromString "console.log")));
 
   (* Path basics *)
   let p = Path.fromString "a/b/c.txt" in

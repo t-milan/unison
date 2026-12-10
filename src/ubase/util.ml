@@ -50,8 +50,7 @@ let nocase_eq a b = (0 = (nocase_cmp a b))
 module StringMap = Map.Make (String)
 module StringSet = Set.Make (String)
 
-let stringSetFromList l =
-  Safelist.fold_right StringSet.add l StringSet.empty
+let stringSetFromList = StringSet.of_list
 
 (*****************************************************************************)
 (*                    Debugging / error messages                             *)
@@ -294,7 +293,7 @@ let blockSignals sigs f =
 (*****************************************************************************)
 
 let monthname n =
-  Safelist.nth
+  List.nth
     ["Jan";"Feb";"Mar";"Apr";"May";"Jun";"Jul";"Aug";"Sep";"Oct";"Nov";"Dec"]
     n
 
@@ -423,7 +422,7 @@ let rec replacesubstring s fromstring tostring =
       before ^ tostring ^ (replacesubstring after fromstring tostring)
 
 let replacesubstrings s pairs =
-  Safelist.fold_left
+  List.fold_left
     (fun s' (froms,tos) -> replacesubstring s' froms tos)
     s pairs
 
@@ -449,7 +448,7 @@ let endswith s1 s2 =
     in loop 0
 
 let concatmap sep f l =
-  String.concat sep (Safelist.map f l)
+  String.concat sep (List.map f l)
 
 let removeTrailingCR s =
   let l = String.length s in
@@ -481,7 +480,7 @@ let splitIntoWords ?esc:(e='\\') (s:string) (c:char) =
   let rec inword acc eacc start pos =
     if pos >= String.length s || s.[pos] = c then
       let word =
-        String.concat "" (Safelist.rev (String.sub s start (pos-start)::eacc)) in
+        String.concat "" (List.rev (String.sub s start (pos-start)::eacc)) in
       betweenwords (word::acc) pos
     else if s.[pos] = e then inescape acc eacc start pos
     else inword acc eacc start (pos+1)
@@ -493,7 +492,7 @@ let splitIntoWords ?esc:(e='\\') (s:string) (c:char) =
       let echar = String.make 1 (String.get s (pos+1)) in
       inword acc (echar::eword::eacc) (pos+2) (pos+2)
   and betweenwords acc pos =
-    if pos >= String.length s then (Safelist.rev acc)
+    if pos >= String.length s then (List.rev acc)
     else if s.[pos]=c then betweenwords acc (pos+1)
     else inword acc [] pos pos
   in betweenwords [] 0

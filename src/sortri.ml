@@ -149,4 +149,4 @@ let compareReconItems () =
                (Path.toString ri1.path1) (Path.toString ri2.path1) cmp);
     cmp
 
-let sortReconItems items = Safelist.stable_sort (compareReconItems()) items
+let sortReconItems items = List.stable_sort (compareReconItems()) items

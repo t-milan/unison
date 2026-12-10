@@ -130,7 +130,7 @@ let mtime_json desc =
 
 let rec collect_ui_children ~budget ~truncated kids =
   let acc = ref [] in
-  Safelist.iter
+  List.iter
     (fun (nm, child_ui) ->
       if !budget <= 0 then incr truncated
       else
@@ -194,7 +194,7 @@ let rec collect_archive_children ~budget ~truncated prefix cmap =
     |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
   in
   let acc = ref [] in
-  Safelist.iter
+  List.iter
     (fun (nm, sub) ->
       let child_path = Path.child prefix nm in
       if Globals.shouldIgnore child_path then ()
@@ -275,7 +275,7 @@ let replica_content_to_json ~budget path rc errors =
       ("item_count", Json.int item_count);
       ("mtime", mtime);
       ("details", Json.string details);
-      ("errors", Json.Array (Safelist.map Json.string errors));
+      ("errors", Json.Array (List.map Json.string errors));
     ]
   in
   let extra_fields =
@@ -519,7 +519,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
   in
   let all_pairs = primary_pair @ extra_pairs in
   let pairs_json =
-    Safelist.map
+    List.map
       (fun (l, r) ->
         Json.Object [("left", Json.string l); ("right", Json.string r)])
       all_pairs
@@ -529,10 +529,10 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("name", Json.string name);
       ("label", Json.opt Json.string info.label);
       ("key", Json.opt Json.string info.key);
-      ("roots", Json.Array (Safelist.map Json.string info.roots));
+      ("roots", Json.Array (List.map Json.string info.roots));
       ("pairs", Json.Array pairs_json);
-      ("ignore", Json.Array (Safelist.map Json.string ignores));
-      ("ignorenot", Json.Array (Safelist.map Json.string ignore_nots));
+      ("ignore", Json.Array (List.map Json.string ignores));
+      ("ignorenot", Json.Array (List.map Json.string ignore_nots));
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
@@ -640,7 +640,7 @@ let req_int params key =
 let req_int_list params key =
   match Json.member key params |> Option.map Json.as_list with
   | Some (Some lst) ->
-      Safelist.map
+      List.map
         (fun v ->
           match Json.as_int v with
           | Some n -> n
@@ -659,7 +659,7 @@ let opt_string_list params key =
           rpc_err "invalid_params" ("Expected string array for parameter: " ^ key)
       | Some lst ->
           Some
-            (Safelist.map
+            (List.map
                (fun x ->
                  match Json.as_string x with
                  | Some s -> s
@@ -783,11 +783,11 @@ let handle_ping () =
 let handle_list_profiles () =
   Uicommon.scanProfiles ();
   let sorted =
-    Safelist.sort (fun (a, _) (b, _) -> String.compare a b)
+    List.sort (fun (a, _) (b, _) -> String.compare a b)
       !Uicommon.profilesAndRoots
   in
   Json.Object
-    [("profiles", Json.Array (Safelist.map profile_info_to_json sorted))]
+    [("profiles", Json.Array (List.map profile_info_to_json sorted))]
 
 let handle_create_profile params =
   let name = req_string params "name" in
@@ -844,7 +844,7 @@ let handle_save_profile params =
   let pairs =
     match Json.member "pairs" params |> Option.map Json.as_list with
     | Some (Some lst) when lst <> [] ->
-        Safelist.map
+        List.map
           (fun p ->
             let l = req_string p "left" in
             let r = req_string p "right" in
@@ -860,13 +860,13 @@ let handle_save_profile params =
         [(r1, r2)]
   in
   let ignores = Option.value ~default:[] (opt_string_list params "ignore") in
-  Safelist.iter
+  List.iter
     (fun pat ->
       if contains_newline pat then
         rpc_err "invalid_params" "Ignore pattern must be a single line")
     ignores;
   let ignore_nots = Option.value ~default:[] (opt_string_list params "ignorenot") in
-  Safelist.iter
+  List.iter
     (fun pat ->
       if contains_newline pat then
         rpc_err "invalid_params" "Include pattern must be a single line")
@@ -921,7 +921,7 @@ let handle_save_profile params =
        | _ -> ());
       Printf.fprintf ch "root = %s\n" primary_l;
       Printf.fprintf ch "root = %s\n" primary_r;
-      Safelist.iter
+      List.iter
         (fun (l, r) -> Printf.fprintf ch "# unison-gui-pair = %s | %s\n" l r)
         extra_pairs;
       if sync_mode <> "two_way" then
@@ -932,11 +932,11 @@ let handle_save_profile params =
         Printf.fprintf ch "# unison-gui-maxsize = %Ld %s\n" max_size_val max_size_unit;
       if time_span_kind <> "none" then
         Printf.fprintf ch "# unison-gui-timespan = %s %d\n" time_span_kind time_span_days;
-      Safelist.iter
+      List.iter
         (fun pat ->
           if String.trim pat <> "" then Printf.fprintf ch "ignore = %s\n" pat)
         ignores;
-      Safelist.iter
+      List.iter
         (fun pat ->
           if String.trim pat <> "" then Printf.fprintf ch "ignorenot = %s\n" pat)
         ignore_nots;
@@ -948,7 +948,7 @@ let handle_save_profile params =
       flush ch;
       System.fsync_out_channel ch);
   let pairs_json =
-    Safelist.map
+    List.map
       (fun (l, r) ->
         Json.Object [("left", Json.string l); ("right", Json.string r)])
       pairs
@@ -960,8 +960,8 @@ let handle_save_profile params =
       ("key", Json.Null);
       ("roots", Json.Array [Json.string primary_l; Json.string primary_r]);
       ("pairs", Json.Array pairs_json);
-      ("ignore", Json.Array (Safelist.map Json.string ignores));
-      ("ignorenot", Json.Array (Safelist.map Json.string ignore_nots));
+      ("ignore", Json.Array (List.map Json.string ignores));
+      ("ignorenot", Json.Array (List.map Json.string ignore_nots));
       ("confirm_big_deletes", Json.bool confirm_big);
       ("confirm_merge", Json.bool confirm_merge);
       ("auto", Json.bool auto_pref);
@@ -1064,7 +1064,7 @@ let desc_matches_filter f desc =
 let rec filter_ui_by_attrs f = function
   | Updates (Dir (desc, kids, perm, emptied), prev) ->
       let kids' =
-        Safelist.filterMap
+        List.filter_map
           (fun (nm, child_ui) ->
             match child_ui with
             | Updates (File (fdesc, _), _) ->
@@ -1084,7 +1084,7 @@ let filter_rc_by_attrs f path rc =
 let apply_scan_filter_to_items f items =
   if not (filter_is_active f) then items
   else
-    Safelist.filterMap
+    List.filter_map
       (fun ri ->
         match ri.replicas with
         | Problem _ -> Some ri
@@ -1119,7 +1119,7 @@ let collect_equal_items items_arr =
       Update.NameMap.fold (fun nm sub lst -> (nm, sub) :: lst) cmap []
       |> List.sort (fun (a, _) (b, _) -> Name.compare a b)
     in
-    Safelist.iter
+    List.iter
       (fun (nm, sub) ->
         let name_str = Name.toString nm in
         let full = if prefix = "" then name_str else prefix ^ "/" ^ name_str in
@@ -1183,7 +1183,7 @@ let handle_scan params =
   let pathsOpt =
     match opt_string_list params "paths" with
     | None | Some [] -> None
-    | Some ps -> Some (Safelist.map Path.fromString ps, [])
+    | Some ps -> Some (List.map Path.fromString ps, [])
   in
   let scan_flt =
     {
@@ -1257,7 +1257,7 @@ let handle_scan params =
           ("summary", summary_json);
           ("any_equal_updates", Json.bool res.any_equal_updates);
           ( "dangerous_paths",
-            Json.Array (Safelist.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
+            Json.Array (List.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
           ("found_archives", Json.bool res.found_archives);
           ("equal_items", equal_json);
           ("equal_count", Json.int equal_count);
@@ -1283,7 +1283,7 @@ let handle_set_direction params =
       let dir = parse_direction (req_string params "direction") in
       let len = Array.length s.items in
       let changed = ref 0 in
-      Safelist.iter
+      List.iter
         (fun idx ->
           if idx < 0 || idx >= len then
             rpc_err "invalid_params"
@@ -1303,7 +1303,7 @@ let handle_set_direction params =
 let rec prune_ignored_ui path = function
   | Updates (Dir (desc, kids, perm, emptied), prev) ->
       let kids' =
-        Safelist.filterMap
+        List.filter_map
           (fun (nm, child_ui) ->
             let cp = Path.child path nm in
             if Globals.shouldIgnore cp then None
@@ -1378,7 +1378,7 @@ let handle_ignore params =
     match !current_state with
     | Scanned s ->
         let remaining =
-          Safelist.filterMap
+          List.filter_map
             (fun ri ->
               if Globals.shouldIgnore ri.path1 then None
               else Some (prune_ignored_ri ri))
@@ -1440,7 +1440,7 @@ let handle_sync params =
                  ("kind", Json.string "confirm_big_deletes");
                  ( "paths",
                    Json.Array
-                     (Safelist.map (fun p -> Json.string (Path.toString p))
+                     (List.map (fun p -> Json.string (Path.toString p))
                         s.dangerous_paths) );
                  ("message", Json.string (Uicommon.dangerousPathMsg s.dangerous_paths));
                ]);
@@ -1555,7 +1555,7 @@ let handle_sync params =
             ("skipped", Json.int res.skipped);
             ( "failed",
               Json.Array
-                (Safelist.map
+                (List.map
                    (fun (p, err) ->
                      Json.Object
                        [
@@ -1565,7 +1565,7 @@ let handle_sync params =
                    res.failed_paths) );
             ( "partial",
               Json.Array
-                (Safelist.map (fun p -> Json.string (Path.toString p))
+                (List.map (fun p -> Json.string (Path.toString p))
                    res.partial_paths) );
             ("not_started", Json.int res.not_started);
             ("aborted", Json.bool res.aborted);

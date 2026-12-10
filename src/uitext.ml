@@ -142,7 +142,7 @@ let colorDiff text =
   let result = Buffer.create (String.length text) in
   let a s = Buffer.add_string result s in
   let p = Str.full_split lineRegexp text in
-  Safelist.iter (fun t ->
+  List.iter (fun t ->
               match t with
                 Str.Delim s -> a s
               | Str.Text s -> (let lineSt = s.[0] in
@@ -314,10 +314,10 @@ let rec selectAction batch actions tryagain =
     | n -> n in
   let summarizeChoices() =
     display "[";
-    Safelist.iter
+    List.iter
       (fun (names,doc,action) ->
-         if (Safelist.nth names 0) = "" then
-           display (formatname (Safelist.nth names 1)))
+         if (List.nth names 0) = "" then
+           display (formatname (List.nth names 1)))
       actions;
     display "] " in
   let tryagainOrLoop() =
@@ -326,13 +326,13 @@ let rec selectAction batch actions tryagain =
   let rec find n = function
       [] -> raise Not_found
     | (names,doc,action)::rest ->
-        if Safelist.mem n names then action else find n rest
+        if List.mem n names then action else find n rest
   in
   let doAction a =
     if a="?" || a = "\027OP" then
       (newLine ();
        display "Commands:\n";
-       Safelist.iter (fun (names,doc,action) ->
+       List.iter (fun (names,doc,action) ->
          let n = Util.concatmap " or " formatname names in
          let space = String.make (max 2 (22 - String.length n)) ' ' in
          display ("  " ^ n ^ space ^ doc ^ "\n"))
@@ -498,7 +498,7 @@ let interact prilist rilist =
       | n, prev, ri::rest when n > 0 -> forward (n-1) (ri::prev) rest
       | _ -> assert false (* to silence the compiler *) in
     function
-      [] -> (ConfirmBeforeProceeding, Safelist.rev prev)
+      [] -> (ConfirmBeforeProceeding, List.rev prev)
     | ri::rest as ril ->
         let next() = loop (ri::prev) rest in
         let repeat() = loop prev ril in
@@ -512,7 +512,7 @@ let interact prilist rilist =
                        ^ Prefs.profilePathname n
                        ^ " and restart " ^ Uutil.myName ^ "\n") end;
           let nukeIgnoredRis =
-            Safelist.filter (fun ri -> not (Globals.shouldIgnore ri.path1)) in
+            List.filter (fun ri -> not (Globals.shouldIgnore ri.path1)) in
           loop (nukeIgnoredRis (ri::prev)) (nukeIgnoredRis ril) in
         (* This should work on most terminals: *)
         let redisplayri() = overwrite (); displayri ri; display "\n" in
@@ -553,7 +553,7 @@ let interact prilist rilist =
               end
           | test::_ -> newLine();
               let filt = fun ri -> if test ri then f ri || not discard else true in
-              loop prev (ri::Safelist.filter filt rest)
+              loop prev (ri::List.filter filt rest)
         in
         displayri ri;
         match ri.replicas with
@@ -606,23 +606,23 @@ let interact prilist rilist =
                  (["0"; keyHome],
                   ("go to the start of the list"),
                   (fun () -> newLine();
-                     loop [] (Safelist.rev_append prev ril)));
+                     loop [] (List.rev_append prev ril)));
                  (["9"; keyEnd],
                   ("go to the end of the list"),
                   (fun () -> newLine();
-                     match Safelist.rev_append ril prev with
+                     match List.rev_append ril prev with
                        [] -> loop [] []
                      | lri::prev -> loop prev [lri]));
                  (["5"; keyPgDn],
                   ("go forward to the middle of the following items"),
                   (fun () -> newLine();
-                     let l = (Safelist.length ril)/2 in
+                     let l = (List.length ril)/2 in
                      display ("  Moving "^(string_of_int l)^" items forward\n");
                      forward l prev ril));
                  (["6"; keyPgUp],
                   ("go backward to the middle of the preceding items"),
                   (fun () -> newLine();
-                     let l = -((Safelist.length prev)+1)/2 in
+                     let l = -((List.length prev)+1)/2 in
                      display ("  Moving "^(string_of_int l)^" items backward\n");
                      forward l prev ril));
                  (["R"],
@@ -641,17 +641,17 @@ let interact prilist rilist =
                  (["L"],
                   ("list all (or matching) following changes tersely"),
                   (fun () -> newLine();
-                     Safelist.iter
+                     List.iter
                        (fun ri -> display "  "; displayri ri; display "\n")
-                       (Safelist.filter ritest ril);
+                       (List.filter ritest ril);
                      repeat()));
                  (["l"],
                   ("list all (or matching) following changes with details"),
                   (fun () -> newLine();
-                     Safelist.iter
+                     List.iter
                        (fun ri -> display "  "; displayri ri; display "\n";
                                   alwaysDisplayDetails ri)
-                       (Safelist.filter ritest ril);
+                       (List.filter ritest ril);
                      repeat()));
                  (["A";"*"],
                   ("match all the following"),
@@ -760,7 +760,7 @@ let interact prilist rilist =
                  (["%"],
                   ("skip all the following"),
                   (fun () -> newLine();
-                     Safelist.iter (fun ri -> ignore (setskip ri); ()) rest;
+                     List.iter (fun ri -> ignore (setskip ri); ()) rest;
                      repeat()));
                  (["-"],
                   ("skip and discard for this session (curr or match)"),
@@ -788,11 +788,11 @@ let interact prilist rilist =
                  (["s"],
                   ("stop reconciling and go to the proceed menu"),
                   (fun () -> newLine();
-                     (ConfirmBeforeProceeding, Safelist.rev_append prev ril)));
+                     (ConfirmBeforeProceeding, List.rev_append prev ril)));
                  (["g"],
                   ("proceed immediately to propagating changes"),
                   (fun () -> newLine();
-                     (ProceedImmediately, Safelist.rev_append prev ril)));
+                     (ProceedImmediately, List.rev_append prev ril)));
                  (["q"; keyEsc],
                   ("exit " ^ Uutil.myName ^ " without propagating any changes"),
                   (fun () -> newLine();
@@ -920,7 +920,7 @@ let doTransport reconItemList =
       reconItemList
   in
   Util.set_infos "";
-  (Safelist.map fst res.failed_paths, res.partial_paths, res.not_started, res.aborted)
+  (List.map fst res.failed_paths, res.partial_paths, res.not_started, res.aborted)
 
 let setWarnPrinterForInitialization()=
   Util.warnPrinter :=
@@ -1008,8 +1008,8 @@ let rec interactAndPropagateChanges prevItemList reconItemList
     if not (Prefs.read Trace.terse) then Trace.status "Propagating updates";
     let timer = Trace.startTimer "Transmitting all files" in
     let (failedPaths, partialPaths, notstarted, intr) = doTransp () in
-    let failures = Safelist.length failedPaths in
-    let partials = Safelist.length partialPaths in
+    let failures = List.length failedPaths in
+    let partials = List.length partialPaths in
     Trace.showTimer timer;
     if not (Prefs.read Trace.terse) then Trace.status "Saving synchronizer state";
     Update.commitUpdates ();
@@ -1032,7 +1032,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
        (if notstarted = 0 then "" else ", " ^ (color `Information) ^ (Printf.sprintf "%d not started" notstarted) ^ (color `Reset)) in
     Trace.log_color (summary ^ "\n");
     if skipped>0 then
-      Safelist.iter
+      List.iter
         (fun ri ->
          match ri.replicas with
            Problem r
@@ -1042,12 +1042,12 @@ let rec interactAndPropagateChanges prevItemList reconItemList
          | _ -> ())
         newReconItemList;
     if partials>0 then
-      Safelist.iter
+      List.iter
         (fun p ->
            alwaysDisplayAndLog ("  partially transferred: " ^ Path.toString p))
         partialPaths;
     if failures>0 then
-      Safelist.iter
+      List.iter
         (fun p -> alwaysDisplayAndLog ("  failed: " ^ (Path.toString p)))
         failedPaths;
     if intr then raise Sys.Break; (* Make sure repeat mode is stopped *)
@@ -1076,7 +1076,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
           skipped
           (color `Reset) in
       Trace.log_color (summary ^ "\n");
-      Safelist.iter
+      List.iter
         (fun ri ->
          match ri.replicas with
            Problem r
@@ -1110,7 +1110,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
           "go back to the last item of the reconciliation",
           (fun () -> newLine();
              Prefs.set Uicommon.auto false;
-             match Safelist.rev newReconItemList with
+             match List.rev newReconItemList with
                [] -> interactAndPropagateChanges [] []
              | lastri::prev -> interactAndPropagateChanges prev [lastri]));
          (["N"],
@@ -1135,7 +1135,7 @@ let rec interactAndPropagateChanges prevItemList reconItemList
              askagain (Sortri.sortReconItems newReconItemList)));
          (["R"],
           "Reverse the sort order",
-          (fun () -> askagain (Safelist.rev newReconItemList)));
+          (fun () -> askagain (List.rev newReconItemList)));
          (["q"; keyEsc],
           ("exit " ^ Uutil.myName ^ " without propagating any changes"),
           (fun () -> newLine();
@@ -1215,7 +1215,7 @@ let synchronizeOnce ?wantWatcher pathsOpt =
   in
   debug (fun() -> Util.msg "temp: Globals.paths = %s\n"
            (String.concat " "
-              (Safelist.map Path.toString (Prefs.read Globals.paths))));
+              (List.map Path.toString (Prefs.read Globals.paths))));
   Uicommon.Session.with_archive_locks (fun () ->
   let scan =
     Uicommon.Session.scan ?wantWatcher ~pathsOpt ?on_status ~displayWaitMessage ()
@@ -1353,7 +1353,7 @@ let synchronizePathsFromFilesystemWatcher fullintv =
     in
     (* After a failure, we retry at once, then use an exponential backoff *)
     let delayInfo =
-      Safelist.fold_left
+      List.fold_left
         (fun newDelayInfo p ->
            PathMap.add p
              (try
@@ -1365,7 +1365,7 @@ let synchronizePathsFromFilesystemWatcher fullintv =
                 (t, 0.))
              newDelayInfo)
         PathMap.empty
-        (Safelist.append delayedPaths failedPaths)
+        (List.append delayedPaths failedPaths)
     in
     interruptibleSleepf watchinterval;
     let nextTime =
@@ -1472,7 +1472,7 @@ let getProfile default =
                 or roots on command line.\n"
                 Util.unisonDir);
     Trace.log "The profile names are:\n";
-    Safelist.iter (fun (p, _) -> Trace.log (Format.sprintf "  %s\n" p))
+    List.iter (fun (p, _) -> Trace.log (Format.sprintf "  %s\n" p))
       !Uicommon.profilesAndRoots;
     Trace.log "\n";
     Some default
@@ -1481,10 +1481,10 @@ let getProfile default =
   else
 
   let keyedProfileList = addProfileKeys
-    (Safelist.sort (fun (p, _) (p', _) -> compare p p')
+    (List.sort (fun (p, _) (p', _) -> compare p p')
       !Uicommon.profilesAndRoots)
     default in
-  let profileList = (Safelist.sort (fun (k, _) (k', _) -> compare k k')
+  let profileList = (List.sort (fun (k, _) (k', _) -> compare k k')
                       keyedProfileList)
   in
 
@@ -1494,7 +1494,7 @@ let getProfile default =
   Prefs.resetToDefaults();
 
   display "Available profiles:\n key:  profilename         label\n";
-  Safelist.iteri
+  List.iteri
     (fun n (key, (profile, info)) ->
       let labeltext =
           match info.Uicommon.label with None -> "" | Some l -> l in
@@ -1503,7 +1503,7 @@ let getProfile default =
       display (Format.sprintf "  %s%-18s%s  %s%s%s\n"
                 (color `Focus) profile (color `Reset)
                 (color `Information) labeltext (color `Reset));
-      Safelist.iteri
+      List.iteri
           (fun i root -> display (Format.sprintf "         root %i = %s\n"
                                    (i + 1) root))
           info.Uicommon.roots
@@ -1512,7 +1512,7 @@ let getProfile default =
   display "\n";
 
   let selection = ref (Some default) in
-  let actions = Safelist.append
+  let actions = List.append
     [(["";"n";"/"],
       "Don't select any profile",
       (fun () -> selection := None; newLine();
@@ -1520,7 +1520,7 @@ let getProfile default =
      (["q"],
       ("exit " ^ Uutil.myName),
       (fun () -> newLine(); raise Sys.Break))]
-    (Safelist.map (fun (key, (profile, info)) ->
+    (List.map (fun (key, (profile, info)) ->
         ([key],
         "Profile: " ^ profile,
         (fun () -> selection := Some profile; newLine();

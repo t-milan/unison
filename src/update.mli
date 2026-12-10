@@ -1,7 +1,13 @@
 (* Unison file synchronizer: src/update.mli *)
 (* Copyright 1999-2020, Benjamin C. Pierce (see COPYING for details) *)
 
-module NameMap : MyMap.S with type key = Name.t
+module NameMap : sig
+  include Map.S with type key = Name.t
+  val m : 'a Umarshal.t -> 'a t Umarshal.t
+  val findi : key -> 'a t -> key * 'a
+  val mapii : (key -> 'a -> key * 'b) -> 'a t -> 'b t
+  val validate : 'a t -> [`Ok | `Duplicate of key | `Invalid of key * key]
+end
 
 type archive =
     ArchiveDir of Props.t * archive NameMap.t

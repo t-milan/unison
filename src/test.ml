@@ -89,7 +89,7 @@ let read_dir d =
   let rec do_read acc =
     try
       (match (d.Fs.readdir ()) with
-       | s when Safelist.mem s ignored -> do_read acc
+       | s when List.mem s ignored -> do_read acc
        | f -> do_read (f :: acc))
     with End_of_file -> acc
   in
@@ -121,11 +121,11 @@ let rec equal fs1 fs2 =
     | File s1, File s2 -> s1=s2
     | Link s1, Link s2 -> s1=s2
     | Dir d1, Dir d2 ->
-        let dom d = Safelist.sort String.compare (Safelist.map fst d) in
+        let dom d = List.sort String.compare (List.map fst d) in
            (dom d1 = dom d2)
-        && (Safelist.for_all
+        && (List.for_all
               (fun x ->
-                equal (Safelist.assoc x d1) (Safelist.assoc x d2)))
+                equal (List.assoc x d1) (List.assoc x d2)))
              (dom d1)
     | _,_ -> false
 
@@ -133,7 +133,7 @@ let rec fs2string = function
   | File s -> "File \"" ^ s ^ "\""
   | Link s -> "Link \"" ^ s ^ "\""
   | Dir s -> "Dir [" ^ (String.concat "; "
-                          (Safelist.map (fun (n,fs') -> "(\""^n^"\", "^(fs2string fs')^")") s)) ^ "]"
+                          (List.map (fun (n,fs') -> "(\""^n^"\", "^(fs2string fs')^")") s)) ^ "]"
 
 let fsopt2string = function
     None -> "MISSING"
@@ -145,7 +145,7 @@ let readfs p =
     match s.Unix.LargeFile.st_kind with
       | Unix.S_REG -> File (Bytes.to_string (read p))
       | Unix.S_LNK -> Link (Fs.readlink p)
-      | Unix.S_DIR -> Dir (Safelist.map (fun x -> (x, loop (extend p x))) (read_dir p))
+      | Unix.S_DIR -> Dir (List.map (fun x -> (x, loop (extend p x))) (read_dir p))
       | _ -> assert false
   in try Some(loop p) with
     Unix.Unix_error (Unix.ENOENT,_,_) -> None
@@ -162,7 +162,7 @@ let writefs p fs =
     | Link s -> Fs.symlink s p
     | Dir files ->
         Fs.mkdir p default_perm;
-        Safelist.iter (fun (x,cont) -> loop (extend p x) cont) files
+        List.iter (fun (x,cont) -> loop (extend p x) cont) files
   in
   remove_file_or_dir p;
   loop p fs
@@ -219,7 +219,7 @@ let loadPrefs l =
 (* ---------------------------------------------------------------------------- *)
 
 let displayRis ris =
-  Safelist.iter
+  List.iter
     (fun ri ->
       Util.msg "%s\n" (Uicommon.reconItem2string Path.empty ri ""))
     ris
@@ -270,7 +270,7 @@ let test() =
   Util.msg "Running internal tests...\n";
 
   (* Paranoid checks, to make sure we do not delete anybody's filesystem! *)
-  if not (Safelist.for_all
+  if not (List.for_all
             (fun r -> Util.findsubstring "test" r <> None)
             (Globals.rawRoots())) then
     raise (Util.Fatal

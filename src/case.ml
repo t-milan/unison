@@ -90,9 +90,9 @@ type mode = Sensitive | Insensitive | UnicodeSensitive | UnicodeInsensitive
 Important invariant:
   if [compare s s' = 0],
   then [hash s = hash s'] and
-  and  [Rx.match_string rx (normalizeMatchedString s) =
-        Rx.match_string rx (normalizeMatchedString s')]
-  (when [rx] has been compiled using the [caseInsensitiveMatch] mode)
+  and  [Re.execp re (normalizeMatchedString s) =
+        Re.execp re (normalizeMatchedString s')]
+  (when [re] has been compiled using the [caseInsensitiveMatch] mode)
 *)
 
 let sensitiveOps = object

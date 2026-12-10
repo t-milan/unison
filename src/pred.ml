@@ -29,8 +29,8 @@ type t =
     mutable last_pref : string list;
     mutable last_def : string list;
     mutable last_mode : Case.mode;
-    mutable compiled: Rx.t;
-    mutable associated_strings : (Rx.t * string) list;
+    mutable compiled: Re.re;
+    mutable associated_strings : (Re.re * string) list;
   }
 
 let error_msg s =
@@ -58,6 +58,18 @@ let rec select str l f =
 
 let mapSeparator = "->"
 
+(* Guard against ocaml-re's Glob.explode trailing-backslash String.sub bug *)
+let has_trailing_unescaped_backslash s =
+  let rec count i acc =
+    if i >= 0 && s.[i] = '\\' then count (i - 1) (acc + 1) else acc
+  in
+  count (String.length s - 1) 0 mod 2 = 1
+
+let globx str =
+  if has_trailing_unescaped_backslash str then raise Re.Glob.Parse_error;
+  Re.Glob.glob ~anchored:false ~pathname:true ~period:true
+    ~expand_braces:true ~double_asterisk:false str
+
 (* Compile a pattern (in string form) to a regular expression *)
 let compile_pattern clause =
   let (p,v) =
@@ -73,7 +85,8 @@ let compile_pattern clause =
   let compiled =
     begin try
       select (String.sub p 1 ((String.length p)-1)) (* Remove prepended space *)
-        [("Name ", fun str -> Rx.seq [Rx.rx "(.*/)?"; Rx.globx str]);
+        [("Name ", fun str ->
+            Re.seq [Re.opt (Re.seq [Re.rep Re.any; Re.char '/']); globx str]);
          ("Path ", fun str ->
             if str<>"" && str.[0] = '/' then
               raise (Prefs.IllegalValue
@@ -81,7 +94,7 @@ let compile_pattern clause =
                         ^ "\"" ^ p ^ "\"\n"
                         ^ "'Path' patterns may not begin with a slash; "
                         ^ "only relative paths are allowed."));
-            Rx.globx str);
+            globx str);
          ("BelowPath ", fun str ->
             if str<>"" && str.[0] = '/' then
               raise (Prefs.IllegalValue
@@ -89,11 +102,11 @@ let compile_pattern clause =
                         ^ "\"" ^ p ^ "\"\n"
                         ^ "'BelowPath' patterns may not begin with a slash; "
                         ^ "only relative paths are allowed."));
-            Rx.seq [Rx.globx str; Rx.rx "(/.*)?"]);
-         ("Regex ", Rx.rx)]
-        (fun str -> raise (Prefs.IllegalValue (error_msg p)))
+            Re.seq [globx str; Re.opt (Re.seq [Re.char '/'; Re.rep Re.any])]);
+         ("Regex ", Re.Posix.re ~opts:[`NoSub])]
+        (fun _ -> raise (Prefs.IllegalValue (error_msg p)))
     with
-      Rx.Parse_error | Rx.Not_supported ->
+      Re.Posix.Parse_error | Re.Posix.Not_supported | Re.Glob.Parse_error ->
         raise (Prefs.IllegalValue ("Malformed pattern \"" ^ p ^ "\"."))
     end in
   (compiled, v)
@@ -109,26 +122,26 @@ let create name ~category ?(local=false) ?send ?(initial = []) fulldoc =
       (fun l -> l) Umarshal.(list string) in
   {pref = pref; name = name;
    last_pref = []; default = []; last_def = []; last_mode = (Case.ops())#mode;
-   compiled = Rx.empty; associated_strings = []}
+   compiled = Re.compile Re.empty; associated_strings = []}
 
 let addDefaultPatterns p pats =
-  p.default <- Safelist.append pats p.default
+  p.default <- List.append pats p.default
 
 let alias p n = Prefs.alias p.pref n
 
 let recompile mode p =
   let pref = Prefs.read p.pref in
-  let compiledList = Safelist.map compile_pattern (Safelist.append p.default pref) in
-  let compiled = Rx.alt (Safelist.map fst compiledList) in
-  let handleCase rx =
-    if (Case.ops())#caseInsensitiveMatch then Rx.case_insensitive rx
-    else rx
+  let compiledList = List.map compile_pattern (List.append p.default pref) in
+  let compiled = Re.alt (List.map fst compiledList) in
+  let handleCase re =
+    let re = if (Case.ops())#caseInsensitiveMatch then Re.no_case re else re in
+    Re.compile (Re.whole_string re)
   in
-  let strings = Safelist.filterMap
-                  (fun (rx,vo) ->
+  let strings = List.filter_map
+                  (fun (re,vo) ->
                      match vo with
                        None -> None
-                     | Some v -> Some (handleCase rx,v))
+                     | Some v -> Some (handleCase re,v))
                   compiledList in
   p.compiled <- handleCase compiled;
   p.associated_strings <- strings;
@@ -155,7 +168,7 @@ let extern p = Prefs.read p.pref
 
 let extern_associated_strings p =
   recompile_if_needed p;
-  Safelist.map snd p.associated_strings
+  List.map snd p.associated_strings
 
 (********************************************************************)
 (*                             TESTING                              *)
@@ -163,17 +176,17 @@ let extern_associated_strings p =
 
 let test p s =
   recompile_if_needed p;
-  let res = Rx.match_string p.compiled ((Case.ops())#normalizeMatchedString s) in
+  let res = Re.execp p.compiled ((Case.ops())#normalizeMatchedString s) in
   debug (fun() -> Util.msg "%s '%s' = %b\n" p.name s res);
   res
 
 let assoc p s =
   recompile_if_needed p;
   let s = (Case.ops())#normalizeMatchedString s in
-  snd (Safelist.find (fun (rx,v) -> Rx.match_string rx s) p.associated_strings)
+  snd (List.find (fun (re,_) -> Re.execp re s) p.associated_strings)
 
 let assoc_all p s =
   recompile_if_needed p;
   let s = (Case.ops())#normalizeMatchedString s in
-  Safelist.map snd
-    (Safelist.filter (fun (rx,v) -> Rx.match_string rx s) p.associated_strings)
+  List.map snd
+    (List.filter (fun (re,_) -> Re.execp re s) p.associated_strings)

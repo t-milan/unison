@@ -213,7 +213,7 @@ let init () = begin
         assert false
     | "topics"::_ ->
         Printf.printf "Documentation topics:\n";
-        Safelist.iter
+        List.iter
           (fun (sn,(n,doc)) ->
             if sn<>"" then Printf.printf "   %12s %s\n" sn n)
           Strings.docs;
@@ -225,12 +225,12 @@ let init () = begin
           Uutil.myName
     | "all"::_ ->
         Printf.printf "\n";
-        Safelist.iter
+        List.iter
           (fun (sn,(n,doc)) -> if n<>"Junk" then Printf.printf "%s\n" doc)
           Strings.docs
     | topic::_ ->
         (try
-          let (_,d) = Safelist.assoc topic Strings.docs in
+          let (_,d) = List.assoc topic Strings.docs in
           Printf.printf "\n%s\n" d
         with
           Not_found ->

@@ -70,7 +70,7 @@ let get kind =
 let set d =
   Hashtbl.clear mainStore;
   Hashtbl.clear newStore;
-  Safelist.iter (fun (key, value) -> associate key value) d
+  List.iter (fun (key, value) -> associate key value) d
 
 let associate_cmp key value =
   match find_opt key with
@@ -82,7 +82,7 @@ let associate_cmp key value =
         ^ "\nand\n  (new) " ^ value ^ "\n"))
 
 let merge d =
-  Safelist.iter (fun (key, value) -> associate_cmp key value) d
+  List.iter (fun (key, value) -> associate_cmp key value) d
 
 let clear kind =
   Hashtbl.clear (getStore kind)

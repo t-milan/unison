@@ -45,7 +45,42 @@ let ignoreArchives =
   the archive *)
 let archiveFormat = 25
 
-module NameMap = MyMap.Make (Name)
+module NameMap = struct
+  include Map.Make (Name)
+
+  let m vm =
+    Umarshal.(sum1 (list (prod2 Name.m vm id id))
+                bindings
+                (fun x -> List.fold_left (fun accu (k, v) -> add k v accu) empty x))
+
+  let findi x m =
+    match find_first_opt (fun k -> Name.compare k x >= 0) m with
+    | Some (k, v) when Name.compare k x = 0 -> (k, v)
+    | _ -> raise Not_found
+
+  let mapii f m =
+    fold
+      (fun k v acc ->
+         let (k', v') = f k v in
+         if k' != k && Name.compare k k' <> 0 then invalid_arg "NameMap.mapii";
+         add k' v' acc)
+      m empty
+
+  let validate m =
+    let rec check dup prev seq =
+      match seq () with
+      | Seq.Nil ->
+          (match dup with Some k -> `Duplicate k | None -> `Ok)
+      | Seq.Cons ((k, _), rest) ->
+          let c = Name.compare prev k in
+          if c < 0 then check dup k rest
+          else if c = 0 then check (match dup with None -> Some k | Some _ -> dup) k rest
+          else `Invalid (prev, k)
+    in
+    match to_seq m () with
+    | Seq.Nil -> `Ok
+    | Seq.Cons ((k, _), rest) -> check None k rest
+end
 
 type archive =
     ArchiveDir of Props.t * archive NameMap.t
@@ -140,13 +175,13 @@ let rootAliases : string list Prefs.t =
 let root2stringOrAlias (root: Common.root): string =
   let r = Common.root2string root in
   let aliases : (string * string) list =
-    Safelist.map
+    List.map
       (fun s -> match Util.splitIntoWordsByString s " -> " with
         [n;n'] -> (Util.trimWhitespace n, Util.trimWhitespace n')
       | _ -> raise (Util.Fatal (Printf.sprintf
                                   "rootalias %s should be two strings separated by ' -> '" s)))
       (Prefs.read rootAliases) in
-  let r' = try Safelist.assoc r aliases with Not_found -> r in
+  let r' = try List.assoc r aliases with Not_found -> r in
   if r<>r' then debugalias (fun()->
     Util.msg "Canonical root name %s is aliased to %s\n" r r');
   r'
@@ -157,9 +192,9 @@ let root2stringOrAlias (root: Common.root): string =
 let storeRootsName () =
   let n =
     String.concat ", "
-      (Safelist.sort compare
-         (Safelist.map root2stringOrAlias
-            (Safelist.map
+      (List.sort compare
+         (List.map root2stringOrAlias
+            (List.map
                (function
                    (Common.Local,f) ->
                      (Common.Remote (Os.myCanonicalHostName ()),f)
@@ -298,7 +333,7 @@ let checkArchive (top: bool) (path: Name.t list) (arch: archive): string =
    same and distinct from None *)
 let archivesIdentical l =
   match l with
-    h::r -> h <> None && Safelist.for_all (fun h' -> h = h') r
+    h::r -> h <> None && List.for_all (fun h' -> h = h') r
   | _    -> true
 
 let (archiveNameOnRoot
@@ -327,7 +362,14 @@ let verboseArchiveName thisRoot =
   Printf.sprintf "Archive for root %s synchronizing roots %s"
     thisRoot (Prefs.read rootsName)
 
-module PathMap = MyMap.Make (Path)
+module PathMap = struct
+  include Map.Make (Path)
+
+  let m vm =
+    Umarshal.(sum1 (list (prod2 Path.m vm id id))
+                bindings
+                (fun x -> List.fold_left (fun accu (k, v) -> add k v accu) empty x))
+end
 
 let mpaths = PathMap.m Proplist.m
 
@@ -439,16 +481,16 @@ let loadArchiveLocal fspath (thisRoot: string) :
             match String.split_on_char '\030' line3 with
             | [] -> []
             | _ :: rest ->
-                Safelist.filter (fun x -> x <> "") rest
+                List.filter (fun x -> x <> "") rest
           in
           let commonFts = Features.inter featrs (Features.all ()) in
-          if Safelist.length featrs <> Safelist.length commonFts then
+          if List.length featrs <> List.length commonFts then
             raise
               (Util.Fatal ("Archive format mismatch: the archive was stored with \
                            features that are currently not available.\n\
                            Missing features: "
-                           ^ (String.concat ", " (Safelist.filter
-                               (fun x -> not (Safelist.mem x commonFts)) featrs))
+                           ^ (String.concat ", " (List.filter
+                               (fun x -> not (List.mem x commonFts)) featrs))
                            ^ "\nArchive file: "
                            ^ fspath ^ "\n\
                            You should either upgrade Unison or invoke Unison \
@@ -1124,7 +1166,7 @@ let lockArchives () =
   else
   Globals.allRootsMap
     (fun r -> lockArchiveOnRoot r ()) >>= (fun result ->
-  if Safelist.exists (fun x -> x <> None) result
+  if List.exists (fun x -> x <> None) result
   && not (Prefs.read ignorelocks) then begin
     Globals.allRootsIter2
       (fun r st ->
@@ -1132,7 +1174,7 @@ let lockArchives () =
            None   -> unlockArchiveOnRoot r ()
          | Some _ -> Lwt.return ())
       result >>= (fun () ->
-    let whatToDo = Safelist.filterMap (fun st -> st) result in
+    let whatToDo = List.filter_map (fun st -> st) result in
     raise
       (Util.Fatal
          (String.concat "\n"
@@ -1193,14 +1235,14 @@ let archivesExistOnRoot: Common.root -> unit -> (bool * bool) Lwt.t =
          System.file_exists (Util.fileInUnisonDir newname) in
        Lwt.return (oldexists, newexists))
 
-let forall = Safelist.for_all (fun x -> x)
-let exists = Safelist.exists (fun x -> x)
+let forall = List.for_all (fun x -> x)
+let exists = List.exists (fun x -> x)
 
 let doArchiveCrashRecovery () =
   (* Check which hosts have copies of the old/new archive *)
   Globals.allRootsMap (fun r -> archivesExistOnRoot r ()) >>= (fun exl ->
   let oldnamesExist,newnamesExist =
-    Safelist.split exl
+    List.split exl
   in
 
   (* Do something with the new archives, if there are any *)
@@ -1215,7 +1257,7 @@ let doArchiveCrashRecovery () =
     Globals.allRootsIter (fun r -> removeArchiveOnRoot r NewArch) >>= (fun () ->
     (* Re-query archive presence now that MainArch has been installed on all roots *)
     Globals.allRootsMap (fun r -> archivesExistOnRoot r ()) >>= (fun exl' ->
-    Lwt.return (fst (Safelist.split exl')))))
+    Lwt.return (fst (List.split exl')))))
   end else if exists newnamesExist then begin
     Util.warn
       (Printf.sprintf
@@ -1237,7 +1279,7 @@ let doArchiveCrashRecovery () =
     Globals.allRootsMap
       (fun r -> archiveNameOnRoot r MainArch) >>= (fun names ->
     let whatToDo =
-      Safelist.map
+      List.map
         (fun (name,host,exists) ->
           Printf.sprintf "  Archive %s on host %s %s"
             name
@@ -1256,7 +1298,7 @@ let doArchiveCrashRecovery () =
   else begin
     foundArchives := false;
     let expectedRoots =
-      String.concat "\n\t" (Safelist.map root2string (Globals.rootsList ())) in
+      String.concat "\n\t" (List.map root2string (Globals.rootsList ())) in
      Util.warn
      ("No archive files were found for these roots, whose canonical names are:\n\t"
      ^ expectedRoots ^ "\nThis can happen either\n"
@@ -1369,7 +1411,7 @@ let mountpoints =
      ^ "See \\sectionref{mountpoints}{Mount Points and Removable Media}.")
 
 let abortIfAnyMountpointsAreMissing fspath =
-  Safelist.iter
+  List.iter
     (fun s ->
        let path = Path.fromString s in
        if not (Os.exists fspath path) then
@@ -1416,10 +1458,10 @@ let rec removePathFromTree path tree =
         Some tree
 
 let pathTreeOfList l =
-  Safelist.fold_left (fun t p -> Some (addPathToTree p t)) None l
+  List.fold_left (fun t p -> Some (addPathToTree p t)) None l
 
 let removePathsFromTree l treeOpt =
-  Safelist.fold_left
+  List.fold_left
     (fun t p ->
        match t with
          None   -> None
@@ -1765,7 +1807,7 @@ let getChildren fspath path =
   let children =
     (* We sort them in reverse order, as findDuplicate will reverse
        the list again *)
-    Safelist.sort (fun nm1 nm2 -> - (Name.compare nm1 nm2))
+    List.sort (fun nm1 nm2 -> - (Name.compare nm1 nm2))
       (Os.childrenOf fspath path) in
   (* If Unison overall is running in case-insensitive mode but the
      local filesystem is case sensitive, then we need to check that
@@ -1850,7 +1892,7 @@ let rec buildUpdateChildren
       let newChi = NameMap.mapi handleChild archChi in
       (* The Recon module relies on the updates to be sorted *)
       ((if !archUpdated then Some newChi else None),
-       Safelist.rev !updates, false, false)
+       List.rev !updates, false, false)
     end
   end else
   let curChildren = ref (getChildren fspath path) in
@@ -1933,14 +1975,14 @@ let rec buildUpdateChildren
         end
   in
   let newChi = NameMap.mapii matchChild archChi in
-  Safelist.iter
+  List.iter
     (fun (nm, st) ->
        let arch = handleChild nm NoArchive st in
        assert (arch = NoArchive))
     !curChildren;
   (* The Recon module relies on the updates to be sorted *)
   ((if !archUpdated then Some newChi else None),
-   Safelist.rev !updates, emptied, !hasIgnoredChildren)
+   List.rev !updates, emptied, !hasIgnoredChildren)
 
 and buildUpdateRec archive currfspath path scanInfo =
   try
@@ -2158,7 +2200,7 @@ let rec buildUpdatePathTree archive fspath here tree scanInfo =
        end,
        if !updates <> [] then
          (* The Recon module relies on the updates to be sorted *)
-         Updates (Dir (archDesc, Safelist.rev !updates, PropsSame, false),
+         Updates (Dir (archDesc, List.rev !updates, PropsSame, false),
                   oldInfoOf archive)
        else
          NoUpdates)
@@ -2215,7 +2257,7 @@ let rec buildUpdate archive fspath fullpath here path pathTree scanInfo =
         else
           let children = getChildren fspath here in
           try
-            Safelist.find (fun (name', _) -> Name.eq name name') children
+            List.find (fun (name', _) -> Name.eq name name') children
           with Not_found ->
             (name, checkFilename name)
       in
@@ -2288,7 +2330,7 @@ let rsrcKey : bool Proplist.key = Proplist.register "rsrc pref" Umarshal.bool
 let updatePredicateChanged props setProps =
   let oldPreds = try Proplist.find predKey props with Not_found -> [] in
   let newPreds =
-    Safelist.map (fun (nm, p) -> (nm, Pred.extern p)) updatePredicates in
+    List.map (fun (nm, p) -> (nm, Pred.extern p)) updatePredicates in
 (*
 List.iter
   (fun (nm, l) ->
@@ -2323,7 +2365,7 @@ let aclKey : bool Proplist.key = Proplist.register "acl pref" Umarshal.bool
 let mustRescanProps props setProps =
   let oldPreds = try Proplist.find pred2Key props with Not_found -> [] in
   let newPreds =
-    Safelist.filterMap (fun (nm, p, c) ->
+    List.filter_map (fun (nm, p, c) ->
       if c () then Some (nm, Pred.extern p) else None) propsPredicates in
   let oldXattrs =
     try Some (Proplist.find xattrsKey props) with Not_found -> None in
@@ -2390,7 +2432,7 @@ let purgeArchivePropsOverriddenChildren thisRoot paths =
       in
       PathMap.fold overrideChildren propPaths PathMap.empty
     in
-    Safelist.fold_left clearChildren propPaths paths
+    List.fold_left clearChildren propPaths paths
   in
   mapPropPaths f (getArchiveProps thisRoot)
   |> setArchivePropsLocal thisRoot
@@ -2455,12 +2497,12 @@ let checkNoUpdatePredicateChange thisRoot paths =
       let () = setArchivePropsForPath thisRoot path newprops in
       newprops
   in
-  let rescanProps = Safelist.fold_left (fun acc path ->
+  let rescanProps = List.fold_left (fun acc path ->
       mustRescanProps (getPropsForPath path)
         (fun props -> setArchivePropsForPath thisRoot path props) || acc)
     false paths
   in
-  let predsChanged = Safelist.fold_left (fun acc path ->
+  let predsChanged = List.fold_left (fun acc path ->
       updatePredicateChanged (getPropsForPath path)
         (fun props -> setArchivePropsForPath thisRoot path props) || acc)
     false paths
@@ -2501,7 +2543,7 @@ let findLocal wantWatcher fspath pathList subpaths :
       (Path.local * Common.updateItem * Props.t list) list =
   debug (fun() -> Util.msg
     "findLocal %s (%s)\n" (Fspath.toDebugString fspath)
-    (String.concat " " (Safelist.map Path.toString pathList)));
+    (String.concat " " (List.map Path.toString pathList)));
   addHashToTempNames fspath;
   (* Maybe we should remember the device number where the root lives at
      the beginning of update detection, so that we can check, below, that
@@ -2549,7 +2591,7 @@ let t1 = Unix.gettimeofday () in
         let filterPaths paths subpaths =
           let number_list l =
             let i = ref (-1) in
-            Safelist.map (fun x -> incr i; (!i, x)) l
+            List.map (fun x -> incr i; (!i, x)) l
           in
           paths >> (* We number paths, to be able to recover their
                       initial order. *)
@@ -2574,19 +2616,19 @@ let t1 = Unix.gettimeofday () in
                    List.sort (fun (i1, _) (i2, _) -> compare i1 i2)
                 >> List.map snd
         in
-        filterPaths pathList (Safelist.append unsynchronizedPaths paths)
+        filterPaths pathList (List.append unsynchronizedPaths paths)
     | _ ->
         if wantWatcher && Fswatch.start scanInfo.archHash then
           Hashtbl.replace previousFindOptions
             scanInfo.archHash (scanInfo.dirStamp, pathList)
         else
           Hashtbl.remove previousFindOptions scanInfo.archHash;
-        Safelist.map (fun p -> (p, Some PathTreeLeaf)) pathList
+        List.map (fun p -> (p, Some PathTreeLeaf)) pathList
   in
   let (archive, updates) =
     Fun.protect ~finally:Fpcache.finish (fun () ->
-      Safelist.fold_right
-        (fun (path, pathTreeOpt) (arch, upd) ->
+      List.fold_left
+        (fun (arch, upd) (path, pathTreeOpt) ->
            Abort.checkAll ();
            match pathTreeOpt with
              Some pathTree when not (Globals.shouldIgnore path) ->
@@ -2596,7 +2638,7 @@ let t1 = Unix.gettimeofday () in
                (arch', (localPath, ui, props) :: upd)
            | _ ->
                (arch, (translatePathLocal fspath path, NoUpdates, []) :: upd))
-        paths (archive, []))
+        (archive, []) (List.rev paths))
   in
 (*
 let t2 = Unix.gettimeofday () in
@@ -2663,12 +2705,9 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
           end >>= fun () ->
           Trace.showTimer t;
           let result =
-            Safelist.map
-              (fun r ->
-                 match r with
-                   [i1; i2] -> (i1, i2)
-                 | _        -> assert false)
-              (Safelist.transpose updates)
+            match updates with
+            | [u1; u2] -> List.combine u1 u2
+            | _        -> assert false
           in
           Trace.status "";
           Lwt.return result))))
@@ -2705,10 +2744,10 @@ let findUpdates ?wantWatcher subpaths =
   in
   let filteredPaths =
     Prefs.read Globals.paths
-    |> Safelist.sort compareByComponents
-    |> Safelist.fold_left keepPrefix []
+    |> List.sort compareByComponents
+    |> List.fold_left keepPrefix []
     |> List.rev
-    |> Safelist.filter notIgnored
+    |> List.filter notIgnored
   in
   findUpdatesOnPaths ?wantWatcher filteredPaths subpaths
 
@@ -2821,25 +2860,25 @@ let rec updateArchiveRec ui archive =
           begin match archive with
             ArchiveDir (_, arcCh) ->
               let ch =
-                Safelist.fold_right
-                  (fun (nm, uiChild) ch ->
+                List.fold_left
+                  (fun ch (nm, uiChild) ->
                     let ch' = NameMap.remove nm ch in
                     let child =
                       try NameMap.find nm ch with Not_found -> NoArchive in
                     match updateArchiveRec uiChild child with
                       NoArchive -> ch'
                     | arch      -> NameMap.add nm arch ch')
-                  children arcCh in
+                  arcCh (List.rev children) in
               ArchiveDir (desc, ch)
           | _ ->
               ArchiveDir
                 (desc,
-                 Safelist.fold_right
-                   (fun (nm, uiChild) ch ->
+                 List.fold_left
+                   (fun ch (nm, uiChild) ->
                       match updateArchiveRec uiChild NoArchive with
                         NoArchive -> ch
                       | arch      -> NameMap.add nm arch ch)
-                   children NameMap.empty)
+                   NameMap.empty (List.rev children))
           end
 
 let makeArchive ui = updateArchiveRec ui NoArchive

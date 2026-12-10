@@ -197,14 +197,16 @@ let b2 = "RSH://saul/hello"
 let b3 = "rsh:/saul/hello"
 let b4 = "//s%aul/hello"
 
-let cannotAbbrevFileRx = Rx.rx "(file:|ssh:|socket:).*"
-let networkNameRx = Rx.rx "//.*"
+let cannotAbbrevFileRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "(file:|ssh:|socket:).*"))
+let networkNameRe =
+  Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "//.*"))
 (* Main external printing function *)
 let clroot2string = function
 | ConnectLocal None | ConnectLocal (Some "") -> "."
 | ConnectLocal(Some s) ->
-    if Rx.match_string cannotAbbrevFileRx s
-    then if Rx.match_string networkNameRx s
+    if Re.execp cannotAbbrevFileRe s
+    then if Re.execp networkNameRe s
     then Printf.sprintf "file:%s" s
     else Printf.sprintf "file:///%s" s
     else s

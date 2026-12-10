@@ -505,7 +505,7 @@ let setupTargetPathsAndCreateParentDirectory =
     setupTargetPathsAndCreateParentDirectoryLocal
 
 let rec readParentsExtData rootFrom pathFrom acc = function
-  | [] -> Safelist.rev acc |> Lwt.return
+  | [] -> List.rev acc |> Lwt.return
   | desc :: rem ->
       match Path.deconstructRev pathFrom with
       | None -> assert false
@@ -591,7 +591,7 @@ let deleteSpuriousChildren =
 let rec normalizeProps propsFrom propsTo =
   match propsFrom, propsTo with
     d :: r, d' :: r' -> normalizeProps r r'
-  | _, []            -> (Safelist.rev propsFrom)
+  | _, []            -> (List.rev propsFrom)
   | [], _ :: _       -> assert false
 
 (* ------------------------------------------------------------ *)
@@ -720,7 +720,7 @@ let copy
                setDirPropOnRoot rootTo
                  (workingDir, pTo, initialDesc, desc')) >>= fun () ->
              Lwt.return (Update.ArchiveDir (desc, newChildren),
-                         Safelist.flatten pathl)
+                         List.concat_map Fun.id pathl)
          | Update.NoArchive ->
              assert false)
       (fun e ->
@@ -751,7 +751,7 @@ let copy
        FIX: we could reuse localArch if rootFrom is the same as rootLocal *)
     updateSourceArchive rootFrom (localPathFrom, uiFrom, errPaths) >>= fun () ->
     (* Return the first error, if any *)
-    match Safelist.rev !errors with
+    match List.rev !errors with
       e :: _ -> Lwt.fail e
     | []     -> Lwt.return ()
   end
@@ -1274,15 +1274,12 @@ let ls dir pattern =
     "listing files"
     (fun () ->
        let files = get_files_in_directory dir in
-       let re = Rx.glob pattern in
-       let rec filter l =
-         match l with
-           [] ->
-             []
-         | hd :: tl ->
-             if Rx.match_string re hd then hd :: filter tl else filter tl
+       let re =
+         Re.compile
+           (Re.Glob.glob ~anchored:true ~pathname:true ~period:true
+              ~double_asterisk:false pattern)
        in
-       filter files)
+       List.filter (Re.execp re) files)
 
 
 (***********************************************************************
@@ -1368,7 +1365,7 @@ let merge root1 path1 ui1 root2 path2 ui2 id showMergeFn =
   (* We're going to be doing a lot of copying, so let's define a shorthand
      that fixes most of the arguments to Copy.localfile *)
   let copy l =
-    Safelist.iter
+    List.iter
       (fun (src,trg) ->
         debug (fun () -> Util.msg "Copying %s to %s\n" (Path.toString src) (Path.toString trg));
         Os.delete workingDirForMerge trg;
