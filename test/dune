@@ -13,6 +13,11 @@
  (modules ipc_tests)
  (libraries unison_lib lwt lwt.unix re unix))
 
+(executable
+ (name bench)
+ (modules bench)
+ (libraries unison_lib lwt lwt.unix re unix))
+
 (rule
  (alias runtest)
  (deps (:test ipc_tests.exe) (:unison ../src/linktext.exe))

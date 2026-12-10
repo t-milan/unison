@@ -6,12 +6,12 @@ See [docs/adr/README.md](adr/README.md) for the Architecture Decision Records go
 
 ---
 
-## Phase 0 — Foundations, Build Consolidation & Critical Fixes *(Completed)*
+## Phase 0 â€” Foundations, Build Consolidation & Critical Fixes *(Completed)*
 
 Goal: Establish a single clean build system (Dune), prune unmaintained legacy targets, and eliminate all critical security, memory-safety, crash, and core data-safety defects identified in the first-principles code review.
 
 ### Build & Repo Cleanup
-- [x] Record fork direction, build system, and UI Architecture Decision Records (`docs/adr/0001`–`0003`)
+- [x] Record fork direction, build system, and UI Architecture Decision Records (`docs/adr/0001`â€“`0003`)
 - [x] Consolidate OCaml build onto **Dune** (`dune build` / `dune test`) with native Windows + Linux/POSIX support
 - [x] Remove legacy Makefiles (`Makefile`, `src/Makefile*`, `src/make_tools.ml`, `src/.depend`, sub-Makefiles)
 - [x] Retire unmaintained UIs and dead targets (`uigtk3`, `uimac`, `unison-gui.opam`, `src/ui.mli`, `src/fsmonitor.py`, `src/fswatchold.ml`, `src/fsmonitor/solaris/`, `src/TODO.txt`, `src/ROADMAP.txt`)
@@ -48,7 +48,7 @@ Goal: Establish a single clean build system (Dune), prune unmaintained legacy ta
 
 ---
 
-## Phase 1 — Durability, Locking & Automated Test Suite *(Completed)*
+## Phase 1 â€” Durability, Locking & Automated Test Suite *(Completed)*
 
 Goal: Make on-disk state crash-consistent under power loss and build a comprehensive, fast, out-of-binary test suite.
 
@@ -61,20 +61,20 @@ Goal: Make on-disk state crash-consistent under power loss and build a comprehen
 
 ---
 
-## Phase 2 — Engine Decoupling & VeloUI Windows Desktop Frontend *(Completed)*
+## Phase 2 â€” Engine Decoupling & VeloUI Windows Desktop Frontend *(Completed)*
 
 Goal: Separate the sync engine cleanly from UI presentation and ship a modern, instant, Windows 11 native-feeling GUI built on VeloUI.
 
 - [x] Extract a single unified sync-session controller into `Uicommon` so `uitext` becomes a thin CLI/TUI view
 - [x] Design and implement a versioned, line-delimited JSON-RPC control protocol (`unison -ui ipc`, [ADR-0005](adr/0005-ipc-json-rpc-protocol.md)) over stdin/stdout pipes (profiles, scan progress, recon item tree, direction overrides, diffs, conflict/merge prompts, live transfer progress, abort/cancel) with automated live integration tests (`test/ipc_tests.ml`)
-- [x] Build the Windows desktop GUI under `gui/` using VeloUI (`gui/external/veloUI` git submodule, C++17 + SDL3, Model–View–Presenter architecture, FreeFileSync-inspired dual-pane synchronized spreadsheet with central checkbox/directional-arrow column, Configuration + Overview sidebar, multi-pair folder selector with native Browse & drag-and-drop, Settings/Filter dialogs, bottom view-filter/stats toolbar, Windows 11 light/dark themes, high DPI)
-- [x] Add automated Presenter unit tests (`unison_presenter_tests`), C++ JSON tests (`unison_json_tests`), headless SDL offscreen UI tests (`unison_view_tests`), and live C++ ↔ OCaml IPC integration tests (`unison_engine_ipc_tests`) in CTest and CI
+- [x] Build the Windows desktop GUI under `gui/` using VeloUI (`gui/external/veloUI` git submodule, C++17 + SDL3, Modelâ€“Viewâ€“Presenter architecture, FreeFileSync-inspired dual-pane synchronized spreadsheet with central checkbox/directional-arrow column, Configuration + Overview sidebar, multi-pair folder selector with native Browse & drag-and-drop, Settings/Filter dialogs, bottom view-filter/stats toolbar, Windows 11 light/dark themes, high DPI)
+- [x] Add automated Presenter unit tests (`unison_presenter_tests`), C++ JSON tests (`unison_json_tests`), headless SDL offscreen UI tests (`unison_view_tests`), and live C++ â†” OCaml IPC integration tests (`unison_engine_ipc_tests`) in CTest and CI
 
 ---
 
-## Phase 3 — Core Architectural Modernization (Protocol & Archive vNext)
+## Phase 3 â€” Core Architectural Modernization (Protocol & Archive vNext)
 
-Goal: Replace legacy 1999–2008 internals with modern cryptography, I/O, and modular session architecture.
+Goal: Replace legacy 1999â€“2008 internals with modern cryptography, I/O, and modular session architecture.
 
 - [x] Upgrade file fingerprints, xattr/ACL dedup, rsync strong checksums, fpcache, and archive integrity checksums from MD5 + 30-bit `hash_compat` to **BLAKE3** (archive format v24 with 256-bit structural tree digest + whole-archive BLAKE3 integrity trailer verified on load; retired `src/hash_compat.c`, [ADR-0006](adr/0006-blake3-and-archive-integrity.md))
 - [x] Upgrade Unicode engine and tables to **Unicode 16.0.0** with full non-BMP (`U+0000..U+10FFFF`) support, UAX #15 NFC/NFD canonical composition & reordering, 1-to-1 NTFS/APFS-aligned simple case folding, reproducible generator (`tools/gen_unicode_tables.py`), archive format v25, and retirement of legacy `unicode_utils/` ([ADR-0007](adr/0007-modern-unicode-16.md))
@@ -85,11 +85,11 @@ Goal: Replace legacy 1999–2008 internals with modern cryptography, I/O, and mo
 
 ---
 
-## Phase 4 — Comparison, Sync & UI Performance Optimization
+## Phase 4 â€” Comparison, Sync & UI Performance Optimization
 
 Goal: Eliminate syscall amplification, redundant hashing/I/O, algorithmic UI/IPC bottlenecks, and unlock OCaml 5 multicore parallelism built on Phase 3's `Context.t` / `Domain.DLS` isolation.
 
-### Phase 4.1 — Quick Wins (Syscalls, CPU Churn, IPC & UI Scaling) *(Completed)*
+### Phase 4.1 â€” Quick Wins (Syscalls, CPU Churn, IPC & UI Scaling) *(Completed)*
 - [x] Drop redundant `GetFileInformationByHandle` call in `win_stat` when `NtQueryInformationFile` succeeds (`system_win_stubs.c`) and skip redundant second directory `lstat` in `directoryCheckContentUnchanged` when `dirFastCheck` is disabled (`update.ml`)
 - [x] Cache per-root-pair `copy_file` `ENOSYS` fallback in `Copy.State` (`copy.ml`) so NTFS copies avoid two `GetVolumeInformationByHandleW` syscalls per file
 - [x] Short-circuit empty `Pred.test` before `Unicode.normalize` allocation (`pred.ml`), avoid regexes on Windows path hot paths (`fspath.ml`, `system_win.ml`), and precompute sort keys in `Sortri.sortReconItems` (`sortri.ml`)
@@ -99,17 +99,20 @@ Goal: Eliminate syscall amplification, redundant hashing/I/O, algorithmic UI/IPC
 - [x] Fix `EngineProcess::readerLoop` $O(L^2)$ newline scan, increase pipe/read buffer to 64 KiB, move parsed JSON instead of deep-copying, and parse `ScanResult` / `DirectionResult` off the UI thread (`gui/src/EngineProcess.cpp`, `gui/src/Json.h`)
 - [x] Fix `SyncPresenter::onItemDone` $O(N^2 \log N)$ `rebuildVisibleRows()` loop to update rows in place via `VeloSyncView::updateRow`, fix $O(G \cdot N)$ folder-header aggregation, and eliminate comparator string allocations (`gui/src/SyncPresenter.cpp`, `gui/src/SyncPresenter.h`)
 
-### Phase 4.2 — Medium Lifts (SIMD BLAKE3, Single-Pass Copy, Umarshal, Multi-Session IPC)
-- [ ] Upgrade `src/blake3_stubs.c` with multi-chunk SSE4.1/AVX2 SIMD + runtime CPUID dispatch and fd-level hashing with `caml_release_runtime_system()` (zero external deps, per ADR-0006)
+### Phase 4.2 â€” Medium Lifts (SIMD BLAKE3, Single-Pass Copy, Umarshal, Multi-Session IPC)
+- [x] Upgrade `src/blake3_stubs.c` with multi-chunk SSE4.1/AVX2 SIMD + runtime CPUID dispatch and fd-level hashing with `caml_release_runtime_system()` (zero external deps, per ADR-0006)
 - [ ] Compute BLAKE3 inline during local copy and remote receive to eliminate the separate `paranoidCheck` full-file re-read pass (`copy.ml`, `transfer.ml`)
-- [ ] Add a fast C-side NTFS local copy+hash path with larger buffers (256 KiB–1 MiB), `FILE_FLAG_SEQUENTIAL_SCAN`, pre-allocated file size, and runtime lock release (`copy_stubs.c`, `copy.ml`)
+  - Full data-fork copies through the read/write loop and generic remote receives now hash inline. Clones, kernel range copies, resumed transfers and rsync receives still use destination verification.
+- [ ] Add a fast C-side NTFS local copy+hash path with larger buffers (256 KiBâ€“1 MiB), `FILE_FLAG_SEQUENTIAL_SCAN`, pre-allocated file size, and runtime lock release (`copy_stubs.c`, `copy.ml`)
 - [ ] Optimize `Umarshal`: hoist `rec1` combinators, eliminate per-primitive `Bytes.create` allocations, single-pass `marshal_to_bytearray`, bulk `int32bigarray` marshaling, O(k) sorted `NameMap` load, and remove hex formatting in `checkArchive` (`umarshal.ml`, `update.ml`)
 - [x] Avoid `NameMap.mapii` full-tree rebuild-and-discard on unchanged directories (`update.ml`)
   - Both directory scan paths start with the archived child map and replace entries as changes are found. A case-only rename replaces the stored key so the archive retains the filesystem spelling.
   - The Windows SSD benchmark on 2026-12-11 compared the intermediate patch-list implementation with direct updates. Both already reused unchanged maps. Warm comparison of 2,008 files took 251.4 ms with patch lists and 293.8 ms with direct updates. Comparison after 104 changes took 235.5 ms and 240.5 ms respectively. Both runs found the expected item counts and finished with zero transfer failures. One run per version leaves the timing difference unresolved.
 - [ ] Support multiple concurrent sessions in `Uiipc` so multi-pair GUI syncs reuse already-scanned sessions instead of double-scanning (`uiipc.ml`, `gui/src/SyncPresenter.cpp`)
 
-### Phase 4.3 — Architectural Wins (Batched Win32 Enumeration, Multicore Domains, 1-RTT Small-File RPC)
+Run the benchmark with `opam exec -- dune exec test/bench.exe -- --dir C:\test`. Each run creates temporary replicas and an isolated archive under the selected directory. Use the same volume for comparisons.
+
+### Phase 4.3 â€” Architectural Wins (Batched Win32 Enumeration, Multicore Domains, 1-RTT Small-File RPC)
 - [ ] Implement batched Windows directory enumeration via `NtQueryDirectoryFile` (`FileIdFullDirectoryInformation`) to retrieve name, attributes, size, mtime, `ChangeTime`, 64-bit `FileId`, and reparse tag without per-file `CreateFileW` (`system_win_stubs.c`, `update.ml`)
 - [ ] Introduce an OCaml 5 `Domain` worker pool (leveraging `Context.t` / `Domain.DLS`) for parallel local-root scanning, parallel cold BLAKE3 hashing, and concurrent local-to-local file copies (`update.ml`, `transport.ml`, `copy.ml`)
-- [ ] Add a 1-RTT inline RPC fast path for small remote files (≤ 64 KiB) and tune rsync threshold / transfer buffers (`files.ml`, `copy.ml`, `transfer.ml`)
+- [ ] Add a 1-RTT inline RPC fast path for small remote files (â‰¤ 64 KiB) and tune rsync threshold / transfer buffers (`files.ml`, `copy.ml`, `transfer.ml`)
