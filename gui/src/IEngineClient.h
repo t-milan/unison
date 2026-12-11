@@ -37,7 +37,8 @@ public:
     virtual void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) = 0;
     virtual void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) = 0;
     virtual void openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
-                           std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) = 0;
+                           std::function<void(OpenProfileResult)> onOk, ErrorFn onErr, int session = -1, bool keepSessions = false) = 0;
+    virtual void selectSession(int session, std::function<void()> onOk, ErrorFn onErr) = 0;
     virtual void closeProfile(std::function<void()> onOk, ErrorFn onErr) = 0;
     virtual void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, const ScanFilterParams& filter = {}) = 0;
     virtual void setDirection(const std::vector<int>& indices, const std::string& direction,

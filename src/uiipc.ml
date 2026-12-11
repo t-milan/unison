@@ -663,6 +663,27 @@ let close_active_session () =
       current_state := Idle
   | None ->
       current_state := Idle
+(* Only inactive scans live in this table. The active scan is owned by
+   current_state so scan, direction edits and sync share the same items. *)
+let parked = Hashtbl.create 8
+let active_slot = ref None
+
+let leave_active () =
+  (match !active_slot, !current_state with
+   | Some slot, (Scanned _ as scan) ->
+       Hashtbl.replace parked slot scan;
+       current_state := Idle
+   | _ -> close_active_session ());
+  active_slot := None
+
+let close_sessions () =
+  close_active_session ();
+  Hashtbl.iter (fun _ scan ->
+    current_state := scan;
+    close_active_session ()) parked;
+  Hashtbl.clear parked;
+  active_slot := None
+
 let next_prompt_id = ref 1
 
 let alloc_prompt_id () =
@@ -1092,29 +1113,61 @@ let handle_open_profile params =
   let displayWaitMessage () =
     emit_event "status" (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
   in
-  close_active_session ();
+  let slot = match opt_int64 params "session" with
+    | None -> None
+    | Some n when n >= 0L && n < 8L -> Some (Int64.to_int n)
+    | _ -> rpc_err "invalid_params" "session must be between 0 and 7"
+  in
+  if opt_bool params "keep_sessions" false then begin
+    match slot with
+    | Some n when slot <> !active_slot && not (Hashtbl.mem parked n) -> leave_active ()
+    | _ -> rpc_err "invalid_params" "Expected an unused session slot"
+  end else close_sessions ();
   let ctx = Context.create () in
-  Context.with_context ctx (fun () ->
-    match opt_string params "name" with
-    | Some name ->
-        if not (is_safe_profile_name name) then
-          rpc_err "invalid_params" ("Invalid profile name: " ^ name);
-        let filename = Prefs.profilePathname name in
-        if not (System.file_exists filename) then
-          rpc_err "not_found" ("Profile does not exist: " ^ name);
-        Uicommon.Session.open_profile ~displayWaitMessage name;
-        current_state := Open { profile = Some name; ctx };
-        current_roots_json (Some name)
-    | None ->
-        let root1 = req_string params "root1" in
-        let root2 = req_string params "root2" in
-        let prefs = Option.value ~default:[] (opt_string_list params "prefs") in
-        Uicommon.Session.open_roots ~displayWaitMessage ~prefs root1 root2;
-        current_state := Open { profile = None; ctx };
-        current_roots_json None)
+  active_slot := slot;
+  current_state := Open { profile = None; ctx };
+  try
+    Context.with_context ctx (fun () ->
+      match opt_string params "name" with
+      | Some name ->
+          if not (is_safe_profile_name name) then
+            rpc_err "invalid_params" ("Invalid profile name: " ^ name);
+          let filename = Prefs.profilePathname name in
+          if not (System.file_exists filename) then
+            rpc_err "not_found" ("Profile does not exist: " ^ name);
+          Uicommon.Session.open_profile ~displayWaitMessage name;
+          current_state := Open { profile = Some name; ctx };
+          current_roots_json (Some name)
+      | None ->
+          let root1 = req_string params "root1" in
+          let root2 = req_string params "root2" in
+          let prefs = Option.value ~default:[] (opt_string_list params "prefs") in
+          Uicommon.Session.open_roots ~displayWaitMessage ~prefs root1 root2;
+          current_state := Open { profile = None; ctx };
+          current_roots_json None)
+  with exn ->
+    close_active_session ();
+    active_slot := None;
+    raise exn
+
+let handle_select_session params =
+  let slot = req_int params "session" in
+  if !active_slot <> Some slot then begin
+    let scan = match Hashtbl.find_opt parked slot with
+      | Some scan -> scan
+      | None -> rpc_err "invalid_state" "No retained scan for this session"
+    in
+    leave_active ();
+    Hashtbl.remove parked slot;
+    current_state := scan;
+    active_slot := Some slot
+  end;
+  match !current_state with
+  | Scanned _ -> Json.Object []
+  | _ -> rpc_err "invalid_state" "Session has no active scan"
 
 let handle_close_profile () =
-  close_active_session ();
+  close_sessions ();
   Json.Object [("closed", Json.bool true)]
 
 type scan_file_filter = {
@@ -1694,6 +1747,9 @@ let dispatch_request id method_name params =
   | "open_profile" ->
       send_result id (handle_open_profile params);
       true
+  | "select_session" ->
+      send_result id (handle_select_session params);
+      true
   | "close_profile" ->
       send_result id (handle_close_profile ());
       true
@@ -1719,7 +1775,7 @@ let dispatch_request id method_name params =
   | "prompt_reply" ->
       rpc_err "invalid_state" "No prompt is currently active"
   | "quit" ->
-      close_active_session ();
+      close_sessions ();
       send_result id (Json.Object [("ok", Json.bool true)]);
       false
   | other ->
@@ -1746,7 +1802,7 @@ let start () =
          ("unison_dir", Json.string Util.unisonDir);
        ]);
   Fun.protect
-    ~finally:close_active_session
+    ~finally:close_sessions
     (fun () ->
       let rec loop () =
         match read_line_blocking () with

@@ -1001,7 +1001,6 @@ let makeTempDir pattern =
   System.mkdir path 0o755; (* ... and create a dir instead. *)
   path ^ Filename.dir_sep
 
-let initComplete = ref false
 
 (* Roots given on the command line *)
 let cmdLineRawRoots = ref []
@@ -1010,7 +1009,7 @@ let clearClRoots () = cmdLineRawRoots := []
 
 (* BCP: WARNING: Some of the code from here is duplicated in uimacbridge...! *)
 let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
-  initComplete := false;
+  Globals.setRootsInitialized false;
   (* Restore prefs to their default values *)
   Prefs.resetToDefaults ();
   (* Clear out any roots left from a previous profile. They can't remain
@@ -1124,11 +1123,11 @@ let initPrefs ~profileName ~promptForRoots ?(prepDebug = fun () -> ()) () =
   (* If no paths were specified, then synchronize the whole replicas *)
   if Prefs.read Globals.paths = [] then Prefs.set Globals.paths [Path.empty];
 
-  initComplete := true
+  Globals.setRootsInitialized true
 
 let connectRoots ?termInteract ~displayWaitMessage () =
   let numRoots = List.length (Globals.rawRoots ()) in
-  if !initComplete && numRoots > 1 then
+  if Globals.rootsInitialized () && numRoots > 1 then
   let numConn = ref 0 in
   Lwt_main.run (Globals.allRootsIter
     (fun r -> Remote.isRootConnected r >>= fun c -> if c then incr numConn; Lwt.return ()));
@@ -1383,7 +1382,7 @@ module Session = struct
      with _ -> ());
     Globals.uninstallRoots ();
     Prefs.setProfileName None;
-    initComplete := false
+    Globals.setRootsInitialized false
 
   let finalize_roots_and_connect ~displayWaitMessage () =
     let parsedRoots =
@@ -1404,7 +1403,7 @@ module Session = struct
     Recon.checkThatPreferredRootIsValid ();
     if numRemote = 0 then Prefs.set Xferhint.xferbycopying false;
     if Prefs.read Globals.paths = [] then Prefs.set Globals.paths [Path.empty];
-    initComplete := true;
+    Globals.setRootsInitialized true;
     connectRoots ~displayWaitMessage ()
 
   let open_profile ?(displayWaitMessage = fun () -> ()) profileName =

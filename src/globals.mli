@@ -26,6 +26,8 @@ val installRoots : (string -> Terminal.termInteract) option -> unit Lwt.t
 
 (* Clear previously installed roots; typically used when switching profiles  *)
 val uninstallRoots : unit -> unit
+val rootsInitialized : unit -> bool
+val setRootsInitialized : bool -> unit
 
 (* The roots of the synchronization (with names canonized, but in the same   *)
 (* order as the user gave them)                                              *)

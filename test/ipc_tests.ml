@@ -638,6 +638,40 @@ let () =
               !found)
        | [] -> ());
 
+      (* Independent pairs can retain decisions and stale-file checks across switches. *)
+      let request method_name fields =
+        call_with_prompt_handler c method_name (Json.Object fields) |> expect_ok method_name
+      in
+      let open_pair slot =
+        let root suffix =
+          let dir = Filename.concat tmp (Printf.sprintf "pair%d_%s" slot suffix) in
+          Unix.mkdir dir 0o700;
+          dir
+        in
+        let left = root "left" and right = root "right" in
+        write_text (Filename.concat left "file.txt") "original";
+        ignore (request "open_profile"
+          ["session", Json.int slot; "keep_sessions", Json.bool (slot > 0);
+           "root1", Json.string left; "root2", Json.string right]);
+        ignore (request "scan" []);
+        left, right
+      in
+      let _, first_right = open_pair 0 in
+      ignore (request "set_direction"
+        ["indices", Json.Array [Json.int 0]; "direction", Json.string "skip"]);
+      let _, second_right = open_pair 1 in
+      write_text (Filename.concat second_right "file.txt") "created after Compare";
+      ignore (request "select_session" ["session", Json.int 0]);
+      ignore (request "sync" []);
+      check "retained skip decision survives switching pairs"
+        (not (Sys.file_exists (Filename.concat first_right "file.txt")));
+      ignore (request "select_session" ["session", Json.int 1]);
+      let stale = request "sync" [] in
+      check "retained scan reports changed destination"
+        (match Json.member "failed" stale with Some (Json.Array (_ :: _)) -> true | _ -> false);
+      check "changed destination survives retained sync"
+        (read_text (Filename.concat second_right "file.txt") = "created after Compare");
+
       (* 11. Close profile, delete profile, quit *)
       ignore
         (call_with_prompt_handler c "close_profile" (Json.Object [])

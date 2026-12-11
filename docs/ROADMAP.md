@@ -108,7 +108,9 @@ Goal: Eliminate syscall amplification, redundant hashing/I/O, algorithmic UI/IPC
 - [x] Avoid `NameMap.mapii` full-tree rebuild-and-discard on unchanged directories (`update.ml`)
   - Both directory scan paths start with the archived child map and replace entries as changes are found. A case-only rename replaces the stored key so the archive retains the filesystem spelling.
   - The Windows SSD benchmark on 2026-12-11 compared the intermediate patch-list implementation with direct updates. Both already reused unchanged maps. Warm comparison of 2,008 files took 251.4 ms with patch lists and 293.8 ms with direct updates. Comparison after 104 changes took 235.5 ms and 240.5 ms respectively. Both runs found the expected item counts and finished with zero transfer failures. One run per version leaves the timing difference unresolved.
-- [ ] Support multiple concurrent sessions in `Uiipc` so multi-pair GUI syncs reuse already-scanned sessions instead of double-scanning (`uiipc.ml`, `gui/src/SyncPresenter.cpp`)
+- [x] Support multiple concurrent sessions in `Uiipc` so multi-pair GUI syncs reuse already-scanned sessions instead of double-scanning (`uiipc.ml`, `gui/src/SyncPresenter.cpp`)
+
+  - On the Windows SSD, two local pairs with 256 new 4 KiB files each took a median 2.658 s with four scans and 2.480 s with two scans across three runs per sequence. Timing covers IPC Compare through Sync and excludes fixture setup.
 
 Run the benchmark with `opam exec -- dune exec test/bench.exe -- --dir C:\test`. Each run creates temporary replicas and an isolated archive under the selected directory. Use the same volume for comparisons.
 

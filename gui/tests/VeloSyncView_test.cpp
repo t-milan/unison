@@ -64,9 +64,10 @@ public:
         if (onOk) onOk(OpenProfileResult{name, "C:/L", "C:/R", "L", "R", false});
     }
     void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>&,
-                   std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
+                   std::function<void(OpenProfileResult)> onOk, ErrorFn, int, bool) override {
         if (onOk) onOk(OpenProfileResult{"", r1, r2, "L", "R", false});
     }
+    void selectSession(int, std::function<void()> onOk, ErrorFn) override { onOk(); }
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
     }

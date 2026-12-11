@@ -39,7 +39,8 @@ public:
     void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) override;
     void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override;
     void openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
-                   std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) override;
+                   std::function<void(OpenProfileResult)> onOk, ErrorFn onErr, int session = -1, bool keepSessions = false) override;
+    void selectSession(int session, std::function<void()> onOk, ErrorFn onErr) override;
     void closeProfile(std::function<void()> onOk, ErrorFn onErr) override;
     void scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, const ScanFilterParams& filter = {}) override;
     void setDirection(const std::vector<int>& indices, const std::string& direction,

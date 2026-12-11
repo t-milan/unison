@@ -811,10 +811,12 @@ void EngineProcess::openProfile(const std::string& name, std::function<void(Open
 }
 
 void EngineProcess::openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,
-                              std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) {
+                              std::function<void(OpenProfileResult)> onOk, ErrorFn onErr, int session, bool keepSessions) {
     json::Object params;
     params["root1"] = root1;
     params["root2"] = root2;
+    if (session >= 0) params["session"] = session;
+    if (keepSessions) params["keep_sessions"] = true;
     if (!prefs.empty()) {
         json::Array arr;
         for (const auto& s : prefs) arr.emplace_back(s);
@@ -833,6 +835,11 @@ void EngineProcess::openRoots(const std::string& root1, const std::string& root2
             if (cb) cb(std::move(out));
         },
         std::move(onErr));
+}
+
+void EngineProcess::selectSession(int session, std::function<void()> onOk, ErrorFn onErr) {
+    sendRequest("select_session", {{"session", session}},
+                [cb = std::move(onOk)](const json::Value&) { if (cb) cb(); }, std::move(onErr));
 }
 
 void EngineProcess::closeProfile(std::function<void()> onOk, ErrorFn onErr) {

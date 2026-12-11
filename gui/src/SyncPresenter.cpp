@@ -265,7 +265,10 @@ void SyncPresenter::wireViewCallbacks() {
     };
 
     view_.onSettingsChanged = [this](const SyncSettings& s) {
+        if (state_ != BusyState::Idle) return;
+        invalidateComparison();
         settings_ = s;
+        updateCapabilities();
         view_.setSettings(settings_);
         view_.setStatusText("Settings updated — click Compare to refresh.");
     };
@@ -336,6 +339,7 @@ void SyncPresenter::refreshConfigs(const std::string& selectName) {
 
 void SyncPresenter::newConfig() {
     if (state_ != BusyState::Idle) return;
+    invalidateComparison();
     activeConfig_.clear();
     activeLabel_.clear();
     pairs_                   = {FolderPair{"", ""}};
@@ -351,10 +355,7 @@ void SyncPresenter::newConfig() {
     prevDirBeforeSkip_.clear();
     multiPairOverrides_.clear();
     filters_.folderFilter.clear();
-    hasCompared_      = false;
-    hasScanResult_    = false;
     foundArchives_    = false;
-    activeEnginePair_ = -1;
 
     view_.setConfigurations(configs_, "");
     view_.setFolderPairs(pairs_);
@@ -369,6 +370,7 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
     if (state_ != BusyState::Idle || name.empty()) return;
     for (const auto& cfg : configs_) {
         if (cfg.name == name) {
+            invalidateComparison();
             activeConfig_ = cfg.name;
             activeLabel_  = cfg.label;
             pairs_        = cfg.pairs;
@@ -387,10 +389,7 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             prevDirBeforeSkip_.clear();
             multiPairOverrides_.clear();
             filters_.folderFilter.clear();
-            hasCompared_      = false;
-            hasScanResult_    = false;
             foundArchives_    = false;
-            activeEnginePair_ = -1;
 
             view_.setConfigurations(configs_, activeConfig_);
             view_.setFolderPairs(pairs_);
@@ -501,30 +500,25 @@ void SyncPresenter::addFolderPair() {
 
 void SyncPresenter::removeFolderPair(size_t pairIndex) {
     if (state_ != BusyState::Idle || pairs_.size() <= 1 || pairIndex >= pairs_.size()) return;
+    invalidateComparison();
     pairs_.erase(pairs_.begin() + static_cast<ptrdiff_t>(pairIndex));
-    hasCompared_      = false;
-    hasScanResult_    = false;
-    activeEnginePair_ = -1;
     view_.setFolderPairs(pairs_);
     updateCapabilities();
 }
 
 void SyncPresenter::swapFolderPair(size_t pairIndex) {
     if (state_ != BusyState::Idle || pairIndex >= pairs_.size()) return;
+    invalidateComparison();
     std::swap(pairs_[pairIndex].left, pairs_[pairIndex].right);
-    hasCompared_      = false;
-    hasScanResult_    = false;
-    activeEnginePair_ = -1;
     view_.setFolderPairs(pairs_);
     updateCapabilities();
 }
 
 void SyncPresenter::setFolderPath(size_t pairIndex, bool isRight, const std::string& path) {
-    if (pairIndex >= pairs_.size()) return;
+    if (state_ != BusyState::Idle || pairIndex >= pairs_.size()) return;
+    invalidateComparison();
     if (isRight) pairs_[pairIndex].right = path;
     else pairs_[pairIndex].left = path;
-    hasCompared_      = false;
-    activeEnginePair_ = -1;
     updateCapabilities();
 }
 
@@ -654,6 +648,7 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                     return;
                 }
                 state_ = BusyState::Idle;
+                invalidateComparison();
                 updateCapabilities();
                 view_.setStatusText("Compare failed: " + msg);
                 view_.showError("Compare Failed", msg);
@@ -667,21 +662,28 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
             return;
         }
         state_ = BusyState::Idle;
+        invalidateComparison();
         updateCapabilities();
         view_.setStatusText("Failed to open folders: " + msg);
         view_.showError("Open Folders Failed", msg);
     };
 
-    engine_.openRoots(fp.left, fp.right, prefs, std::move(onOpened), std::move(onOpenErr));
+    engine_.openRoots(fp.left, fp.right, prefs, std::move(onOpened), std::move(onOpenErr),
+                      singlePair ? -1 : static_cast<int>(pairIdx), stepIdx > 0);
+}
+
+void SyncPresenter::invalidateComparison() {
+    engine_.closeProfile(nullptr, nullptr);
+    hasCompared_ = false;
+    hasScanResult_ = false;
+    activeEnginePair_ = -1;
 }
 
 void SyncPresenter::cancelCompare() {
+    invalidateComparison();
     state_                 = BusyState::Idle;
     compareAbortRequested_ = false;
-    hasCompared_           = false;
-    hasScanResult_         = false;
     foundArchives_         = false;
-    activeEnginePair_      = -1;
     allItems_.clear();
     equalItems_.clear();
     equalCount_ = 0;
@@ -740,7 +742,7 @@ void SyncPresenter::runSync() {
         return;
     }
 
-    // Multi-pair sequential sync: re-open each pair, scan, apply overrides, and sync.
+    // Select the original scans so item indices and direction choices stay paired.
     syncPairStep(0, std::move(vp), SyncResult{});
 }
 
@@ -750,80 +752,65 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         return;
     }
     const size_t pairIdx = validPairIndices[stepIdx];
-    const FolderPair& fp = pairs_[pairIdx];
-    const auto prefs     = buildPrefsList(fp);
-
-    engine_.openRoots(
-        fp.left, fp.right, prefs,
-        [this, stepIdx, pairIdx, validPairIndices, accum](OpenProfileResult) mutable {
+    std::map<std::string, std::vector<int>> overrides;
+    bool hasItems = false;
+    for (const auto& item : allItems_) {
+        if (item.pairIndex != static_cast<int>(pairIdx)) continue;
+        hasItems = true;
+        auto it = multiPairOverrides_.find({item.pairIndex, item.path});
+        if (it != multiPairOverrides_.end()) overrides[it->second].push_back(item.index);
+    }
+    if (!hasItems) {
+        syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
+        return;
+    }
+    auto fail = [this](const std::string&, const std::string& msg) {
+        invalidateComparison();
+        state_ = BusyState::Idle;
+        view_.setProgress(0.0, false);
+        view_.setStatusText("Synchronization failed: " + msg);
+        updateCapabilities();
+        view_.showError("Synchronization Failed", msg);
+    };
+    auto sync = [this, stepIdx, validPairIndices, accum, fail]() {
+        engine_.sync(!settings_.confirmBigDeletes,
+            [this, stepIdx, validPairIndices, accum](SyncResult r) mutable {
+                accum.transferred += r.transferred;
+                accum.skipped += r.skipped;
+                accum.notStarted += r.notStarted;
+                accum.aborted = r.aborted;
+                accum.exitCode = std::max(accum.exitCode, r.exitCode);
+                accum.failed.insert(accum.failed.end(), r.failed.begin(), r.failed.end());
+                accum.partial.insert(accum.partial.end(), r.partial.begin(), r.partial.end());
+                syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
+            }, fail);
+    };
+    engine_.selectSession(static_cast<int>(pairIdx),
+        [this, pairIdx, overrides, sync, fail]() {
             activeEnginePair_ = static_cast<int>(pairIdx);
-            engine_.scan(
-                [this, stepIdx, pairIdx, validPairIndices, accum](ScanResult res) mutable {
-                    // Re-apply any per-item overrides recorded for this pair before syncing
-                    std::map<std::string, std::vector<int>> dirBuckets;
-                    for (const auto& item : res.items) {
-                        auto it = multiPairOverrides_.find({static_cast<int>(pairIdx), item.path});
-                        if (it != multiPairOverrides_.end()) {
-                            dirBuckets[it->second].push_back(item.index);
+            if (overrides.empty()) {
+                sync();
+                return;
+            }
+            auto remaining = std::make_shared<size_t>(overrides.size());
+            for (const auto& [direction, indices] : overrides) {
+                engine_.setDirection(indices, direction,
+                    [remaining, sync](DirectionResult) {
+                        if (*remaining && --*remaining == 0) sync();
+                    },
+                    [remaining, fail](const std::string& code, const std::string& msg) {
+                        if (*remaining) {
+                            *remaining = 0;
+                            fail(code, msg);
                         }
-                    }
-                    auto doPairSync = [this, stepIdx, validPairIndices, accum]() mutable {
-                        engine_.sync(
-                            !settings_.confirmBigDeletes,
-                            [this, stepIdx, validPairIndices, accum](SyncResult r) mutable {
-                                accum.transferred += r.transferred;
-                                accum.skipped += r.skipped;
-                                accum.notStarted += r.notStarted;
-                                accum.aborted = accum.aborted || r.aborted;
-                                accum.exitCode = std::max(accum.exitCode, r.exitCode);
-                                accum.failed.insert(accum.failed.end(), r.failed.begin(), r.failed.end());
-                                accum.partial.insert(accum.partial.end(), r.partial.begin(), r.partial.end());
-                                syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
-                            },
-                            [this](const std::string&, const std::string& msg) {
-                                state_ = BusyState::Idle;
-                                view_.setProgress(0.0, false);
-                                view_.setStatusText("Synchronization failed: " + msg);
-                                updateCapabilities();
-                                view_.showError("Synchronization Failed", msg);
-                            });
-                    };
-
-                    if (dirBuckets.empty()) {
-                        doPairSync();
-                        return;
-                    }
-                    // Apply each direction override bucket sequentially before syncing
-                    auto remaining = std::make_shared<size_t>(dirBuckets.size());
-                    for (auto& [dir, idxs] : dirBuckets) {
-                        engine_.setDirection(
-                            idxs, dir,
-                            [remaining, doPairSync](DirectionResult) mutable {
-                                if (--(*remaining) == 0) doPairSync();
-                            },
-                            [remaining, doPairSync](const std::string&, const std::string&) mutable {
-                                if (--(*remaining) == 0) doPairSync();
-                            });
-                    }
-                },
-                [this](const std::string&, const std::string& msg) {
-                    state_ = BusyState::Idle;
-                    view_.setProgress(0.0, false);
-                    view_.showError("Synchronization Scan Failed", msg);
-                    updateCapabilities();
-                },
-                settings_.toScanFilter());
-        },
-        [this](const std::string&, const std::string& msg) {
-            state_ = BusyState::Idle;
-            view_.setProgress(0.0, false);
-            view_.showError("Synchronization Open Failed", msg);
-            updateCapabilities();
-        });
+                    });
+            }
+        }, fail);
 }
 
 void SyncPresenter::finishSync(const SyncResult& res) {
     state_            = BusyState::Idle;
+    engine_.closeProfile(nullptr, nullptr);
     hasCompared_      = false;
     activeEnginePair_ = -1;
     view_.setProgress(res.aborted ? 0.0 : 1.0, !res.aborted);
@@ -1012,6 +999,7 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
                 view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote + " — " +
                                     formatSummaryBanner());
             } else {
+                invalidateComparison();
                 view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote +
                                     " — click Compare to refresh.");
             }

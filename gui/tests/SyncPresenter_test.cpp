@@ -104,11 +104,12 @@ public:
     }
 
     void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>& prefs,
-                   std::function<void(OpenProfileResult)> onOk, ErrorFn) override {
+                   std::function<void(OpenProfileResult)> onOk, ErrorFn, int, bool) override {
         lastOpenPrefs = prefs;
         if (onOk) onOk(OpenProfileResult{"", r1, r2, "left", "right", false});
     }
 
+    void selectSession(int, std::function<void()> onOk, ErrorFn) override { onOk(); }
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
     }
@@ -404,6 +405,12 @@ int main() {
     view.onSaveConfig();
     check("saveConfig persisted multi-pair configuration",
           engine.saveCalls == 1 && engine.profiles[0].pairs.size() == 2);
+    const int scansBeforePairs = engine.scanCalls;
+    const int syncsBeforePairs = engine.syncCalls;
+    view.onCompare();
+    view.onSync();
+    check("two-pair Compare and Sync scan once per pair",
+          engine.scanCalls == scansBeforePairs + 2 && engine.syncCalls == syncsBeforePairs + 2);
     view.onRemoveFolderPair(1);
     check("removed second folder pair", view.pairs.size() == 1);
 

@@ -51,6 +51,7 @@ private:
     void runCompare();
     void comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices);
     void finishCompare(bool anyEqualUpdates);
+    void invalidateComparison();
     void cancelCompare();
 
     void runSync();

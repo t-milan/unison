@@ -47,11 +47,12 @@ let rawRoots () = List.rev (Prefs.read rawroots)
 
 module State = struct
   type t = {
+    mutable rootsInitialized : bool;
     mutable theroots : Common.root list;
     mutable parsedClrootCache : (string list * Clroot.clroot list) list;
   }
 
-  let create () = { theroots = []; parsedClrootCache = [] }
+  let create () = { rootsInitialized = false; theroots = []; parsedClrootCache = [] }
   let key : t Domain.DLS.key = Domain.DLS.new_key create
   let current () = Domain.DLS.get key
 
@@ -60,10 +61,17 @@ module State = struct
     Domain.DLS.set key st;
     Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
 
-  let reset st =
+  let clear_roots st =
     st.theroots <- [];
     st.parsedClrootCache <- []
+
+  let reset st =
+    clear_roots st;
+    st.rootsInitialized <- false
 end
+
+let rootsInitialized () = (State.current ()).rootsInitialized
+let setRootsInitialized value = (State.current ()).rootsInitialized <- value
 
 let parsedClRawRoots () =
   let st = State.current () in
@@ -85,7 +93,7 @@ let rawRootPair () =
     [r1; r2] -> (r1, r2)
   | roots    -> raise (wrongNumRootsExn roots)
 
-let uninstallRoots () = State.reset (State.current ())
+let uninstallRoots () = State.clear_roots (State.current ())
 
 open Lwt
 let installRoots termInteract =
