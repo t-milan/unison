@@ -79,6 +79,10 @@ external stat_impl : string -> bool -> Unix.LargeFile.stats = "win_stat"
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
 
+external set_times_perm :
+  string -> float -> float -> int -> Unix.LargeFile.stats option
+  = "win_set_times_perm"
+
 let rename f1 f2 =
   let rename_with_readonly_fix () =
     (* If the target exists and is a read-only file/symlink then the rename

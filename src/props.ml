@@ -46,6 +46,7 @@ module Perm : sig
   val dirDefault : t
   val extract : t -> int
   val set : Fspath.t -> [`Set | `Update] -> t -> unit
+  val chmodArg : [`Set | `Update] -> t -> int option
   val check : Fspath.t -> Path.local -> Unix.LargeFile.stats -> t -> unit
   val validatePrefs : unit -> unit
   val permMask : int Prefs.t
@@ -210,6 +211,11 @@ let dontChmod =
 let validatePrefs () =
   if Prefs.read dontChmod && (Prefs.read permMask <> 0) then raise (Util.Fatal
     "If the 'dontchmod' preference is set, the 'perms' preference should be 0")
+
+(* The mode [set] would pass to chmod, if it calls chmod at all. *)
+let chmodArg kind (fp, mask) =
+  if (mask <> 0 || kind = `Set) && (not (Prefs.read dontChmod)) then Some fp
+  else None
 
 let set abspath kind (fp, mask) =
   (* BCP: removed "|| kind <> `Update" on 10/2005, but reinserted it on 11/2008.
@@ -451,6 +457,7 @@ module Time : sig
   val extract : t -> float
   val sync : bool Prefs.t
   val replace : t -> float -> t
+  val utimesArgs : t -> (float * float) option
   val check : Fspath.t -> Path.local -> Unix.LargeFile.stats -> t -> unit
 end = struct
 
@@ -530,6 +537,12 @@ let toString t = Util.time2string (extract t)
 let syncedPartsToString t = match t with
   Synced _    -> Format.sprintf "%s (%f)" (toString t) (extract t)
 | NotSynced _ -> ""
+
+(* The (atime, mtime) [set] would pass to utimes, if it calls it at all. *)
+let utimesArgs t =
+  match t with
+    Synced v -> Some ((if v = 0. then 1e-12 else v), v)
+  | _ -> None
 
 (* FIX: Probably there should be a check here that prevents us from ever     *)
 (* setting a file's modtime into the future.                                 *)
@@ -1450,17 +1463,31 @@ let getWithRess stats osXinfo =
     typeCreator = TypeCreator.get stats osXinfo;
   }
 
-let set fspath path kind p =
+(* Returns the file's [lstat] after setting the time and permissions when the
+   platform can provide it without another path lookup (see
+   [Fs.set_times_perm]); the caller must stat the file itself otherwise. *)
+let setWithStats fspath path kind p =
   let abspath = Fspath.concat fspath path in
   Uid.set abspath p.uid;
   Gid.set abspath p.gid;
   TypeCreator.set fspath path p.typeCreator;
   Xattr.set abspath p.xattr;
-  Time.set abspath p.time;
-  Perm.set abspath kind p.perm;
+  let times = Time.utimesArgs p.time and perm = Perm.chmodArg kind p.perm in
+  let stats =
+    if times = None && perm = None then None else
+    let atime, mtime = Option.value times ~default:(Float.nan, Float.nan) in
+    Fs.set_times_perm abspath atime mtime (Option.value perm ~default:(-1))
+  in
+  if stats = None then begin
+    Time.set abspath p.time;
+    Perm.set abspath kind p.perm
+  end;
   (* ACLs must always be set after chmod,
    * otherwise chmod may replace the ACL. *)
-  ACL.set abspath p.acl
+  ACL.set abspath p.acl;
+  stats
+
+let set fspath path kind p = ignore (setWithStats fspath path kind p)
 
 (* Paranoid checks *)
 let check fspath path stats p =

@@ -16,6 +16,10 @@
 (executable
  (name bench)
  (modules bench)
+ (foreign_stubs
+  (language c)
+  (flags :standard -Wall -Wextra -Wno-unused-parameter)
+  (names bench_stubs))
  (libraries unison_lib lwt lwt.unix re unix))
 
 (rule

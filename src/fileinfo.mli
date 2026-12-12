@@ -20,9 +20,16 @@ val getType : bool (* fromRoot *) -> Fspath.t -> Path.local -> typ
 val getBasic : bool (* fromRoot *) -> Fspath.t -> Path.local -> basic
 val getBasicWithRess : bool (* fromRoot *) -> Fspath.t -> Path.local -> bress
 val get : ?archProps:Props.t -> bool (* fromRoot *) -> Fspath.t -> Path.local -> t
+val getBasicFromStats : Fspath.t -> Path.local -> Unix.LargeFile.stats -> basic
 val set : Fspath.t -> Path.local ->
           [`Set of Props.basic | `Copy of Path.local | `Update of Props.t] ->
           Props.x -> unit
+(* Like [set], also returning the [lstat] result the properties were
+   checked against *)
+val setWithStats :
+  Fspath.t -> Path.local ->
+  [`Set of Props.basic | `Copy of Path.local | `Update of Props.t] ->
+  Props.x -> Unix.LargeFile.stats
 
 (* IF THIS CHANGES, MAKE SURE TO INCREMENT THE ARCHIVE VERSION NUMBER!       *)
 type stamp =

@@ -34,6 +34,8 @@ let chmod f mode = System.chmod (path f) mode
 
 let utimes f t1 t2 = System.utimes (path f) t1 t2
 
+let set_times_perm f t1 t2 perm = System.set_times_perm (path f) t1 t2 perm
+
 let unlink f = System.unlink (path f)
 
 let rmdir f = System.rmdir (path f)

@@ -1,13 +1,57 @@
 (* Unison performance benchmark suite (test/bench.ml)
-   Run via: opam exec -- dune exec test/bench.exe -- [--dir <path>] *)
 
-let now () = Unix.gettimeofday ()
+   Usage:
+     dune exec test/bench.exe -- [options]
+     dune exec test/bench.exe -- --compare BASE.jsonl NEW.jsonl
+
+   Options:
+     --dir PATH        Benchmark source and destination replicas on PATH.
+                       Repeat for several volumes, e.g. C:\test (SSD),
+                       D:\test (HDD) and E:\test (USB HDD). Storage
+                       suites only run where --dir or --pair says.
+     --pair SRC DST    Benchmark syncing from replica on SRC to replica on DST
+                       (e.g. SSD -> USB HDD). Repeatable.
+     --reps N          Repetitions per measurement (default 3).
+     --cache MODE      warm | cold | both (default both).
+     --suites LIST     Comma-separated: micro,hash,small,large (default all).
+     --scale F         Multiply fixture sizes by F (default 1.0: 2,000 small
+                       files, 4 x 16 MiB, 64 MiB hash file).
+     --out FILE        Append results as JSON lines to FILE.
+     --label TEXT      Free-form label stored with the results.
+     --home DIR        Where the isolated archive directory is created
+                       (default: system temp directory).
+     --keep-fixtures   Build source fixtures once as PATH/fixture_* and
+                       reuse them in later runs. On a spinning disk, where
+                       files land on the platter dominates cold timings;
+                       comparing two builds over the same fixture removes
+                       that noise.
+
+   Cache modes:
+     warm   Dirty pages are flushed before each timed phase so that background
+            writeback does not overlap a measurement; data stays cached.
+     cold   Before each timed phase every fixture file is flushed and purged
+            from the OS file cache. Without elevation only file data is
+            purged ("cold-file"); NTFS metadata stays cached. Run elevated
+            (Windows) or as root (Linux) to also drop metadata
+            ("cold-system").
+
+   Each sync phase is reported twice: "<phase>" is the time until Unison
+   returns, "<phase>+flush" adds the time to write the copied data to the
+   device. *)
+
+external bench_now : unit -> float = "bench_now"
+external flush_file : string -> bool = "bench_flush_file"
+external purge_file : string -> bool = "bench_purge_file"
+external purge_system : unit -> bool = "bench_purge_system"
+external volume_info : string -> string = "bench_volume_info"
 
 let time_it f =
-  let t0 = now () in
+  let t0 = bench_now () in
   let r = f () in
-  let dt = now () -. t0 in
-  (r, dt)
+  (r, bench_now () -. t0)
+
+(* ------------------------------------------------------------------ *)
+(* Filesystem helpers                                                   *)
 
 let rec rm_rf path =
   match Unix.lstat path with
@@ -36,68 +80,209 @@ let rec mkdir_p path =
     try Unix.mkdir path 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
   end
 
-let write_file_bytes path len seed =
+(* Apply [on_file] to every regular file and [on_dir] to every directory
+   (children first) under [root]. *)
+let rec walk ~on_file ~on_dir root =
+  match Unix.lstat root with
+  | exception Unix.Unix_error _ -> ()
+  | st -> (
+      match st.Unix.st_kind with
+      | Unix.S_DIR ->
+          let dh = Unix.opendir root in
+          let names = ref [] in
+          (try
+             while true do
+               match Unix.readdir dh with
+               | "." | ".." -> ()
+               | n -> names := n :: !names
+             done
+           with End_of_file -> ());
+          Unix.closedir dh;
+          List.iter
+            (fun n -> walk ~on_file ~on_dir (Filename.concat root n))
+            (List.rev !names);
+          on_dir root
+      | Unix.S_REG -> on_file root
+      | _ -> ())
+
+let fill_pattern buf seed =
+  (* Cheap xorshift fill: incompressible enough that no layer can shortcut
+     it, and different for every seed. *)
+  let x = ref (Int64.of_int ((seed * 2654435761) lor 1)) in
+  let n = Bytes.length buf in
+  let i = ref 0 in
+  while !i + 8 <= n do
+    x := Int64.logxor !x (Int64.shift_left !x 13);
+    x := Int64.logxor !x (Int64.shift_right_logical !x 7);
+    x := Int64.logxor !x (Int64.shift_left !x 17);
+    Bytes.set_int64_le buf !i !x;
+    i := !i + 8
+  done
+
+let chunk = Bytes.create (1024 * 1024)
+
+(* Fixture mtimes are set explicitly: Unison treats mtimes within ~2 s as
+   equal (FAT tolerance), so rewrites must be given clearly distinct times. *)
+let write_file path len seed ~mtime =
   let oc = open_out_bin path in
-  let chunk = Bytes.create 65536 in
-  for i = 0 to Bytes.length chunk - 1 do
-    Bytes.set chunk i (Char.chr ((i + seed) land 0xff))
-  done;
-  let rem = ref len in
+  let rem = ref len and k = ref 0 in
   while !rem > 0 do
+    fill_pattern chunk (seed + (!k * 7919));
     let n = min !rem (Bytes.length chunk) in
     output oc chunk 0 n;
-    rem := !rem - n
+    rem := !rem - n;
+    incr k
   done;
   close_out oc;
-  let past = now () -. 10.0 in
-  Unix.utimes path past past
+  Unix.utimes path mtime mtime
 
-let bench_blake3_mem () =
+let fixture_time = Unix.gettimeofday () -. 86400.
+let modified_time rep = fixture_time +. (float rep *. 10.)
+
+(* ------------------------------------------------------------------ *)
+(* Cache control                                                        *)
+
+type cache = Warm | Cold
+
+let system_purge_available = lazy (purge_system ())
+
+let cache_name = function
+  | Warm -> "warm"
+  | Cold -> if Lazy.force system_purge_available then "cold-system" else "cold-file"
+
+let flush_tree root =
+  walk ~on_file:(fun p -> ignore (flush_file p)) ~on_dir:(fun _ -> ()) root
+
+(* Bring [roots] to the state required by [cache] before a timed phase. *)
+let settle cache roots =
+  match cache with
+  | Warm -> List.iter flush_tree roots
+  | Cold ->
+      List.iter
+        (walk
+           ~on_file:(fun p -> ignore (flush_file p); ignore (purge_file p))
+           ~on_dir:(fun p -> ignore (purge_file p)))
+        roots;
+      if Lazy.force system_purge_available then ignore (purge_system ())
+
+(* ------------------------------------------------------------------ *)
+(* Results                                                              *)
+
+type result = {
+  target : string;
+  media : string;
+  cache_mode : string;
+  suite : string;
+  bench : string;
+  samples : float list; (* milliseconds *)
+  extra : (string * Json.t) list;
+}
+
+let median l =
+  let a = Array.of_list l in
+  Array.sort compare a;
+  let n = Array.length a in
+  if n = 0 then nan
+  else if n mod 2 = 1 then a.(n / 2)
+  else (a.((n / 2) - 1) +. a.(n / 2)) /. 2.
+
+let list_min = List.fold_left min infinity
+let list_max = List.fold_left max neg_infinity
+
+let meta_label = ref ""
+let meta_commit = ref "unknown"
+let out_file = ref None
+
+let git_commit () =
+  let read cmd =
+    try
+      let ic = Unix.open_process_in cmd in
+      let l = try input_line ic with End_of_file -> "" in
+      let rest = try ignore (input_line ic); true with End_of_file -> false in
+      ignore (Unix.close_process_in ic);
+      (String.trim l, rest || l <> "")
+    with _ -> ("", false)
+  in
+  match read "git rev-parse --short HEAD" with
+  | "", _ -> "unknown"
+  | c, _ ->
+      let _, dirty = read "git status --porcelain --untracked-files=no" in
+      if dirty then c ^ "+dirty" else c
+
+let extra_to_string extra =
+  String.concat "  "
+    (List.map
+       (fun (k, v) ->
+         match v with
+         | Json.String s -> k ^ "=" ^ s
+         | Json.Int n -> k ^ "=" ^ Int64.to_string n
+         | Json.Float f -> Printf.sprintf "%s=%.1f" k f
+         | v -> k ^ "=" ^ Json.to_string v)
+       extra)
+
+let report r =
+  let med = median r.samples in
+  Printf.printf "  %-6s %-24s %-11s %9.1f ms  [min %9.1f  max %9.1f]  %s\n%!"
+    r.suite r.bench r.cache_mode med (list_min r.samples) (list_max r.samples)
+    (extra_to_string r.extra);
+  match !out_file with
+  | None -> ()
+  | Some f ->
+      let j =
+        Json.Object
+          ([ ("label", Json.String !meta_label);
+             ("commit", Json.String !meta_commit);
+             ("time", Json.Float (Unix.time ()));
+             ("target", Json.String r.target);
+             ("media", Json.String r.media);
+             ("cache", Json.String r.cache_mode);
+             ("suite", Json.String r.suite);
+             ("bench", Json.String r.bench);
+             ("samples_ms", Json.Array (List.map (fun s -> Json.Float s) r.samples));
+             ("median_ms", Json.Float med) ]
+          @ if r.extra = [] then [] else [ ("extra", Json.Object r.extra) ])
+      in
+      let oc = open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f in
+      output_string oc (Json.to_string j);
+      output_char oc '\n';
+      close_out oc
+
+(* Collects samples for several named phases across repetitions, keeping
+   the order in which phases were first seen. *)
+module Phases = struct
+  type t = { mutable order : string list; tbl : (string, float list ref) Hashtbl.t;
+             extra : (string, (string * Json.t) list) Hashtbl.t }
+
+  let create () = { order = []; tbl = Hashtbl.create 8; extra = Hashtbl.create 8 }
+
+  let add t ?(extra = []) name secs =
+    (match Hashtbl.find_opt t.tbl name with
+     | Some r -> r := (secs *. 1000.) :: !r
+     | None ->
+         t.order <- t.order @ [ name ];
+         Hashtbl.add t.tbl name (ref [ secs *. 1000. ]));
+    if extra <> [] then Hashtbl.replace t.extra name extra
+
+  let report t ~target ~media ~cache_mode ~suite =
+    List.iter
+      (fun name ->
+        report
+          { target; media; cache_mode; suite; bench = name;
+            samples = List.rev !(Hashtbl.find t.tbl name);
+            extra = Option.value ~default:[] (Hashtbl.find_opt t.extra name) })
+      t.order
+end
+
+(* ------------------------------------------------------------------ *)
+(* Micro benchmarks (CPU only, no storage)                              *)
+
+let bench_micro reps =
+  let ph = Phases.create () in
   let mb = 64 in
   let len = mb * 1024 * 1024 in
   let buf = Bytes.create len in
-  for i = 0 to (len / 4096) - 1 do
-    Bytes.set buf (i * 4096) (Char.chr (i land 0xff))
-  done;
-  (* Warmup *)
+  fill_pattern buf 1;
   ignore (Blake3.subbytes buf 0 (1024 * 1024));
-  let digest, dt = time_it (fun () -> Blake3.bytes buf) in
-  let mb_s = float mb /. dt in
-  Printf.printf "  [BLAKE3 mem 64 MiB]          %7.1f ms  (%7.1f MiB/s)  [%s...]\n%!"
-    (dt *. 1000.) mb_s (String.sub (Blake3.to_hex digest) 0 12)
-
-let bench_blake3_files base =
-  let dir = Filename.concat base "b3_files" in
-  mkdir_p dir;
-  let big = Filename.concat dir "big64m.bin" in
-  write_file_bytes big (64 * 1024 * 1024) 7;
-  let fsp = Fspath.canonize (Some dir) in
-  let _, dt_big =
-    time_it (fun () -> Fingerprint.file fsp (Path.fromString "big64m.bin"))
-  in
-  Printf.printf "  [BLAKE3 file 64 MiB]         %7.1f ms  (%7.1f MiB/s)\n%!"
-    (dt_big *. 1000.) (64. /. dt_big);
-
-  let small_dir = Filename.concat dir "small" in
-  mkdir_p small_dir;
-  let n_small = 2000 in
-  for i = 0 to n_small - 1 do
-    write_file_bytes (Filename.concat small_dir (Printf.sprintf "f_%04d.dat" i)) 4096 i
-  done;
-  let fsp_s = Fspath.canonize (Some small_dir) in
-  let _, dt_small =
-    time_it (fun () ->
-      for i = 0 to n_small - 1 do
-        ignore
-          (Fingerprint.file fsp_s
-             (Path.fromString (Printf.sprintf "f_%04d.dat" i)))
-      done)
-  in
-  Printf.printf "  [BLAKE3 2000 x 4 KiB files]  %7.1f ms  (%7.0f files/s)\n%!"
-    (dt_small *. 1000.) (float n_small /. dt_small)
-
-let bench_umarshal () =
-  (* 1. Recursive tree mimicking a 40,000-entry archive *)
   let module M = struct
     type node =
       | File of string * int64 * int64 * string
@@ -116,173 +301,398 @@ let bench_umarshal () =
               | I22 (a, ks) -> Dir (a, ks)))
   end in
   let dig = String.make 32 '\xab' in
-  let dirs =
-    List.init 200 (fun d ->
-        let kids =
-          List.init 200 (fun f ->
-              let nm = Printf.sprintf "file_%03d.txt" f in
-              (nm, M.File (nm, Int64.of_int (f * 1024), 1700000000L, dig)))
-        in
-        let dnm = Printf.sprintf "dir_%03d" d in
-        (dnm, M.Dir (dnm, kids)))
+  let tree =
+    M.Dir
+      ( "root",
+        List.init 200 (fun d ->
+            let dnm = Printf.sprintf "dir_%03d" d in
+            ( dnm,
+              M.Dir
+                ( dnm,
+                  List.init 200 (fun f ->
+                      let nm = Printf.sprintf "file_%03d.txt" f in
+                      (nm, M.File (nm, Int64.of_int (f * 1024), 1700000000L, dig))) ) )) )
   in
-  let tree = M.Dir ("root", dirs) in
-  let s, dt_ser = time_it (fun () -> Umarshal.to_string M.mnode tree) in
-  let _, dt_deser = time_it (fun () -> Umarshal.from_string M.mnode s 0) in
-  Printf.printf
-    "  [Umarshal tree 40k nodes]    ser %6.1f ms | deser %6.1f ms  (%.2f MiB)\n%!"
-    (dt_ser *. 1000.) (dt_deser *. 1000.)
-    (float (String.length s) /. (1024. *. 1024.));
-
-  (* 2. int32bigarray (100k rsync weak checksums) *)
   let n = 100_000 in
   let ba = Bigarray.Array1.create Bigarray.int32 Bigarray.c_layout n in
   for i = 0 to n - 1 do
     Bigarray.Array1.set ba i (Int32.of_int (i * 2654435761))
   done;
-  let enc, dt_ba_ser =
-    time_it (fun () -> Umarshal.marshal_to_bytearray Umarshal.int32bigarray ba)
-  in
-  let _, dt_ba_deser =
-    time_it (fun () ->
-        Umarshal.unmarshal_from_bytearray Umarshal.int32bigarray enc 0)
-  in
-  Printf.printf
-    "  [Umarshal int32ba 100k]      ser %6.1f ms | deser %6.1f ms\n%!"
-    (dt_ba_ser *. 1000.) (dt_ba_deser *. 1000.)
-
-let bench_sync_e2e base =
-  let r1 = Filename.concat base "root1" in
-  let r2 = Filename.concat base "root2" in
-  mkdir_p r1;
-  mkdir_p r2;
-  (* 100 dirs x 20 files (4 KiB) + 8 x 8 MiB files = 64 MiB + 8 MiB *)
-  for d = 0 to 99 do
-    let sub = Filename.concat r1 (Printf.sprintf "sub_%03d" d) in
-    mkdir_p sub;
-    for f = 0 to 19 do
-      write_file_bytes
-        (Filename.concat sub (Printf.sprintf "item_%02d.dat" f))
-        4096 ((d * 31) + f)
-    done
+  for _ = 1 to reps do
+    let _, dt = time_it (fun () -> Blake3.bytes buf) in
+    Phases.add ph "blake3-mem-64MiB" dt
+      ~extra:[ ("MiB/s", Json.Float (float mb /. dt)) ];
+    let s, dt = time_it (fun () -> Umarshal.to_string M.mnode tree) in
+    Phases.add ph "umarshal-tree40k-ser" dt
+      ~extra:[ ("MiB", Json.Float (float (String.length s) /. 1048576.)) ];
+    let _, dt = time_it (fun () -> Umarshal.from_string M.mnode s 0) in
+    Phases.add ph "umarshal-tree40k-deser" dt;
+    let enc, dt =
+      time_it (fun () -> Umarshal.marshal_to_bytearray Umarshal.int32bigarray ba)
+    in
+    Phases.add ph "umarshal-int32ba-ser" dt;
+    let _, dt =
+      time_it (fun () -> Umarshal.unmarshal_from_bytearray Umarshal.int32bigarray enc 0)
+    in
+    Phases.add ph "umarshal-int32ba-deser" dt
   done;
-  let big_dir = Filename.concat r1 "big" in
-  mkdir_p big_dir;
-  for i = 0 to 7 do
-    write_file_bytes
-      (Filename.concat big_dir (Printf.sprintf "blob_%d.bin" i))
-      (8 * 1024 * 1024) (i + 100)
-  done;
+  Printf.printf "\n== cpu ==\n%!";
+  Phases.report ph ~target:"cpu" ~media:"cpu" ~cache_mode:"-" ~suite:"micro"
 
-  let ctx = Context.create () in
-  Context.with_context ctx (fun () ->
-      Uicommon.Session.open_roots
-        ~prefs:[ "batch = true"; "auto = true"; "terse = true"; "log = false"; "times = true" ]
-        r1 r2;
+(* ------------------------------------------------------------------ *)
+(* Storage targets                                                      *)
 
-      (* 1. Cold compare *)
-      let scan1, dt_cold =
-        time_it (fun () ->
-            Uicommon.Session.scan ~displayWaitMessage:(fun () -> ()) ())
-      in
-      Printf.printf
-        "  [E2E Cold Compare (2008 f)]  %7.1f ms  (%d recon items)\n%!"
-        (dt_cold *. 1000.) (List.length scan1.items);
+type target = {
+  name : string;
+  src_base : string; (* the source directory given on the command line *)
+  src_root : string; (* run directory on the source volume *)
+  dst_root : string; (* run directory on the destination volume *)
+  media : string;
+}
 
-      (* 2. Initial full sync (64+8 MiB + 2000 files) *)
-      let prop1, dt_sync1 =
-        time_it (fun () ->
-            Uicommon.Session.propagate ~commit_archive:true scan1.items)
-      in
-      Printf.printf
-        "  [E2E Initial Sync (72 MiB)]  %7.1f ms  (transferred=%d, failed=%d)\n%!"
-        (dt_sync1 *. 1000.) prop1.transferred (List.length prop1.failed_paths);
+let scale = ref 1.0
+let keep_fixtures = ref false
 
-      (* 3. Warm 0-change compare *)
-      let scan2, dt_warm =
-        time_it (fun () ->
-            Uicommon.Session.scan ~displayWaitMessage:(fun () -> ()) ())
-      in
-      Printf.printf
-        "  [E2E Warm Compare (0 chg)]   %7.1f ms  (%d recon items)\n%!"
-        (dt_warm *. 1000.) (List.length scan2.items);
+(* A source fixture directory: kept and reused across runs with
+   --keep-fixtures, otherwise private to this run. Returns the directory and
+   whether it still needs building. A marker beside the directory records a
+   completed build. *)
+let fixture_dir t name =
+  if !keep_fixtures then begin
+    let dir = Filename.concat t.src_base (Printf.sprintf "fixture_%s_x%g" name !scale) in
+    let marker = dir ^ ".complete" in
+    if Sys.file_exists marker then (dir, false)
+    else begin
+      rm_rf dir;
+      mkdir_p dir;
+      (dir, true)
+    end
+  end else begin
+    let dir = Filename.concat t.src_root name in
+    mkdir_p dir;
+    (dir, true)
+  end
 
-      (* 4. Modify 100 small files + 4 x 8 MiB files, compare + sync *)
-      for d = 0 to 99 do
-        let p =
-          Filename.concat
-            (Filename.concat r1 (Printf.sprintf "sub_%03d" d))
-            "item_00.dat"
+let fixture_built dir =
+  if !keep_fixtures then close_out (open_out (dir ^ ".complete"))
+
+let fixture_done dir = if not !keep_fixtures then rm_rf dir
+let scaled n = max 1 (int_of_float (Float.round (float n *. !scale)))
+
+(* Fingerprinting straight from the device: one large file and many small
+   ones, on the source volume. *)
+let bench_hash t caches reps =
+  let dir, needs_build = fixture_dir t "hash" in
+  let big_mb = scaled 64 in
+  let small_dir = Filename.concat dir "small" in
+  let n_small = scaled 500 in
+  if needs_build then begin
+    write_file (Filename.concat dir "big.bin") (big_mb * 1024 * 1024) 7 ~mtime:fixture_time;
+    mkdir_p small_dir;
+    for i = 0 to n_small - 1 do
+      write_file (Filename.concat small_dir (Printf.sprintf "f_%05d.dat" i)) 4096 i ~mtime:fixture_time
+    done;
+    fixture_built dir
+  end;
+  let fsp = Fspath.canonize (Some dir) in
+  let fsp_s = Fspath.canonize (Some small_dir) in
+  List.iter
+    (fun cache ->
+      let ph = Phases.create () in
+      for _ = 1 to reps do
+        settle cache [ dir ];
+        let _, dt = time_it (fun () -> Fingerprint.file fsp (Path.fromString "big.bin")) in
+        Phases.add ph (Printf.sprintf "hash-%dMiB" big_mb) dt
+          ~extra:[ ("MiB/s", Json.Float (float big_mb /. dt)) ];
+        settle cache [ dir ];
+        let _, dt =
+          time_it (fun () ->
+              for i = 0 to n_small - 1 do
+                ignore
+                  (Fingerprint.file fsp_s (Path.fromString (Printf.sprintf "f_%05d.dat" i)))
+              done)
         in
-        write_file_bytes p 4096 (d + 999);
-        let t = now () -. 5.0 in
-        Unix.utimes p t t
+        Phases.add ph (Printf.sprintf "hash-%dx4KiB" n_small) dt
+          ~extra:[ ("files/s", Json.Float (float n_small /. dt)) ]
       done;
-      for i = 0 to 3 do
-        let p = Filename.concat big_dir (Printf.sprintf "blob_%d.bin" i) in
-        write_file_bytes p (8 * 1024 * 1024) (i + 500);
-        let t = now () -. 5.0 in
-        Unix.utimes p t t
-      done;
-      let scan3, dt_mod_cmp =
-        time_it (fun () ->
-            Uicommon.Session.scan ~displayWaitMessage:(fun () -> ()) ())
-      in
-      let prop3, dt_mod_sync =
-        time_it (fun () ->
-            Uicommon.Session.propagate ~commit_archive:true scan3.items)
-      in
-      Printf.printf
-        "  [E2E Mod Compare (104 chg)]  %7.1f ms  (%d recon items)\n%!"
-        (dt_mod_cmp *. 1000.) (List.length scan3.items);
-      Printf.printf
-        "  [E2E Mod Sync (32 MiB+100f)] %7.1f ms  (transferred=%d, failed=%d)\n%!"
-        (dt_mod_sync *. 1000.) prop3.transferred (List.length prop3.failed_paths);
+      Phases.report ph ~target:t.name ~media:t.media ~cache_mode:(cache_name cache)
+        ~suite:"hash")
+    caches;
+  fixture_done dir
 
-      Uicommon.Session.close_session ();
-      if prop1.failed_paths <> [] || prop1.transferred <> 101
-         || scan2.items <> [] || List.length scan3.items <> 104
-         || prop3.failed_paths <> [] || prop3.transferred <> 104 then
-        failwith "Unexpected end-to-end benchmark result")
+(* An end-to-end scenario: build a source tree once, then for each
+   repetition sync it into a fresh destination (initial compare + sync),
+   re-compare with no changes, modify some files and sync again. *)
+type scenario = {
+  sname : string;
+  build : string -> unit;          (* populate source root *)
+  modify : string -> int -> string list; (* src root, rep -> modified rel paths *)
+}
+
+let small_scenario () =
+  let dirs = scaled 40 and per_dir = 50 in
+  let rel d f = Filename.concat (Printf.sprintf "d%04d" d) (Printf.sprintf "f%03d.dat" f) in
+  {
+    sname = "small";
+    build =
+      (fun root ->
+        for d = 0 to dirs - 1 do
+          mkdir_p (Filename.concat root (Printf.sprintf "d%04d" d));
+          for f = 0 to per_dir - 1 do
+            write_file (Filename.concat root (rel d f)) 4096 ((d * per_dir) + f) ~mtime:fixture_time
+          done
+        done);
+    modify =
+      (fun root rep ->
+        (* 2% of files: the first file of every directory *)
+        List.init dirs (fun d ->
+            let r = rel d 0 in
+            write_file (Filename.concat root r) 4096 ((rep * 1_000_003) + d)
+              ~mtime:(modified_time rep);
+            r));
+  }
+
+let large_scenario () =
+  let mb = scaled 16 and n = 4 in
+  let rel i = Printf.sprintf "large_%d.bin" i in
+  {
+    sname = "large";
+    build =
+      (fun root ->
+        for i = 0 to n - 1 do
+          write_file (Filename.concat root (rel i)) (mb * 1024 * 1024) (100 + i) ~mtime:fixture_time
+        done);
+    modify =
+      (fun root rep ->
+        write_file (Filename.concat root (rel 0)) (mb * 1024 * 1024) (rep * 7777)
+          ~mtime:(modified_time rep);
+        [ rel 0 ]);
+  }
+
+let prefs = [ "batch = true"; "auto = true"; "log = false"; "times = true" ]
+
+let check what ~expected actual =
+  if expected <> actual then
+    failwith
+      (Printf.sprintf "benchmark sanity check failed: %s (expected %d, got %d)" what
+         expected actual)
+
+let bench_scenario t caches reps sc =
+  let src, needs_build = fixture_dir t ("src_" ^ sc.sname) in
+  if needs_build then begin
+    let (), dt_build = time_it (fun () -> sc.build src) in
+    fixture_built src;
+    Printf.printf "  (%s fixture built in %.1f s)\n%!" sc.sname dt_build
+  end else
+    Printf.printf "  (%s fixture reused from %s)\n%!" sc.sname src;
+  let rep_counter = ref 0 in
+  List.iter
+    (fun cache ->
+      let ph = Phases.create () in
+      for _ = 1 to reps do
+        incr rep_counter;
+        let rep = !rep_counter in
+        let dst = Filename.concat t.dst_root (Printf.sprintf "dst_%s_%d" sc.sname rep) in
+        mkdir_p dst;
+        let ctx = Context.create () in
+        Context.with_context ctx (fun () ->
+            Uicommon.Session.open_roots ~prefs src dst;
+            let scan () = Uicommon.Session.scan ~displayWaitMessage:(fun () -> ()) () in
+            settle cache [ src; dst ];
+            let s1, dt = time_it scan in
+            Phases.add ph "initial-compare" dt
+              ~extra:[ ("items", Json.Int (Int64.of_int (List.length s1.items))) ];
+            settle cache [ src; dst ];
+            let p1, dt = time_it (fun () ->
+                Uicommon.Session.propagate ~commit_archive:true s1.items) in
+            let (), dtf = time_it (fun () -> flush_tree dst) in
+            check "initial sync failures" ~expected:0 (List.length p1.failed_paths);
+            check "initial sync transfers" ~expected:(List.length s1.items) p1.transferred;
+            Phases.add ph "initial-sync" dt;
+            Phases.add ph "initial-sync+flush" (dt +. dtf);
+            settle cache [ src; dst ];
+            let s2, dt = time_it scan in
+            check "no-change compare items" ~expected:0 (List.length s2.items);
+            Phases.add ph "nochange-compare" dt;
+            let changed = sc.modify src rep in
+            settle cache [ src; dst ];
+            let s3, dt = time_it scan in
+            check "modified compare items" ~expected:(List.length changed) (List.length s3.items);
+            Phases.add ph "modified-compare" dt
+              ~extra:[ ("items", Json.Int (Int64.of_int (List.length s3.items))) ];
+            settle cache [ src; dst ];
+            let p3, dt = time_it (fun () ->
+                Uicommon.Session.propagate ~commit_archive:true s3.items) in
+            let (), dtf = time_it (fun () ->
+                List.iter (fun r -> ignore (flush_file (Filename.concat dst r))) changed) in
+            check "modified sync failures" ~expected:0 (List.length p3.failed_paths);
+            check "modified sync transfers" ~expected:(List.length changed) p3.transferred;
+            Phases.add ph "modified-sync" dt;
+            Phases.add ph "modified-sync+flush" (dt +. dtf);
+            Uicommon.Session.close_session ());
+        rm_rf dst
+      done;
+      Phases.report ph ~target:t.name ~media:t.media ~cache_mode:(cache_name cache)
+        ~suite:sc.sname)
+    caches;
+  fixture_done src
+
+(* ------------------------------------------------------------------ *)
+(* Comparison of two result files                                       *)
+
+let load_results file =
+  let ic = open_in file in
+  let rec loop acc =
+    match input_line ic with
+    | exception End_of_file -> close_in ic; List.rev acc
+    | "" -> loop acc
+    | line ->
+        let j = Json.of_string line in
+        let str k = Option.value ~default:"" (Option.bind (Json.member k j) Json.as_string) in
+        let samples =
+          match Option.bind (Json.member "samples_ms" j) Json.as_list with
+          | Some l ->
+              List.filter_map (function Json.Float f -> Some f
+                                       | Json.Int n -> Some (Int64.to_float n)
+                                       | _ -> None) l
+          | None -> []
+        in
+        let key = (str "suite", str "bench", str "target", str "cache") in
+        loop ((key, samples) :: acc)
+  in
+  (* Later runs of the same measurement replace earlier ones. *)
+  let tbl = Hashtbl.create 64 and order = ref [] in
+  List.iter
+    (fun (k, s) ->
+      if not (Hashtbl.mem tbl k) then order := k :: !order;
+      Hashtbl.replace tbl k s)
+    (loop []);
+  (List.rev !order, tbl)
+
+let compare_files base_file new_file =
+  let _, base = load_results base_file in
+  let order, next = load_results new_file in
+  Printf.printf "%-6s %-24s %-28s %-11s %10s %10s %8s  %s\n"
+    "suite" "bench" "target" "cache" "base ms" "new ms" "delta" "verdict";
+  List.iter
+    (fun ((suite, bench, target, cache) as k) ->
+      match Hashtbl.find_opt base k with
+      | None -> ()
+      | Some b ->
+          let n = Hashtbl.find next k in
+          let mb = median b and mn = median n in
+          let verdict =
+            if list_max n < list_min b then "faster"
+            else if list_min n > list_max b then "SLOWER"
+            else "within noise"
+          in
+          Printf.printf "%-6s %-24s %-28s %-11s %10.1f %10.1f %+7.1f%%  %s\n" suite bench
+            target cache mb mn ((mn -. mb) /. mb *. 100.) verdict)
+    order
+
+(* ------------------------------------------------------------------ *)
+(* Main                                                                 *)
 
 let () =
-  let base_dir = ref (Filename.concat (Filename.get_temp_dir_name ()) "unison_bench_tmp") in
+  let argv = Sys.argv in
+  if Array.length argv = 4 && argv.(1) = "--compare" then begin
+    compare_files argv.(2) argv.(3);
+    exit 0
+  end;
+  let dirs = ref [] and pairs = ref [] and reps = ref 3 and caches = ref [ Warm; Cold ] in
+  let suites = ref [ "micro"; "hash"; "small"; "large" ] and home = ref None in
   let i = ref 1 in
-  while !i < Array.length Sys.argv do
-    if Sys.argv.(!i) = "--dir" && !i + 1 < Array.length Sys.argv then begin
-      base_dir := Sys.argv.(!i + 1);
-      i := !i + 2
-    end else
-      incr i
+  let arg () =
+    if !i + 1 >= Array.length argv then failwith ("missing value for " ^ argv.(!i));
+    incr i;
+    argv.(!i)
+  in
+  while !i < Array.length argv do
+    (match argv.(!i) with
+     | "--dir" -> dirs := !dirs @ [ arg () ]
+     | "--pair" ->
+         let a = arg () in
+         let b = arg () in
+         pairs := !pairs @ [ (a, b) ]
+     | "--reps" -> reps := max 1 (int_of_string (arg ()))
+     | "--cache" ->
+         caches :=
+           (match arg () with
+            | "warm" -> [ Warm ]
+            | "cold" -> [ Cold ]
+            | "both" -> [ Warm; Cold ]
+            | s -> failwith ("bad --cache " ^ s))
+     | "--suites" -> suites := String.split_on_char ',' (arg ())
+     | "--scale" -> scale := float_of_string (arg ())
+     | "--out" -> out_file := Some (arg ())
+     | "--label" -> meta_label := arg ()
+     | "--home" -> home := Some (arg ())
+     | "--keep-fixtures" -> keep_fixtures := true
+     | s -> failwith ("unknown argument " ^ s));
+    incr i
   done;
+  (* Storage suites only ever run in directories named explicitly. *)
+  if !dirs = [] && !pairs = [] then suites := List.filter (( = ) "micro") !suites;
   (* Re-exec once with UNISON set BEFORE Util.unisonDir is initialized so
      benchmarks never touch the user's real ~/.unison directory. *)
-  if Sys.getenv_opt "UNISON_BENCH_ISO" = None then begin
-    mkdir_p !base_dir;
-    let rec create_run_dir attempt =
-      let name = Printf.sprintf "run_%d_%d" (Unix.getpid ()) attempt in
-      let path = Filename.concat !base_dir name in
-      try Unix.mkdir path 0o700; path with
-      | Unix.Unix_error (Unix.EEXIST, _, _) -> create_run_dir (attempt + 1)
+  if Sys.getenv_opt "UNISON_BENCH_HOME" = None then begin
+    let base =
+      match !home with
+      | Some h -> h
+      | None -> Filename.get_temp_dir_name ()
     in
-    let run_dir = create_run_dir 0 in
-    let unison_dir = Filename.concat run_dir "unison_home" in
-    mkdir_p unison_dir;
-    Unix.putenv "UNISON" unison_dir;
-    Unix.putenv "UNISON_BENCH_ISO" run_dir;
-    let pid =
-      Unix.create_process Sys.executable_name Sys.argv Unix.stdin Unix.stdout
-        Unix.stderr
+    mkdir_p base;
+    let rec create attempt =
+      let p = Filename.concat base (Printf.sprintf "unison_bench_home_%d_%d" (Unix.getpid ()) attempt) in
+      try Unix.mkdir p 0o700; p with Unix.Unix_error (Unix.EEXIST, _, _) -> create (attempt + 1)
     in
+    let h = create 0 in
+    Unix.putenv "UNISON" h;
+    Unix.putenv "UNISON_BENCH_HOME" h;
+    let pid = Unix.create_process Sys.executable_name argv Unix.stdin Unix.stdout Unix.stderr in
     let _, st = Unix.waitpid [] pid in
-    rm_rf run_dir;
-    match st with
-    | Unix.WEXITED c -> exit c
-    | _ -> exit 1
+    rm_rf h;
+    match st with Unix.WEXITED c -> exit c | _ -> exit 1
   end;
-  let run_dir = Sys.getenv "UNISON_BENCH_ISO" in
-  Printf.printf "=== Unison Benchmark Suite (dir=%s) ===\n%!" run_dir;
-  bench_blake3_mem ();
-  bench_blake3_files run_dir;
-  bench_umarshal ();
-  bench_sync_e2e run_dir
+  meta_commit := git_commit ();
+  (* Keep engine console output out of the measurements, as the IPC UI does. *)
+  Trace.messageDisplayer := (fun _ -> ());
+  Trace.sendLogMsgsToStderr := false;
+  Util.warnPrinter := Some (fun _ -> ());
+  let caches = !caches and reps = !reps and suites = !suites in
+  let cold_mode = if List.mem Cold caches then cache_name Cold else "n/a" in
+  Printf.printf "=== Unison benchmark  commit=%s  reps=%d  scale=%g  cold mode=%s ===\n%!"
+    !meta_commit reps !scale cold_mode;
+  if List.mem Cold caches && not (Lazy.force system_purge_available) then
+    Printf.printf
+      "    (not elevated: cold runs purge file data only; NTFS metadata stays cached)\n%!";
+  if List.mem "micro" suites then bench_micro reps;
+  let run_dirs = ref [] in
+  let make_run_dir base =
+    mkdir_p base;
+    let p = Filename.concat base (Printf.sprintf "ubench_%d" (Unix.getpid ())) in
+    mkdir_p p;
+    run_dirs := p :: !run_dirs;
+    p
+  in
+  at_exit (fun () -> List.iter rm_rf !run_dirs);
+  let targets =
+    List.map
+      (fun d ->
+        let r = make_run_dir d in
+        { name = d; src_base = d; src_root = r; dst_root = r; media = volume_info r })
+      !dirs
+    @ List.map
+        (fun (a, b) ->
+          let ra = make_run_dir a and rb = make_run_dir b in
+          { name = a ^ " -> " ^ b; src_base = a; src_root = ra; dst_root = rb;
+            media = volume_info ra ^ " -> " ^ volume_info rb })
+        !pairs
+  in
+  List.iter
+    (fun t ->
+      Printf.printf "\n== %s  [%s] ==\n%!" t.name t.media;
+      if List.mem "hash" suites && t.src_root = t.dst_root then bench_hash t caches reps;
+      if List.mem "small" suites then bench_scenario t caches reps (small_scenario ());
+      if List.mem "large" suites then bench_scenario t caches reps (large_scenario ()))
+    targets

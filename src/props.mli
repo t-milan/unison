@@ -19,6 +19,8 @@ val diff : t -> x -> x
 val toString : t -> string
 val syncedPartsToString : t -> string
 val set : Fspath.t -> Path.local -> [`Set | `Update] -> x -> unit
+val setWithStats :
+  Fspath.t -> Path.local -> [`Set | `Update] -> x -> Unix.LargeFile.stats option
 val get' : Unix.LargeFile.stats -> basic
 val get : ?archProps:t -> Fspath.t -> Path.local -> Unix.LargeFile.stats -> Osx.info -> t
 val getWithRess : Unix.LargeFile.stats -> Osx.info -> basic

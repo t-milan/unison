@@ -26,6 +26,12 @@ val readlink : fspath -> string
 val chown : fspath -> int -> int -> unit
 val chmod : fspath -> int -> unit
 val utimes : fspath -> float -> float -> unit
+(* [set_times_perm f atime mtime perm] sets times (unless NaN) and the
+   permission bits (unless [perm < 0]) like [utimes] + [chmod], then returns
+   the [lstat] of [f]. Returns [None] when there is no faster way than those
+   separate calls; the caller must then make them itself. *)
+val set_times_perm :
+  fspath -> float -> float -> int -> Unix.LargeFile.stats option
 val unlink : fspath -> unit
 val rmdir : fspath -> unit
 val mkdir : fspath -> Unix.file_perm -> unit

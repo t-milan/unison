@@ -108,12 +108,15 @@ let shouldIgnore s =
     else
       false
 
-let getAux fromRoot fspath path getProps =
+let getAux ?stats fromRoot fspath path getProps =
   Util.convertUnixErrorsToTransient
   "querying file information"
     (fun () ->
        try
-         let stats = statFn fromRoot fspath path in
+         let stats =
+           match stats with
+             Some stats -> stats
+           | None -> statFn fromRoot fspath path in
          debugV (fun () ->
                    Util.msg "%s: %b %f %f\n"
                      (Fspath.toDebugString (Fspath.concat fspath path))
@@ -157,6 +160,10 @@ let getType fromRoot fspath path =
 let getBasic fromRoot fspath path =
   getAux fromRoot fspath path (fun _ _ st _ -> Props.get' st)
 
+(* Same as [getBasic false] for a path whose [lstat] result is [stats]. *)
+let getBasicFromStats fspath path stats =
+  getAux ~stats false fspath path (fun _ _ st _ -> Props.get' st)
+
 let getBasicWithRess fromRoot fspath path =
   getAux fromRoot fspath path (fun _ _ st i -> Props.getWithRess st i)
 
@@ -176,7 +183,8 @@ let check fspath path props =
   "checking file information"
     (fun () -> Props.check fspath path (statFn false fspath path) props)
 
-let set fspath path action newDesc =
+(* Returns the [lstat] result the new properties were checked against. *)
+let setWithStats fspath path action newDesc =
   let (kind, p) =
     match action with
       `Set defDesc ->
@@ -198,8 +206,19 @@ let set fspath path action newDesc =
         Props.override
           (get false fspath path).desc (Props.diff oldDesc newDesc)
   in
-  Props.set fspath path kind p;
-  check fspath path p
+  let stats = Props.setWithStats fspath path kind p in
+  Util.convertUnixErrorsToTransient
+  "checking file information"
+    (fun () ->
+       let stats =
+         match stats with
+           Some stats -> stats
+         | None -> statFn false fspath path in
+       Props.check fspath path stats p;
+       stats)
+
+let set fspath path action newDesc =
+  ignore (setWithStats fspath path action newDesc)
 
 type stamp =
   | InodeStamp of int         (* inode number, for Unix systems *)

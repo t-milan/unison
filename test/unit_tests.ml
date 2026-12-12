@@ -895,6 +895,52 @@ let test_context_and_domains () =
   Abort.State.with_state shared_abort (fun () -> Abort.all ());
   check "Cross-Domain Abort.all observed via Atomic" (Domain.join worker))
 
+(* ------------------------------------------------------------------------- *)
+(* 10. Fs.set_times_perm: one-handle utimes + chmod + lstat                  *)
+(* ------------------------------------------------------------------------- *)
+
+let test_set_times_perm () =
+  with_temp_dir "unison_setprops" (fun dir ->
+    let fsp name = Fspath.canonize (Some (Filename.concat dir name)) in
+    let touch name =
+      let oc = open_out_bin (Filename.concat dir name) in
+      output_string oc "data"; close_out oc in
+    let same_stats (a : Unix.LargeFile.stats) (b : Unix.LargeFile.stats) =
+      a.st_kind = b.st_kind && a.st_perm = b.st_perm && a.st_size = b.st_size
+      && a.st_mtime = b.st_mtime && a.st_ino = b.st_ino in
+    let t = 1600000000.75 in
+    touch "fast"; touch "slow";
+    let r = Fs.set_times_perm (fsp "fast") t t 0o644 in
+    Unix.utimes (Filename.concat dir "slow") t t;
+    Unix.chmod (Filename.concat dir "slow") 0o644;
+    let slow = Fs.lstat (fsp "slow") and fast = Fs.lstat (fsp "fast") in
+    check "set_times_perm sets the same mtime and perms as utimes + chmod"
+      (fast.st_mtime = slow.st_mtime && fast.st_perm = slow.st_perm);
+    if Sys.win32 then begin
+      check "set_times_perm returns the file's lstat"
+        (match r with Some st -> same_stats st fast | None -> false);
+      let ro = Fs.set_times_perm (fsp "fast") Float.nan Float.nan 0o444 in
+      let st = Fs.lstat (fsp "fast") in
+      check "set_times_perm sets read-only, keeping mtime"
+        (st.st_perm land 0o222 = 0 && st.st_mtime = fast.st_mtime
+         && (match ro with Some s -> same_stats s st | None -> false));
+      ignore (Fs.set_times_perm (fsp "fast") Float.nan Float.nan 0o644);
+      check "set_times_perm clears read-only"
+        ((Fs.lstat (fsp "fast")).st_perm land 0o200 <> 0);
+      let neg = Fs.set_times_perm (fsp "fast") (-86400.) (-86400.) (-1) in
+      check "set_times_perm handles pre-1970 times"
+        ((Fs.lstat (fsp "fast")).st_mtime = -86400.
+         && (match neg with Some s -> s.st_mtime = -86400. | None -> false));
+      Unix.mkdir (Filename.concat dir "d") 0o755;
+      check "set_times_perm changes directory permissions"
+        (match Fs.set_times_perm (fsp "d") Float.nan Float.nan 0o755 with
+         | Some st -> st.st_kind = Unix.S_DIR
+         | None -> false);
+      check "set_times_perm declines times on a directory"
+        (Fs.set_times_perm (fsp "d") t t (-1) = None)
+    end else
+      check "set_times_perm falls back on this platform" (r = None))
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -904,5 +950,6 @@ let () =
   test_lock_fsync_fpcache ();
   test_json ();
   test_context_and_domains ();
+  test_set_times_perm ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

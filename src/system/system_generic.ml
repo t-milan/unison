@@ -44,6 +44,7 @@ let open_out_gen = open_out_gen
 let chmod = Unix.chmod
 let chown = Unix.chown
 let utimes = Unix.utimes
+let set_times_perm _ _ _ _ = None
 let link s d = Unix.link s d
 let openfile = Unix.openfile
 let opendir f =

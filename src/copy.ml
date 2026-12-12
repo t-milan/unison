@@ -200,8 +200,14 @@ let mtransferStatus = Umarshal.(sum3
    that we can check in checkForChangesToSource when we've
    calculated the current source fingerprint.
  *)
-let paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress =
-  let info = Fileinfo.getBasic false fspathTo pathTo in
+(* [destStats], when given, is the current [lstat] of the destination,
+   e.g. as returned by [setFileinfo]; it saves another path lookup. *)
+let paranoidCheck ?inlineDataFp ?destStats fspathTo pathTo realPathTo desc fp ress =
+  let info =
+    match destStats with
+      Some st -> Fileinfo.getBasicFromStats fspathTo pathTo st
+    | None -> Fileinfo.getBasic false fspathTo pathTo
+  in
   let fp' =
     match inlineDataFp with
     | Some data_fp
@@ -328,10 +334,11 @@ let closeFileOut = outFdResource.release
 
 let closeFileOutNoErr = outFdResource.release_noerr
 
+(* Returns the [lstat] of the destination after setting its properties. *)
 let setFileinfo fspathTo pathTo realPathTo update desc =
   match update with
-    `Update _ -> Fileinfo.set fspathTo pathTo (`Copy realPathTo) desc
-  | `Copy     -> Fileinfo.set fspathTo pathTo (`Set Props.fileDefault) desc
+    `Update _ -> Fileinfo.setWithStats fspathTo pathTo (`Copy realPathTo) desc
+  | `Copy     -> Fileinfo.setWithStats fspathTo pathTo (`Set Props.fileDefault) desc
 
 (****)
 
@@ -601,14 +608,15 @@ let localFileWithFp
       localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido
     in
     let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
-    setFileinfo fspathTo pathTo realPathTo update desc;
-    fp_opt)
+    let destStats = setFileinfo fspathTo pathTo realPathTo update desc in
+    (fp_opt, destStats))
 
 let localFile
      fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido =
   ignore
     (localFileWithFp
-       fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido)
+       fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido
+     : _ * _)
 
 (****)
 
@@ -640,7 +648,7 @@ let tryCopyMovedFile connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
             localFileContents candidateFspath candidatePath fspathTo pathTo desc
               (Osx.ressLength ress) (Some id);
             propsWithExtData connFrom fspathFrom pathFrom desc >>= fun desc ->
-            setFileinfo fspathTo pathTo realPathTo update desc;
+            ignore (setFileinfo fspathTo pathTo realPathTo update desc);
             let (info, isTransferred) =
               fileIsTransferred fspathTo pathTo desc fp ress in
             if isTransferred then begin
@@ -955,10 +963,10 @@ let transferResourceForkAndSetFileinfo
     Lwt.return ()
   end >>= fun () ->
   propsWithExtData connFrom fspathFrom pathFrom desc >>= fun desc ->
-  setFileinfo fspathTo pathTo realPathTo update desc;
+  let destStats = setFileinfo fspathTo pathTo realPathTo update desc in
   debug (fun() -> Util.msg "Resource fork transferred for %s; doing last paranoid check\n"
     (Path.toString realPathTo));
-  paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress
+  paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress
 
 let reallyTransferFile
       connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
@@ -1221,7 +1229,7 @@ let transferFileLocal connFrom
     let len = Uutil.Filesize.add (Props.length desc) (Osx.ressLength ress) in
     Uutil.showProgress id len "alr";
     propsWithExtData connFrom fspathFrom pathFrom desc >>= fun desc ->
-    setFileinfo fspathTo pathTo realPathTo update desc;
+    ignore (setFileinfo fspathTo pathTo realPathTo update desc);
     Xferhint.insertEntry fspathTo pathTo fp;
     Lwt.return (`DONE (TransferSucceeded tempInfo, Some msg))
   end else
@@ -1319,12 +1327,12 @@ let file rootFrom pathFrom rootTo fspathTo pathTo realPathTo
   let timer = Trace.startTimer "Transmitting file" in
   begin match rootFrom, rootTo with
     (Common.Local, fspathFrom), (Common.Local, realFspathTo) ->
-      let inlineDataFp =
+      let inlineDataFp, destStats =
         localFileWithFp
           fspathFrom pathFrom fspathTo pathTo realPathTo
           update desc (Osx.ressLength ress) (Some id)
       in
-      paranoidCheck ?inlineDataFp fspathTo pathTo realPathTo desc fp ress
+      paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress
   | _ ->
       transferFile
         rootFrom pathFrom rootTo fspathTo pathTo realPathTo

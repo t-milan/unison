@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <math.h>
 
 #include <caml/mlvalues.h>
 #include <caml/alloc.h>
@@ -283,6 +284,66 @@ CAMLprim value win_has_correct_ctime(value unit)
 #define FILETIME_TO_TIME(ft) WINTIME_TO_TIME((((ULONGLONG) ft.dwHighDateTime) << 32) + ft.dwLowDateTime)
 #define FILETIME_NT_TO_TIME(ft) WINTIME_TO_TIME(ft.QuadPart)
 
+/* Fill stat fields from FILE_ALL_INFORMATION. Shared by [win_stat] and
+   [win_set_times_perm] so both report identical inode, mode and times. */
+static void win_stat_fields_of_all_info(const FILE_ALL_INFORMATION *fi,
+                                        uintnat *ino, uintnat *kind,
+                                        uintnat *mode, uintnat *nlink,
+                                        uint64_t *size, double *atime,
+                                        double *mtime, double *ctime)
+{
+  /* Use the same hashing formula as the original code */
+  *ino = ((DWORDLONG)fi->InternalInformation.IndexNumber.QuadPart) +
+    155825701*((DWORDLONG)fi->InternalInformation.IndexNumber.HighPart);
+
+  *kind = fi->BasicInformation.FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 1: 0;
+
+  *mode = 0000444;
+  if (!(fi->BasicInformation.FileAttributes & FILE_ATTRIBUTE_READONLY))
+    *mode |= 0000222;
+  if (fi->BasicInformation.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+    *mode |= 0000111;
+
+  *nlink = fi->StandardInformation.NumberOfLinks;
+  *size = fi->StandardInformation.EndOfFile.QuadPart;
+  *atime = (double) FILETIME_NT_TO_TIME(fi->BasicInformation.LastAccessTime);
+  *mtime = (double) FILETIME_NT_TO_TIME(fi->BasicInformation.LastWriteTime);
+  if (fi->BasicInformation.ChangeTime.QuadPart != 0) {
+    *ctime = (double) FILETIME_NT_TO_TIME(fi->BasicInformation.ChangeTime);
+  } else {
+    *ctime = (double) FILETIME_NT_TO_TIME(fi->BasicInformation.CreationTime);
+  }
+}
+
+static value win_alloc_stats(uintnat dev, uintnat ino, uintnat kind,
+                             uintnat mode, uintnat nlink, uint64_t size,
+                             double atime, double mtime, double ctime)
+{
+  CAMLparam0();
+  CAMLlocal5 (v, v_size, v_atime, v_mtime, v_ctime);
+
+  v_size = caml_copy_int64(size);
+  v_atime = caml_copy_double(atime);
+  v_mtime = caml_copy_double(mtime);
+  v_ctime = caml_copy_double(ctime);
+
+  v = caml_alloc_small (12, 0);
+  Field(v, 0) = Val_int(dev);
+  Field(v, 1) = Val_int(ino);
+  Field(v, 2) = Val_int(kind);
+  Field(v, 3) = Val_int(mode);
+  Field(v, 4) = Val_int(nlink);
+  Field(v, 5) = Val_int(0);
+  Field(v, 6) = Val_int(0);
+  Field(v, 7) = Val_int(0);
+  Field(v, 8) = v_size;
+  Field(v, 9) = v_atime;
+  Field(v, 10) = v_mtime;
+  Field(v, 11) = v_ctime;
+
+  CAMLreturn (v);
+}
+
 CAMLprim value win_stat(value path, value lstat)
 {
   uintnat dev;
@@ -306,7 +367,6 @@ CAMLprim value win_stat(value path, value lstat)
   IO_STATUS_BLOCK io_status;
   FILE_ALL_INFORMATION file_info;
   CAMLparam2(path, lstat);
-  CAMLlocal5 (v, v_size, v_atime, v_mtime, v_ctime);
   char *fname = do_lstat ? "lstat" : "stat";
 
   win_init();
@@ -387,28 +447,11 @@ CAMLprim value win_stat(value path, value lstat)
   }
 
   if (nt_api_available) {
-    /* Use the same hashing formula as the original code */
-    ino = ((DWORDLONG)file_info.InternalInformation.IndexNumber.QuadPart) +
-      155825701*((DWORDLONG)file_info.InternalInformation.IndexNumber.HighPart);
-
-    kind = file_info.BasicInformation.FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 1: 0;
-
-    mode = 0000444;
-    if (!(file_info.BasicInformation.FileAttributes & FILE_ATTRIBUTE_READONLY))
-      mode |= 0000222;
-    if (file_info.BasicInformation.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-      mode |= 0000111;
-
-    nlink = file_info.StandardInformation.NumberOfLinks;
+    uint64_t file_size;
+    win_stat_fields_of_all_info(&file_info, &ino, &kind, &mode, &nlink,
+                                &file_size, &atime, &mtime, &ctime);
     if (!syml) {
-      size = file_info.StandardInformation.EndOfFile.QuadPart;
-    }
-    atime = (double) FILETIME_NT_TO_TIME(file_info.BasicInformation.LastAccessTime);
-    mtime = (double) FILETIME_NT_TO_TIME(file_info.BasicInformation.LastWriteTime);
-    if (file_info.BasicInformation.ChangeTime.QuadPart != 0) {
-      ctime = (double) FILETIME_NT_TO_TIME(file_info.BasicInformation.ChangeTime);
-    } else {
-      ctime = (double) FILETIME_NT_TO_TIME(file_info.BasicInformation.CreationTime);
+      size = file_size;
     }
   } else {
     // Apparently, we cannot trust the inode number to be stable when
@@ -441,26 +484,116 @@ CAMLprim value win_stat(value path, value lstat)
     mode |= 0000111 | 0000444;
   }
 
-  v_size = caml_copy_int64(size);
-  v_atime = caml_copy_double(atime);
-  v_mtime = caml_copy_double(mtime);
-  v_ctime = caml_copy_double(ctime);
+  CAMLreturn (win_alloc_stats(dev, ino, kind, mode, nlink, size,
+                              atime, mtime, ctime));
+}
 
-  v = caml_alloc_small (12, 0);
-  Field(v, 0) = Val_int(dev);
-  Field(v, 1) = Val_int(ino);
-  Field(v, 2) = Val_int(kind);
-  Field(v, 3) = Val_int(mode);
-  Field(v, 4) = Val_int(nlink);
-  Field(v, 5) = Val_int(0);
-  Field(v, 6) = Val_int(0);
-  Field(v, 7) = Val_int(0);
-  Field(v, 8) = v_size;
-  Field(v, 9) = v_atime;
-  Field(v, 10) = v_mtime;
-  Field(v, 11) = v_ctime;
+/* Convert Unix time to FILETIME exactly as OCaml's Windows [Unix.utimes]
+   does (signed, so pre-1970 times convert correctly). */
+static void win_unix_time_to_filetime(double t, LARGE_INTEGER *ft)
+{
+  ft->QuadPart = (LONGLONG)(t * 10000000.0) + 116444736000000000LL;
+}
 
-  CAMLreturn (v);
+/* Set the modification/access times and the read-only bit of a regular file
+   through one handle, then return its stats read through the same handle.
+   This replaces [Unix.utimes] + [Unix.chmod] + [lstat], which open the file
+   by path three times. [atime]/[mtime] are NaN to leave times unchanged;
+   [perm] < 0 leaves the read-only bit unchanged. Returns [None] whenever
+   the fast path does not apply (reparse point, times on a directory, NT API
+   missing)
+   or anything fails, so the caller falls back to the portable calls, which
+   also produce the usual error messages. */
+CAMLprim value win_set_times_perm(value path, value v_atime, value v_mtime,
+                                  value v_perm)
+{
+  CAMLparam4(path, v_atime, v_mtime, v_perm);
+  CAMLlocal2(res, st);
+  double at = Double_val(v_atime), mt = Double_val(v_mtime);
+  intnat perm = Long_val(v_perm);
+  int set_times = !isnan(at) && !isnan(mt);
+  FILE_ALL_INFORMATION file_info;
+  IO_STATUS_BLOCK io_status;
+  FILE_BASIC_INFO basic;
+  NTSTATUS nt_status;
+  BOOL ok = FALSE;
+  HANDLE h;
+
+  win_init();
+  if (!nt_api_available || (!set_times && perm < 0)) CAMLreturn(Val_none);
+
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  caml_release_runtime_system();
+
+  /* Do not follow reparse points: callers compare against [lstat]. Plain
+     files are the same either way; anything else takes the fallback. */
+  h = CreateFileW(wpath, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                  FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                  NULL, OPEN_EXISTING,
+                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                  NULL);
+  caml_stat_free(wpath);
+
+  if (h != INVALID_HANDLE_VALUE) {
+    /* Directories only for permission changes: [Unix.utimes] does not open
+       directories, so times on them keep the portable path. */
+    if (GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))
+        && !(basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        && !(set_times && (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
+      /* Zero fields in FILE_BASIC_INFO mean "leave unchanged". */
+      basic.CreationTime.QuadPart = 0;
+      basic.ChangeTime.QuadPart = 0;
+      if (set_times) {
+        if (at == 0.0 && mt == 0.0) {
+          /* Same special case as [Unix.utimes]: both zero means now. */
+          FILETIME now;
+          GetSystemTimeAsFileTime(&now);
+          basic.LastWriteTime.LowPart = now.dwLowDateTime;
+          basic.LastWriteTime.HighPart = now.dwHighDateTime;
+          basic.LastAccessTime = basic.LastWriteTime;
+        } else {
+          win_unix_time_to_filetime(at, &basic.LastAccessTime);
+          win_unix_time_to_filetime(mt, &basic.LastWriteTime);
+        }
+      } else {
+        basic.LastAccessTime.QuadPart = 0;
+        basic.LastWriteTime.QuadPart = 0;
+      }
+      if (perm >= 0) {
+        /* Same rule as the CRT [_wchmod] behind [Unix.chmod]: only the
+           owner-write bit matters, mapped to FILE_ATTRIBUTE_READONLY. */
+        if (perm & 0200)
+          basic.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
+        else
+          basic.FileAttributes |= FILE_ATTRIBUTE_READONLY;
+        if (basic.FileAttributes == 0)
+          basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+      } else {
+        basic.FileAttributes = 0;
+      }
+      if (SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic))) {
+        nt_status = pNtQueryInformationFile(h, &io_status, &file_info,
+                                            sizeof file_info,
+                                            FileAllInformation);
+        /* Buffer overflow (a warning status code) is expected here. */
+        ok = !NT_ERROR(nt_status);
+      }
+    }
+    CloseHandle(h);
+  }
+
+  caml_acquire_runtime_system();
+
+  if (!ok) CAMLreturn(Val_none);
+
+  uintnat ino, kind, mode, nlink;
+  uint64_t size;
+  double atime, mtime, ctime;
+  win_stat_fields_of_all_info(&file_info, &ino, &kind, &mode, &nlink, &size,
+                              &atime, &mtime, &ctime);
+  st = win_alloc_stats(0, ino, kind, mode, nlink, size, atime, mtime, ctime);
+  res = caml_alloc_some(st);
+  CAMLreturn(res);
 }
 
 /****/
