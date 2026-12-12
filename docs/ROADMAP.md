@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [reserved filenames and collisions](TESTING.md#next-regression) before tackling case-sensitive directories and symlinks. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [case-sensitive Windows directories](TESTING.md#next-regression), followed by explicit symlink handling. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -41,7 +41,8 @@ This is a new application. Prioritize reliable synchronization and recovery with
 - [x] Exercise default Windows case matching, long Unicode paths and locked replacements. Block junction traversal during comparison and recheck reviewed paths before propagation. See [Windows filesystem tests](TESTING.md#windows-filesystem-tests).
 - [x] Detect missing and replaced Windows directory roots before and during Compare, after review and during staged recovery. Verify [restoration and retry](TESTING.md#windows-filesystem-tests) with disposable local directories and a peer over pipes.
 - [x] Simulate [disk exhaustion](TESTING.md#disk-space-failures) during transfers and archive commits. Protect the original destination, stop pending deletions and verify the next comparison in the same engine and after restart.
-- [ ] Test reserved Windows names, Unicode collisions, case-sensitive directories and explicit symlink handling.
+- [x] Reject [reserved Windows filenames and Unicode collisions](TESTING.md#windows-filesystem-tests). Block incomplete directory replacements and protect a newly occupied Unicode destination after review.
+- [ ] Test case-sensitive Windows directories and explicit symlink handling.
 - [ ] Check directory IDs and disconnects on removable drives and SMB. Exercise cloud file placeholders and volume mount points on real storage. Measure the cost of Windows parent and root checks.
 - [ ] Verify real disk exhaustion on a size-limited disposable volume. Include filesystem-specific error reporting and failures during directory replacement.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).

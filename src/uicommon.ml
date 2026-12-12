@@ -1443,7 +1443,11 @@ module Session = struct
         (fun () -> Update.findUpdates ?wantWatcher pathsOpt)
     in
     let items, any_equal_updates, dangerous_paths =
-      Recon.reconcileAll ~allowPartial:true updates
+      (* A directory installed as one item can replace an existing file.
+         Never install a subset after a Windows scan error, e.g. two
+         children mapping to one name. Independent items can still sync. *)
+      let allowPartial = not (Prefs.read Globals.someHostIsRunningWindows) in
+      Recon.reconcileAll ~allowPartial updates
     in
     let found_archives = Update.foundArchives () in
     if not found_archives then Update.commitUpdates ~keepLocks:(items <> []) ();

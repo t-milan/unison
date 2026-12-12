@@ -1917,14 +1917,8 @@ let checkContentsChange
   end
 
 
-(* getChildren = childrenOf + repetition check
-
-   Find the children of fspath+path, and return them, sorted, and
-   partitioned into those with case conflicts, those with illegal
-   cross platform filenames, and those without problems.
-
-   Note that case conflicts and illegal filenames can only occur under Unix,
-   when syncing with a Windows file system. *)
+(* Apply the same rules to both replicas. Even a Windows directory may
+   contain distinct names that compare equal after Unicode normalization. *)
 let checkFilename s =
   if Name.badEncoding s then
     `BadEnc
@@ -1937,38 +1931,63 @@ let checkFilename s =
   else
     `Ok
 
+(* A missing name may come from the watcher or an older archive. Validate
+   it before attempting to stat that path. *)
+let absentFilename name =
+  match checkFilename name with
+  | `Ok -> `Abs
+  | (`BadEnc | `BadName) as problem -> problem
+
+(* Canonically equivalent names may render identically. Identify the first
+   differing scalar as well as both paths, without dumping a whole filename
+   as escaped bytes. *)
+let differingScalars a b =
+  let scalar s i =
+    if i = String.length s then None else Some (String.get_utf_8_uchar s i)
+  in
+  let describe = function
+    | None -> "end of name"
+    | Some d -> Printf.sprintf "U+%04X" (Uchar.to_int (Uchar.utf_decode_uchar d))
+  in
+  let rec loop i =
+    match scalar a i, scalar b i with
+    | Some x, Some y when Uchar.utf_decode_is_valid x && x = y ->
+        loop (i + Uchar.utf_decode_length x)
+    | None, None -> ""
+    | x, y -> Printf.sprintf " (%s and %s)" (describe x) (describe y)
+  in
+  loop 0
+
+let filenameError parent name status =
+  let path n = Path.toString (Path.child parent n) in
+  Error (match status with
+    | `Dup other ->
+        Printf.sprintf
+          "Filename collision: '%s' and '%s'%s match under the current case \
+           and Unicode rules. Rename one of them and compare again."
+          (path name) (path other)
+          (differingScalars (Name.toString name) (Name.toString other))
+    | `BadEnc ->
+        Printf.sprintf "The filename '%s' is not valid UTF-8." (path name)
+    | `BadName ->
+        Printf.sprintf
+          "The filename '%s' is not allowed under Windows. Check for a reserved \
+           device name, invalid character, trailing dot or space. Rename it \
+           and compare again." (path name))
+
 let getChildren fspath path =
-  let children =
-    (* We sort them in reverse order, as findDuplicate will reverse
-       the list again *)
-    List.sort (fun nm1 nm2 -> - (Name.compare nm1 nm2))
-      (Os.childrenOf fspath path) in
-  (* If Unison overall is running in case-insensitive mode but the
-     local filesystem is case sensitive, then we need to check that
-     two local files do not have the same name modulo case... *)
-  (* We do it all the time, as this may happen anyway due to race
-     conditions... *)
-  let childStatus nm count =
-    if count > 1 then
-      `Dup
-    else
-      checkFilename nm
+  (* Return one entry per equivalence class in ascending NameMap order.
+     Preserve a second spelling for diagnostics, even for larger groups. *)
+  let rec group acc name status = function
+    | other :: rest when Name.eq name other ->
+        group acc name (`Dup other) rest
+    | remaining ->
+        next ((name, status) :: acc) remaining
+  and next acc = function
+    | [] -> acc
+    | name :: rest -> group acc name (checkFilename name) rest
   in
-  let rec findDuplicates' res nm count l =
-    match l with
-      [] ->
-        (nm, childStatus nm count) :: res
-    | nm' :: rem ->
-        if Name.eq nm nm' then
-          findDuplicates' res nm (count + 1) rem
-        else
-          findDuplicates' ((nm, childStatus nm count) :: res) nm' 1 rem
-  and findDuplicates l =
-    match l with
-      []        -> []
-    | nm :: rem -> findDuplicates' [] nm 1 rem
-  in
-  findDuplicates children
+  next [] (List.sort (fun a b -> Name.compare b a) (Os.childrenOf fspath path))
 
 (* from a list of (name, archive) pairs {usually the items in the same
    directory}, build two lists: the first a named list of the _old_
@@ -2063,35 +2082,14 @@ let rec buildUpdateChildren
               None      -> archive
             | Some arch -> arch
           end
-      | `Dup ->
-          let uiChild =
-            Error
-              ("Two or more files on a case-sensitive system have names \
-                identical except for case.  They cannot be synchronized to a \
-                file system being treated as case-insensitive.  (File '" ^
-               Path.toString path' ^ "')")
-          in
-          updates := (nm, uiChild) :: !updates;
-          archive
-      | `BadEnc ->
-          let uiChild =
-            Error ("The file name is not encoded in Unicode.  (File '"
-                   ^ Path.toString path' ^ "')")
-          in
-          updates := (nm, uiChild) :: !updates;
-          archive
-      | `BadName ->
-          let uiChild =
-            Error ("The name of this Unix file is not allowed under Windows.  \
-                    (File '" ^ Path.toString path' ^ "')")
-          in
-          updates := (nm, uiChild) :: !updates;
+      | (`Dup _ | `BadEnc | `BadName) as problem ->
+          updates := (nm, filenameError path nm problem) :: !updates;
           archive
     end
   in
   let updateChild oldName name archive status =
     let child = handleChild name archive status in
-    if oldName <> name then
+    if oldName <> name && status = `Ok then
       children := NameMap.add name child (NameMap.remove oldName !children)
     else if child != archive then
       children := NameMap.add oldName child !children
@@ -2099,11 +2097,11 @@ let rec buildUpdateChildren
   let rec matchChild nm archive =
     match !curChildren with
       [] ->
-        updateChild nm nm archive `Abs
+        updateChild nm nm archive (absentFilename nm)
     | (nm', st) :: rem ->
         let c = Name.compare nm nm' in
         if c < 0 then
-          updateChild nm nm archive `Abs
+          updateChild nm nm archive (absentFilename nm)
         else begin
           curChildren := rem;
           if c = 0 then begin
@@ -2288,30 +2286,8 @@ let rec buildUpdatePathTree archive fspath here tree scanInfo =
                 None      -> archive
               | Some arch -> archUpdated := true; arch
               end
-          | `Dup ->
-              let uiChild =
-                Error
-                  ("Two or more files on a case-sensitive system have names \
-                    identical except for case.  They cannot be synchronized \
-                    to a file system being treated as case-insensitive.  (File '" ^
-                   Path.toString path' ^ "')")
-              in
-              updates := (nm, uiChild) :: !updates;
-              archive
-          | `BadEnc ->
-              let uiChild =
-                Error ("The file name is not encoded in Unicode.  (File '"
-                       ^ Path.toString path' ^ "')")
-              in
-              updates := (nm, uiChild) :: !updates;
-              archive
-          | `BadName ->
-              let uiChild =
-                Error
-                  ("The name of this Unix file is not allowed under Windows.  \
-                    (File '" ^ Path.toString path' ^ "')")
-              in
-              updates := (nm, uiChild) :: !updates;
+          | (`Dup _ | `BadEnc | `BadName) as problem ->
+              updates := (nm, filenameError here nm problem) :: !updates;
               archive
         end
       in
@@ -2319,14 +2295,17 @@ let rec buildUpdatePathTree archive fspath here tree scanInfo =
         (fun nm tree' ->
            let inArchive = NameMap.mem nm archChildren in
            let arch =
-             if tree' = PathTreeLeaf || not inArchive then begin
+             (* A watcher may report only a descendant of a newly
+                ambiguous parent. Check each touched level on Windows
+                pairs, sharing one directory listing across siblings. *)
+             if tree' = PathTreeLeaf || not inArchive ||
+                Prefs.read Globals.someHostIsRunningWindows then begin
                let (nm', st) =
                  try
                    NameMap.findi nm (Lazy.force curChildren)
-                 with Not_found -> try
-                   (fst (NameMap.findi nm archChildren), `Abs)
                  with Not_found ->
-                   (nm, `Abs)
+                   let name = if inArchive then fst (NameMap.findi nm archChildren) else nm in
+                   (name, absentFilename name)
                in
                let arch =
                  try NameMap.find nm archChildren with Not_found -> NoArchive
@@ -2408,31 +2387,8 @@ let rec buildUpdate archive fspath fullpath here path pathTree scanInfo =
             (name, checkFilename name)
       in
       match status with
-      | `BadEnc ->
-          let error =
-            Format.sprintf
-              "The filename %s in path %s is not encoded in Unicode"
-              (Name.toString name) (Path.toString fullpath)
-          in
-          (archive, Error error, archivePathLocal fspath fullpath, [])
-      | `BadName ->
-          let error =
-            Format.sprintf
-              "The filename %s in path %s is not allowed under Windows"
-              (Name.toString name) (Path.toString fullpath)
-          in
-          (archive, Error error, archivePathLocal fspath fullpath, [])
-      | `Dup ->
-          let error =
-            Format.sprintf
-              "The path %s is ambiguous at filename %s (i.e., the name \
-               of this path is the same, modulo capitalization, as \
-               another path in a case-sensitive filesystem, and you are \
-               synchronizing this filesystem with a \
-               filesystem being treated as case-insensitive."
-              (Path.toString fullpath) (Name.toString name)
-          in
-          (archive, Error error, archivePathLocal fspath fullpath, [])
+      | (`Dup _ | `BadEnc | `BadName) as problem ->
+          (archive, filenameError here name' problem, archivePathLocal fspath fullpath, [])
       | `Ok ->
           match archive with
             ArchiveDir (desc, children) ->

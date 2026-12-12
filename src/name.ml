@@ -36,7 +36,6 @@ let fromString s =
     ignore(String.index s '/');
     raise (Util.Transient (Printf.sprintf "Filename '%s' contains a '/'" s))
   with Not_found -> () end;
-  (* We ought to consider further checks, e.g., in Windows, no colons *)
   s
 
 let hash n = (Case.ops())#hash n
@@ -47,16 +46,20 @@ let normalize n = (Case.ops())#normalizeFilename n
 
 let badEncoding s = (Case.ops())#badEncoding s
 
-(* Windows file naming conventions are descripted here:
-   <http://msdn.microsoft.com/en-us/library/aa365247(printer).aspx> *)
+(* https://learn.microsoft.com/windows/win32/fileio/naming-a-file
+   Match the device stem before the first extension, including spaces
+   stripped by DOS path handling. Superscripts are UTF-8 sequences, not
+   individual bytes in a character class. Also exclude console handles. *)
 let badWindowsFilenameRe =
-  Re.compile
-    (Re.whole_string
-       (Re.no_case
-          (Re.Posix.re ~opts:[`NoSub]
-             "(.*[\000-\031<>:\"/\\|?*].*)|\
-              ((con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?)|\
-              (.*[. ])")))
+  let open Re in
+  let devices names = no_case (alt (List.map str names)) in
+  let port = seq [devices ["com"; "lpt"];
+                  alt [rg '1' '9'; str "¹"; str "²"; str "³"]] in
+  let device = alt [devices ["con"; "prn"; "aux"; "nul"; "conin$"; "conout$"];
+                    port] in
+  compile (alt [rg '\000' '\031'; set "<>:\"/\\|?*";
+                seq [set ". "; eos];
+                seq [bos; device; rep (char ' '); alt [char '.'; eos]]])
 
 (* FIX: should also check for a max filename length, not sure how much *)
 let badFile s = Re.execp badWindowsFilenameRe s

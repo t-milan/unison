@@ -108,6 +108,181 @@ Test-ReplicaPair 'case-only' {
         (Get-ChildItem -LiteralPath "$right/Docs").Name -ceq 'Report.pdf') 'Changed local spelling'
 }
 
+function Assert-NameProblem($Scan, [string[]] $Fragments) {
+    $item = $Scan.items[0]
+    Assert-Condition ($Scan.items.Count -eq 1 -and $item.direction -eq 'error' -and
+        $Scan.summary.updates_to_do -eq 0) "Expected one blocked name, got $(ConvertTo-Json $Scan.items -Compress -Depth 5)"
+    foreach ($fragment in $Fragments) {
+        # PowerShell's string comparison can equate NFC and NFD.
+        Assert-Condition ($item.problem.Contains($fragment, [StringComparison]::Ordinal)) "Missing '$fragment' in $($item.problem)"
+    }
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 0 -and $sync.skipped -eq 1 -and $sync.exit_code -ne 0) 'Unsafe item transferred'
+}
+
+foreach ($suffix in '.', ' ') {
+    Test-ReplicaPair "name-trailing-$([int][char]$suffix)" {
+        $name = "notes$suffix"
+        $file = "\\?\$left\$name"
+        [IO.File]::WriteAllText($file, 'original')
+        try {
+            Assert-NameProblem (Invoke-Engine scan) @("'$name'", 'Windows', 'Rename')
+            Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 0) 'Created a trimmed name'
+        } finally { [IO.File]::Move($file, "$left/notes.txt") }
+        Sync-Change left_to_right
+        Assert-Condition ([IO.File]::ReadAllText("$right/notes.txt") -ceq 'original') 'Renamed file lost'
+    }
+}
+
+$nfc = "caf$([char]0xe9).txt"
+$nfd = "cafe$([char]0x301).txt"
+
+Test-ReplicaPair 'name-normalization' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/$nfc", 'original') }
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$left/$nfd", 'second')
+    [IO.File]::WriteAllText("$right/$nfc", 'edited on right')
+    Assert-NameProblem (Invoke-Engine scan) @($nfc, $nfd, 'U+0065', 'U+00E9', 'Rename')
+    Assert-Condition ([IO.File]::ReadAllText("$left/$nfc") -ceq 'original' -and
+        [IO.File]::ReadAllText("$left/$nfd") -ceq 'second' -and
+        [IO.File]::ReadAllText("$right/$nfc") -ceq 'edited on right') 'A collision lost data'
+    [IO.File]::Move("$left/$nfd", "$left/second.txt")
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 2 -and $scan.summary.updates_to_do -eq 2) 'Lost history on retry'
+    Assert-Condition ((Invoke-Engine sync).transferred -eq 2) 'Retry failed'
+    Assert-Clean
+    Assert-Condition ([IO.File]::ReadAllText("$left/$nfc") -ceq 'edited on right' -and
+        [IO.File]::ReadAllText("$right/second.txt") -ceq 'second') 'Wrong retry direction'
+}
+
+Test-ReplicaPair 'name-independent-sibling' {
+    [IO.File]::WriteAllText("$left/$nfc", 'first')
+    [IO.File]::WriteAllText("$left/$nfd", 'second')
+    [IO.File]::WriteAllText("$left/safe", 'independent')
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 2 -and $scan.summary.updates_to_do -eq 1) 'Expected one independent copy'
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 1 -and $sync.skipped -eq 1 -and
+        [IO.Directory]::GetFileSystemEntries($right).Length -eq 1 -and
+        [IO.File]::ReadAllText("$right/safe") -ceq 'independent') 'Wrong sibling transferred'
+    Assert-NameProblem (Invoke-Engine scan) @($nfc, $nfd)
+}
+
+Test-ReplicaPair 'name-fold' {
+    # Deseret upper and lower case are distinct on NTFS but fold together in Unicode 16.
+    $upper = [char]::ConvertFromUtf32(0x10400) + '.txt'
+    $lower = [char]::ConvertFromUtf32(0x10428) + '.txt'
+    [IO.File]::WriteAllText("$right/$upper", 'upper')
+    [IO.File]::WriteAllText("$right/$lower", 'lower')
+    Assert-NameProblem (Invoke-Engine scan) @($upper, $lower, 'U+10400', 'U+10428')
+    Assert-Condition ([IO.Directory]::GetFileSystemEntries($left).Length -eq 0) 'Copied ambiguous files'
+    [IO.File]::Move("$right/$lower", "$right/lower.txt")
+    $null = Invoke-Engine scan
+    Assert-Condition ((Invoke-Engine sync).transferred -eq 2) 'Fold retry failed'
+    Assert-Clean
+    Assert-Condition ([IO.File]::ReadAllText("$left/$upper") -ceq 'upper' -and
+        [IO.File]::ReadAllText("$left/lower.txt") -ceq 'lower') 'Fold retry lost data'
+}
+
+Test-ReplicaPair 'name-nested-replacement' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/tree", 'original') }
+    $null = Invoke-Engine scan
+    [IO.File]::Delete("$left/tree")
+    [void][IO.Directory]::CreateDirectory("$left/tree")
+    [IO.File]::WriteAllText("$left/tree/$nfc", 'first')
+    [IO.File]::WriteAllText("$left/tree/$nfd", 'second')
+    [IO.File]::WriteAllText("$left/tree/safe", 'sibling')
+    Assert-NameProblem (Invoke-Engine scan) @("tree/$nfc", "tree/$nfd")
+    Assert-Condition ([IO.File]::ReadAllText("$right/tree") -ceq 'original') 'Installed partial directory'
+    [IO.File]::Move("$left/tree/$nfd", "$left/tree/second.txt")
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/tree/$nfc") -ceq 'first' -and
+        [IO.File]::ReadAllText("$right/tree/second.txt") -ceq 'second' -and
+        [IO.File]::ReadAllText("$right/tree/safe") -ceq 'sibling') 'Incomplete replacement'
+}
+
+Test-ReplicaPair 'name-after-review' {
+    [IO.File]::WriteAllText("$left/$nfd", 'source')
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items[0].direction -eq 'left_to_right') 'Expected a copy'
+    [IO.File]::WriteAllText("$right/$nfc", 'late edit')
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 0 -and $sync.failed.Count -eq 1 -and
+        $sync.failed[0].error.Contains($nfc)) 'Accepted a new NFC target'
+    Assert-Condition ([IO.File]::ReadAllText("$right/$nfc") -ceq 'late edit') 'Overwrote a new NFC target'
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].is_conflict) 'Expected conflict on retry'
+    [IO.File]::Move("$right/$nfc", "$base/saved")
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/$nfc") -ceq 'source') 'Expected NFC creation'
+    [IO.File]::WriteAllText("$right/$nfc", 'reverse edit')
+    Sync-Change right_to_left
+    Assert-Condition ([IO.File]::ReadAllText("$left/$nfd") -ceq 'reverse edit') 'Changed existing NFD spelling'
+}
+
+Test-ReplicaPair 'name-late-decomposed' {
+    [IO.File]::WriteAllText("$left/$nfc", 'source')
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$right/$nfd", 'new destination')
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 0 -and $sync.failed.Count -eq 1 -and
+        $sync.failed[0].error.Contains($nfd)) 'Accepted late decomposed name'
+    Assert-Condition (-not [IO.File]::Exists("$right/$nfc") -and
+        [IO.File]::ReadAllText("$right/$nfd") -ceq 'new destination') 'Created a duplicate'
+    [IO.File]::Move("$right/$nfd", "$base/saved")
+    Sync-Change left_to_right
+}
+
+Test-ReplicaPair 'name-restricted-path' {
+    foreach ($name in $nfc, $nfd) {
+        [void][IO.Directory]::CreateDirectory("$left/$name")
+        [IO.File]::WriteAllText("$left/$name/child", $name)
+    }
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', "path = $nfc/child")}
+    Assert-NameProblem (Invoke-Engine scan) @($nfc, $nfd)
+    Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 0) 'Created an ambiguous parent'
+    [IO.Directory]::Move("$left/$nfd", "$left/other")
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/$nfc/child").Equals($nfc)) 'Wrong restricted path'
+}
+
+Test-ReplicaPair 'name-atomic' {
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', 'atomic = Path tree')}
+    foreach ($root in $left, $right) { [void][IO.Directory]::CreateDirectory("$root/tree") }
+    [IO.File]::WriteAllText("$left/tree/$nfc", 'one')
+    [IO.File]::WriteAllText("$left/tree/$nfd", 'two')
+    [IO.File]::WriteAllText("$right/tree/safe", 'original')
+    Assert-NameProblem (Invoke-Engine scan) @("tree/$nfc", "tree/$nfd")
+    Assert-Condition ([IO.File]::ReadAllText("$right/tree/safe") -ceq 'original') 'Changed atomic directory'
+}
+
+Test-ReplicaPair 'name-long-composed' {
+    $name = 'é' * 130
+    [IO.File]::WriteAllText("$left/$name", 'valid')
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/$name") -ceq 'valid') 'Overlong alternate spelling blocked valid name'
+}
+
+Test-ReplicaPair 'name-exact-root' {
+    $dest = "$base/$nfd"
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $dest; prefs = @('log = false')}
+    [IO.File]::WriteAllText("$left/child", 'original')
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$dest/child") -ceq 'original' -and
+        -not [IO.Directory]::Exists("$base/$nfc")) 'Changed the configured root spelling'
+}
+
+Test-ReplicaPair 'name-type-change' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/$nfd", 'original') }
+    $null = Invoke-Engine scan
+    [IO.File]::Delete("$left/$nfd")
+    [void][IO.Directory]::CreateDirectory("$left/$nfd")
+    [IO.File]::WriteAllText("$left/$nfd/child", 'replacement')
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/$nfd/child") -ceq 'replacement' -and
+        -not [IO.Directory]::Exists("$right/$nfc")) 'Replaced the wrong spelling'
+}
+
 Test-ReplicaPair 'long-path' {
     $sub = ('directory-' * 12) + '/' + ('nested-' * 18) + '/Résumé'
     [void][IO.Directory]::CreateDirectory("$left/$sub")

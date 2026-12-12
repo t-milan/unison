@@ -37,6 +37,10 @@ Emptying the original folder still counts as deleting its contents. If you inten
 
 By default, `Report.pdf` and `report.pdf` identify the same file. Renaming only the capitalization of a file or folder leaves each side's spelling in place. Content edits still synchronize. If the spelling matters, adjust it on both sides and compare again.
 
+**Filename collision** means two entries in one folder match under the current case or Unicode rules. They can look identical. For example, `é` can be one character or an `e` followed by an accent. Compare shows both paths and the first differing Unicode values. Preserve both files and rename one with a distinct base name, then compare again.
+
+For a Windows pair, avoid [reserved device names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file) such as `NUL.txt` and `COM¹.log`, [console handles](https://learn.microsoft.com/en-us/windows/console/console-handles) such as `CONOUT$`, invalid characters and names ending in a dot or space. Rename the entry on the side where it exists. A scan error inside a folder being copied as one item blocks that whole item. Other independent changes can still sync.
+
 Compare reports Windows junctions and volume mount points as errors. If you [previously synchronized a junction](MIGRATION.md#windows-junctions-from-earlier-runs), review the folder on both sides before changing it. To synchronize the contents, select the actual target directory as a separate pair after checking for overlap. Otherwise exclude the link. Avoid replacing folders or reconnecting drives during a sync.
 
 ## When something goes wrong

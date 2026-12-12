@@ -507,6 +507,22 @@ let test_rx_pred_path () =
   check "Name.badFile rejects trailing dot" (Name.badFile (Name.fromString "foo."));
   check "Name.badFile rejects control char" (Name.badFile (Name.fromString "a\nb"));
   check "Name.badFile accepts normal file" (not (Name.badFile (Name.fromString "console.log")));
+  (* Never probe device names with filesystem calls. *)
+  List.iter (fun s ->
+      check (Printf.sprintf "Windows rejects %S" s) (Name.badFile (Name.fromString s)))
+    ["NuL.tar.gz"; "AUX .bak"; "prn  .txt"; "CoM9..log"; "LPT1.bin";
+     "conin$"; "ConOut$.txt"; "a\\b"; "a|b"; "a\000b"; "a\031b";
+     "a<b"; "a>b"; "a\"b"; "a?b"; "a*b"; "a. "; "a ."];
+  List.iter (fun digit ->
+      List.iter (fun prefix ->
+          let s = prefix ^ digit ^ ".txt" in
+          check ("Windows rejects " ^ s) (Name.badFile (Name.fromString s)))
+        ["com"; "Lpt"])
+    ["¹"; "²"; "³"];
+  List.iter (fun s ->
+      check ("Windows accepts " ^ s) (not (Name.badFile (Name.fromString s))))
+    [".CON"; "auxiliary.txt"; "nulled"; "prn1"; "COM0"; "COM10"; "LPT⁴";
+     "lpt1a"; "com¹a"; "conin"; "some .file"; "safe.nul"; "file².txt"];
 
   (* Path basics *)
   let p = Path.fromString "a/b/c.txt" in

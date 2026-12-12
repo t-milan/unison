@@ -722,11 +722,11 @@ let rec reconcile
          let action = Conflict "atomic directory" in
          (equals,
           Tree.add unequals
-            (Different
+            (propagateErrors allowPartial (Different
                  {rc1 = update2replicaContent path true ui1 [] uc1 `DIRECTORY;
                   rc2 = update2replicaContent path true ui2 [] uc2 `DIRECTORY;
                   direction = action; default_direction = action;
-                  errors1 = []; errors2 = []}))
+                  errors1 = []; errors2 = []})))
        else
          (* See if the directory itself should have a reconItem *)
          let dirResult =

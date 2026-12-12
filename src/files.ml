@@ -288,6 +288,37 @@ let makeSymlink =
 
 let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
       (workingDirTo, pathTo) ?exdev prevArch =
+  (* Keep the exact configured root and the reviewed spelling of replacements,
+     including type changes. For new children the NFC target can be distinct
+     from the path checked by checkNoUpdates. Check the actual target too. *)
+  let appeared target =
+    raise (Util.Transient (Printf.sprintf
+      "Destination '%s' appeared after comparison. Compare again before syncing."
+      (Fspath.toPrintString target)))
+  in
+  let pathTo =
+    if prevArch <> Update.NoArchive || Path.isEmpty localPathTo then pathTo else
+    match Path.deconstructRev pathTo with
+    | None -> pathTo
+    | Some (name, parent) ->
+        let nfc = Name.normalize name in
+        (* A late NFD file would survive an NFC rename as a duplicate.
+           Probe that spelling too, without enumerating the whole directory
+           for each new file. checkNoUpdates already checked [name]. *)
+        begin match (Case.ops ())#mode with
+        | (Case.UnicodeSensitive | Case.UnicodeInsensitive) when Sys.win32 ->
+            let nfd = Unicode.decompose (Name.toString name) in
+            (* The optional probe can exceed NTFS's 255 UTF-16 units even
+               for a valid NFC target. to_utf_16 includes a terminator. *)
+            if nfd <> Name.toString name && nfd <> Name.toString nfc &&
+               String.length (Unicode.to_utf_16 nfd) <= 2 * (255 + 1) then begin
+              let alt = Path.child parent (Name.fromString nfd) in
+              if Os.exists workingDirTo alt then appeared (Fspath.concat workingDirTo alt)
+            end
+        | _ -> ()
+        end;
+        Path.child parent nfc
+  in
   debug (fun () -> Util.msg "Renaming %s in %s to %s in %s; root is %s\n"
       (Path.toString pathFrom)
       (Fspath.toDebugString workingDirFrom)
@@ -310,6 +341,7 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
            "Error while renaming %s to %s -- source file has disappeared!"
            (Fspath.toPrintString source) (Fspath.toPrintString target)));
       let filetypeTo = Fileinfo.getType false target Path.empty in
+      if prevArch = Update.NoArchive && filetypeTo <> `ABSENT then appeared target;
 
        (* Windows and Unix operate differently if the target path of a
           rename already exists: in Windows an exception is raised, in
@@ -654,19 +686,6 @@ let copy
   setupTargetPathsAndCreateParentDirectory rootTo
     (pathTo, parentProps)
      >>= fun (workingDir, realPathTo, tempPathTo, localPathTo) ->
-  (* When in Unicode case-insensitive mode, we want to create files
-     with NFC normal-form filenames. *)
-  let realPathTo =
-    match update with
-      `Update _ ->
-        realPathTo
-    | `Copy ->
-        match Path.deconstructRev realPathTo with
-          None ->
-            assert false
-        | Some (name, parentPath) ->
-            Path.child parentPath (Name.normalize name)
-  in
   let errors = ref [] in
   (* Inner loop for recursive copy... *)
   let rec copyRec pFrom      (* Path to copy from *)
@@ -823,14 +842,6 @@ let moveLocal (fspath, ((pathSource, uiSource, pathTarget, uiTarget),
     (Path.toString localPathFrom)
     (Fspath.toDebugString fspath)
     (Path.toString localPathTo));
-  (* When in Unicode case-insensitive mode, we want to create files
-     with NFC normal-form filenames. *)
-  let realPathTo =
-    match Path.deconstructRev realPathTo with
-    | None -> assert false
-    | Some (name, parentPath) ->
-        Path.child parentPath (Name.normalize name)
-  in
   (* Check that move source is unchanged *)
   let fastCheck = Update.useFastChecking () in
   let curSrcArch = Update.checkNoUpdates ~fastCheck fspath localPathFrom uiSource in

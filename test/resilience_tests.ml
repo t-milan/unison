@@ -46,14 +46,14 @@ let fixture_feature () = Features.register "test-retained-peer" None
 
 (* Pin the wire contract independently of the implementation. The peers
    below have no test commands and never need a network listener. *)
-let greeting ?(rpc=1) ?(sync=3) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
+let greeting ?(rpc=1) ?(sync=4) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
   Printf.sprintf "veloUnison %s rpc=%d sync=%d archive=%d fingerprint=%s unicode=%d\n"
     role rpc sync archive hash unicode
 
 let incompatible = [
   "upstream", (function "server" -> "Unison RPC\nVERSIONS 1\n" | _ -> "VERSION 1\n");
   "rpc", (fun role -> greeting ~rpc:2 role);
-  "sync", (fun role -> greeting ~sync:2 role);
+  "sync", (fun role -> greeting ~sync:3 role);
   "archive", (fun role -> greeting ~archive:24 role);
   "fingerprint", (fun role -> greeting ~hash:"MD5" role);
   "unicode", (fun role -> greeting ~unicode:15 role);

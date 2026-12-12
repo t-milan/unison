@@ -13,6 +13,8 @@
 
 Install the same veloUnison revision on both machines. The displayed `2.54.0-fork` version covers incompatible builds. Restart any long-running servers. For SSH, verify which executable the remote account starts. Set `servercmd` to the full remote path if upstream Unison is also installed.
 
+Sync protocol 4 requires the [Windows filename checks](USER_GUIDE.md#windows-folders) and protects the normalized destination during installation. Earlier receivers could overwrite a file created after comparison. Both ends must also stop on disk exhaustion.
+
 For a named CLI profile, run `unison -ui text work -testserver` with your own profile name in place of `work`. This tests the connection without scanning or propagating. If you see `Incompatible remote server`, check both builds and the remote command. A login script printing to standard output can also spoil the greeting. Keep the existing archives. This upgrade retains format 25.
 
 The [handshake](adr/0013-remote-compatibility.md) compares declared rules. It does not identify an exact Git revision or authenticate the peer. Continue using SSH and matching builds.
@@ -44,7 +46,7 @@ Pause scheduled runs and preserve both replicas and their state directories, inc
 
 Back up the state directories before upgrading. The new engine can load earlier format 25 archives. It requires an archived Windows directory to exist, but older archives cannot distinguish a replacement already in place. Check both paths and drives before the first comparison. A first copy to a new, absent destination is still supported.
 
-The next archive commit records the volume serial and directory file index in the Windows archive. Compare alone can commit this change. Earlier builds refuse archives marked `Windows directory identity`. Upgrade remote peers together to sync protocol 3, which also requires both sides to stop on disk exhaustion.
+The next archive commit records the volume serial and directory file index in the Windows archive. Compare alone can commit this change. Earlier builds refuse archives marked `Windows directory identity`.
 
 If the check fails, pause automatic runs. Restore the original folder at its original path, reconnect the drive if needed and compare again. A new folder containing the same files can have a different ID. If the replacement is intentional, preserve both replicas and their state, then follow the separate-state trial above. Review every proposed direction before using the replacement. Without the old history a deleted file can return as a copy. Enabling `ignorearchives` also discards that history for the comparison and bypasses the saved ID.
 

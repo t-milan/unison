@@ -111,18 +111,22 @@ These checks exercise the synchronization protocol on one host. They do not run 
 
 ### Windows filesystem tests
 
-After building the engine, use PowerShell 7.3 or newer on Windows with a temporary directory that supports junctions. Windows CI runs this separately from Dune.
+After building the engine, use PowerShell 7.3 or newer on Windows with a local NTFS temporary directory that supports junctions and distinct composed and decomposed filenames. Windows CI runs this separately from Dune.
 
 ```powershell
 ./test/windows_filesystem_tests.ps1
 ./test/windows_filesystem_tests.ps1 -Case 'junction*'
 ./test/windows_filesystem_tests.ps1 -Case 'root-*'
+./test/windows_filesystem_tests.ps1 -Case 'name-*'
 opam exec -- dune exec test/resilience_tests.exe -- --roots
 ```
 
 The [script](../test/windows_filesystem_tests.ps1) launches the production engine over IPC for each pair with its own temporary state. All junction targets are inside the test fixture and outside both replicas.
 
 - Change only the spelling of a directory and file. With default Windows matching, require no pending operations. Edit each side in turn and verify both local spellings and the new contents.
+- Use extended paths for names ending in a dot or space. Check that errors quote the offending path and that renaming allows a clean retry. Keep device names synthetic in [unit tests](../test/unit_tests.ml), including extensions, spaces before extensions, superscript port numbers, console handles and legal lookalikes.
+- Create both spellings of `café.txt` (NFC and NFD) or a pair of Deseret letters that fold together. Require both names and distinguishing Unicode values in Compare. Check that Sync skips the collision, still copies independent siblings and preserves previous history for a retry in both directions. Cover restricted paths, atomic directories and replacing a file with a directory.
+- After Compare, create the alternate spelling at the destination. Check both directions, the original bytes and retry. Verify first-copy root spelling, a type change on a decomposed name and an NFC filename whose decomposed spelling exceeds the [usual component length limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation).
 - Copy, update and delete a Unicode filename under a path longer than 260 characters. Check the actual results and a clean scan after each operation.
 - Hold a read handle denying replacement after Compare. Require a failed item, retry guidance and the original bytes. Release the handle, retry and check contents and staging cleanup.
 - Reject a junction at Compare. Substitute a junction after Compare for a destination parent during a copy or deletion, or a nested source directory during a tree copy. Verify the target stays unchanged, no partial tree is installed and the original operation succeeds after restoring the directory.
@@ -135,12 +139,12 @@ These tests cover changes between Compare and Sync. They do not rule out changes
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `d4eade5` plus the disk space changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `5e7ada0` plus the filename changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 307 unit/property and 272 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 344 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 29 resilience cases passed, including eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
-- All 22 Windows filesystem cases passed against the production engine. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
+- All 35 Windows filesystem cases passed against the production engine, including 13 filename cases. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
@@ -148,7 +152,7 @@ Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `d4eade5` plus the dis
 
 ## Next regression
 
-Start with the Windows filename checks in [Update](../src/update.ml) and [Name](../src/name.ml). Test reserved device names with extensions, trailing dots and spaces, and pairs of distinct source names that normalize or fold to the same Windows name. Use synthetic names in unit tests where native creation would access a device. For live tests use disposable folders. Verify that Compare identifies the offending path, Sync cannot silently overwrite one entry with another, and renaming the offending file allows a clean retry.
+Use disposable Windows directory pairs with verified case sensitivity on one or both sides. Test the default [case policy](../src/case.ml) and explicit `ignorecase = false`. Include two siblings differing only by case, case-only renames, nested directories and an ordinary case-insensitive destination. Verify that no copy or deletion can affect the wrong spelling and that resolving a collision allows a clean retry. Record any missing filesystem capability and keep the ordinary NTFS tests runnable without it.
 
 ## Deferred SSH verification
 
