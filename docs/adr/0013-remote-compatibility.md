@@ -11,8 +11,8 @@ Upstream Unison and earlier fork builds could agree on RPC framing version 1 whi
 Require both roles to declare the same contract on every new connection in [Remote](../../src/remote.ml). The server speaks first. Each of these ASCII lines ends with a single LF.
 
 ```text
-veloUnison server rpc=1 sync=1 archive=25 fingerprint=BLAKE3 unicode=16
-veloUnison client rpc=1 sync=1 archive=25 fingerprint=BLAKE3 unicode=16
+veloUnison server rpc=1 sync=2 archive=25 fingerprint=BLAKE3 unicode=16
+veloUnison client rpc=1 sync=2 archive=25 fingerprint=BLAKE3 unicode=16
 OK
 ```
 
@@ -29,4 +29,4 @@ This precedes flow control, root canonicalization over RPC, preference exchange,
 
 ## Consequences
 
-Upgrade both ends together, including earlier builds of this fork. Existing format 25 archives keep the same names and bytes. The declaration checks compatibility without pinning a Git revision. A match cannot establish peer identity or detect an implementation that declares the wrong contract. Stick to matching builds over SSH. Raw socket authentication and encryption remain [open issues](../ROADMAP.md).
+Upgrade both ends together, including earlier builds of this fork. Sync protocol 2 adds the required [Windows replica check](0014-windows-root-identity.md). Existing format 25 archives keep the same names. The next Windows directory commit adds a local property using the feature mechanism. The declaration checks compatibility without pinning a Git revision. A match cannot establish peer identity or detect an implementation that declares the wrong contract. Stick to matching builds over SSH. Raw socket authentication and encryption remain [open issues](../ROADMAP.md).

@@ -82,6 +82,10 @@ val foundArchives : unit -> bool
 (* Unlock the archives, if they are locked. *)
 val unlockArchives : unit -> unit Lwt.t
 
+(* Record Windows directories at profile open, then revalidate both roots
+   against the loaded archives before using a reviewed plan. *)
+val checkReplicaRoots : ?opening:bool -> unit -> unit Lwt.t
+
 (* Translate a global path for transfer using the archive. On Windows
    recheck parent directories before accessing the path. *)
 val translatePath : Common.root -> Path.t -> Path.local Lwt.t

@@ -154,6 +154,7 @@ module State = struct
     archiveCache : (string, archive) Hashtbl.t;
     archivePropCache : (string, Proplist.t) Hashtbl.t;
     archiveDirty : (string, bool) Hashtbl.t;
+    openedDirectories : (string, string) Hashtbl.t;
     heldLocks : (string, bool) Hashtbl.t;
     mutable locked : bool;
     mutable fileLength : int;
@@ -167,6 +168,7 @@ module State = struct
     archiveCache = Hashtbl.create 7;
     archivePropCache = Hashtbl.create 7;
     archiveDirty = Hashtbl.create 7;
+    openedDirectories = Hashtbl.create 2;
     heldLocks = Hashtbl.create 4;
     locked = false;
     fileLength = 0;
@@ -194,6 +196,7 @@ module State = struct
     Hashtbl.clear st.archiveCache;
     Hashtbl.clear st.archivePropCache;
     Hashtbl.clear st.archiveDirty;
+    Hashtbl.clear st.openedDirectories;
     st.fileLength <- 0;
     st.t0 <- 0.;
     Hashtbl.clear st.previousFindOptions
@@ -438,6 +441,12 @@ let mpaths = PathMap.m Proplist.m
 let propPathKey : Proplist.t PathMap.t Proplist.key =
   Proplist.register "paths" mpaths
 
+(* This property is local to one archive. Advertise it only in archives
+   that actually use it, so older readers stop before decoding the payload. *)
+let rootIdFeature = "Windows directory identity"
+let _ = Features.register rootIdFeature None
+let rootIdKey = Proplist.register rootIdFeature Umarshal.string
+
 let mpayload = Umarshal.prod4
                  marchive Umarshal.string Umarshal.string Proplist.m
                  Umarshal.id Umarshal.id
@@ -597,7 +606,9 @@ let storeArchiveLocal fspath thisRoot archive hash magic properties =
                 (Util.time2string (Util.time()))
                 ((Case.ops())#modeDesc));
    write_str "\030";
-   write_str (String.concat "\030" (Features.changingArchiveFormat ()));
+   let features = Features.changingArchiveFormat () in
+   let features = if Proplist.mem rootIdKey properties then rootIdFeature :: features else features in
+   write_str (String.concat "\030" features);
    write_str "\n";
    let paths =
      try Proplist.find propPathKey properties with Not_found -> PathMap.empty in
@@ -752,6 +763,67 @@ let setArchivePropsLocal (thisRoot: string) (props: Proplist.t) =
   in
   Hashtbl.replace st.archivePropCache thisRoot props;
   if changed then Hashtbl.replace st.archiveDirty thisRoot true
+
+(* A missing directory replica is not a deletion. Old archives have no ID,
+   but an archived directory still has to exist. A new, absent target may
+   legitimately be created by the first copy. File roots are replaceable. *)
+let windowsRootId fspath archive expected =
+  let reject why =
+    raise (Util.Fatal (Printf.sprintf
+      "Windows replica root %s %s. Restore the original folder or reconnect \
+       the drive, then compare again." (Fspath.toPrintString fspath) why))
+  in
+  let actual =
+    try
+      match Fs.lstat fspath with
+      | { Unix.LargeFile.st_kind = Unix.S_DIR; _ } ->
+          Some (System.windows_directory_id (System.extendedPath (Fspath.toString fspath)))
+      | _ -> None
+      | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None
+    with
+    | Unix.Unix_error (e, op, _) ->
+        reject (Printf.sprintf "cannot be verified (%s: %s)" op (Unix.error_message e))
+  in
+  match expected, actual, archive with
+  | Some old, Some id, _ when old <> id -> reject "has been replaced"
+  | Some _, None, _ | _, None, ArchiveDir _ -> reject "is missing or no longer a directory"
+  | _ -> actual
+
+let archivedRootId props =
+  try Some (Proplist.find rootIdKey props) with Not_found -> None
+
+let checkReplicaRoot fspath =
+  if Sys.win32 then begin
+    let root = thisRootsGlobalName fspath in
+    let props = getArchiveProps root in
+    (* A saved identity takes priority if the profile was opened while the
+       wrong device was connected. Restoring the original must allow retry. *)
+    let expected = match archivedRootId props with
+      | Some _ as id -> id
+      | None -> Hashtbl.find_opt (State.current ()).openedDirectories root
+    in
+    match windowsRootId fspath (getArchive root) expected with
+    | Some id when not (Proplist.mem rootIdKey props) ->
+        setArchivePropsLocal root (Proplist.add rootIdKey id props)
+    | _ -> ()
+  end
+
+let checkRootOnHost =
+  Remote.registerRootCmd "checkReplicaRoot" Umarshal.bool Umarshal.unit
+    (fun (fspath, opening) ->
+      if opening && Sys.win32 then begin
+        let dirs = (State.current ()).openedDirectories in
+        let root = thisRootsGlobalName fspath in
+        match windowsRootId fspath NoArchive None with
+        | None -> Hashtbl.remove dirs root
+        | Some id -> Hashtbl.replace dirs root id
+      end else checkReplicaRoot fspath;
+      Lwt.return ())
+
+let checkReplicaRoots ?(opening=false) () =
+  if Prefs.read Globals.someHostIsRunningWindows then
+    Globals.allRootsIter (fun r -> checkRootOnHost r opening)
+  else Lwt.return ()
 
 let fileUnchanged oldInfo newInfo =
   match oldInfo, newInfo with
@@ -1263,7 +1335,9 @@ let stagedArchiveSummary =
     (fun (fspath, ()) ->
       let name, root = archiveName fspath NewArch in
       let archive = loadArchiveLocal (Util.fileInUnisonDir name) root in
-      Lwt.return (Option.map (fun (_, hash, magic, _) -> hash, magic) archive))
+      Lwt.return (Option.map (fun (tree, hash, magic, props) ->
+        if Sys.win32 then ignore (windowsRootId fspath tree (archivedRootId props));
+        hash, magic) archive))
   in
   fun root ->
     Remote.commandAvailable root cmd >>= fun available ->
@@ -2598,12 +2672,6 @@ let findLocal wantWatcher fspath pathList subpaths :
     "findLocal %s (%s)\n" (Fspath.toDebugString fspath)
     (String.concat " " (List.map Path.toString pathList)));
   addHashToTempNames fspath;
-  (* Maybe we should remember the device number where the root lives at
-     the beginning of update detection, so that we can check, below, that
-     the device has not changed.  This check would allow us to abort in case
-     the root is on a removable device and this device gets removed during
-     update detection, causing all the files to appear to have been
-     deleted.  --BCP 2006 *)
   let (arcName,thisRoot) = archiveName fspath MainArch in
   let archive = getArchive thisRoot in
   let (rescanProps, dirStamp) = checkNoUpdatePredicateChange thisRoot pathList in
@@ -2734,6 +2802,7 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
             loadArchives false >>= fun (_, checksums) ->
             Lwt.return checksums)
           end end >>= (fun checksums ->
+          checkReplicaRoots () >>= fun () ->
           checkArchiveCaseSensitivity checksums >>= fun () ->
           begin if Prefs.read dumpArchives then
             Globals.allRootsIter (fun r -> dumpArchiveOnRoot r ())
@@ -2751,6 +2820,7 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
               | _        -> ()
               end)
             >>= (fun updates ->
+          checkReplicaRoots () >>= fun () ->
           begin Globals.allRootsIter (fun r ->
             match r with
             | (Local, _) -> Lwt.return ()
@@ -2816,6 +2886,7 @@ let findUpdates ?wantWatcher subpaths =
 
 (* To prepare for committing, write to Scratch Archive *)
 let prepareCommitLocal (fspath, magic) =
+  checkReplicaRoot fspath;
   let (newName, root) = archiveName fspath ScratchArch in
   let archive = getArchive root in
   (**

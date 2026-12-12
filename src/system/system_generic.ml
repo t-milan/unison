@@ -20,6 +20,7 @@ type fspath = string
 let mfspath = Umarshal.string
 
 let extendedPath f = f
+let windows_directory_id _ = invalid_arg "windows_directory_id"
 
 let fspathToDebugString f = String.escaped f
 

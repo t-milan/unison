@@ -26,6 +26,7 @@ VeloSyncView ↔ SyncPresenter                  uitext.ml
 
 ## Invariants to preserve
 
+- [Update](../src/update.ml) records the identity of each Windows replica directory at session open and in its archive. Check both roots before and after scanning, before propagation and before the deletion pass. Validate each root again when preparing its archive and before accepting staged recovery. See [ADR-0014](adr/0014-windows-root-identity.md) for first-copy and upgrade behavior.
 - Windows [lstat](../src/system/system_win_stubs.c) refuses junctions and volume mount points. It inspects only the final component. [Fileinfo.checkWindowsParents](../src/fileinfo.ml) checks the existing parent chain when translating a transfer path and during the final destination check. [Files.copy](../src/files.ml) also checks the directories in a reviewed local source tree before staging it. These checks catch changes since Compare. Concurrent changes between a check and the following system call can still race.
 - [Remote](../src/remote.ml) checks both peers' RPC and synchronization versions, archive format, fingerprint and Unicode rules before dispatching commands. [Sync_format](../src/sync_format.ml) supplies the shared format constants. Keep optional feature negotiation separate. See [ADR-0013](adr/0013-remote-compatibility.md) for version changes.
 - Keep archive locks from scan through review and propagation. Use `Update.commitUpdates ~keepLocks:true` only for intermediate checkpoints. Reuse the stable advisory lock file, since unlinking it after release can race a new owner.

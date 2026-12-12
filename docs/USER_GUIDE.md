@@ -31,6 +31,10 @@ Update can overwrite files even when it preserves destination-only files. Check 
 
 ## Windows folders
 
+The engine remembers each Windows replica folder by its volume and directory ID. If the folder disappears or a different folder takes its place, restore the original folder at the same path or reconnect the correct drive. Choose **Compare** again and review the proposed operations. Creating a new folder with the same name will not restore the original identity.
+
+Emptying the original folder still counts as deleting its contents. If you intended to replace a drive or restore a backup into a new folder, follow the [migration guidance](MIGRATION.md#windows-directory-identity) before syncing.
+
 By default, `Report.pdf` and `report.pdf` identify the same file. Renaming only the capitalization of a file or folder leaves each side's spelling in place. Content edits still synchronize. If the spelling matters, adjust it on both sides and compare again.
 
 Compare reports Windows junctions and volume mount points as errors. If you [previously synchronized a junction](MIGRATION.md#windows-junctions-from-earlier-runs), review the folder on both sides before changing it. To synchronize the contents, select the actual target directory as a separate pair after checking for overlap. Otherwise exclude the link. Avoid replacing folders or reconnecting drives during a sync.

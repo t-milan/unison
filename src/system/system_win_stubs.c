@@ -344,6 +344,43 @@ static value win_alloc_stats(uintnat dev, uintnat ino, uintnat kind,
   CAMLreturn (v);
 }
 
+/* The fast stat path omits the volume and folds the file index. For the
+   two replica directories we need both values from the same handle. */
+CAMLprim value win_directory_id(value path)
+{
+  CAMLparam1(path);
+  BY_HANDLE_FILE_INFORMATION info;
+  char id[27];
+  DWORD err = ERROR_SUCCESS;
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  caml_release_runtime_system();
+  HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                         NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    err = GetLastError();
+  } else {
+    if (!GetFileInformationByHandle(h, &info))
+      err = GetLastError();
+    else if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+      err = ERROR_DIRECTORY;
+    else if (!info.nFileIndexLow && !info.nFileIndexHigh)
+      err = ERROR_NOT_SUPPORTED;
+    CloseHandle(h);
+  }
+  caml_stat_free(wpath);
+  caml_acquire_runtime_system();
+  if (err != ERROR_SUCCESS) {
+    caml_win32_maperr(err);
+    caml_uerror("reading replica directory ID", path);
+  }
+  snprintf(id, sizeof id, "%08lx-%08lx%08lx", info.dwVolumeSerialNumber,
+           info.nFileIndexHigh, info.nFileIndexLow);
+  CAMLreturn(caml_copy_string(id));
+}
+
 CAMLprim value win_stat(value path, value lstat)
 {
   uintnat dev;

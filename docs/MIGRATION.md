@@ -4,7 +4,7 @@
 
 | Component | Current behavior |
 |---|---|
-| Archive | Format 25, BLAKE3 fingerprints and Unicode 16. The format number participates in the filename. Older archives do not establish history for this build. |
+| Archive | Format 25, BLAKE3 fingerprints and Unicode 16. Earlier formats have different filenames and cannot establish history. Read about [Windows directory identity](#windows-directory-identity) before upgrading a format 25 pair. |
 | CLI and remote server | Upgrade both ends together. The engine refuses upstream Unison, earlier builds without the fork handshake and peers declaring different synchronization rules. |
 | Desktop and engine | Keep the bundled executables together. IPC version 1 includes extensions such as retained scans and GUI profile eligibility. |
 | Transport | Prefer SSH. Raw `-socket` traffic lacks authentication and encryption. Loopback is the default bind address. |
@@ -39,6 +39,14 @@ To roll back, stop the fork, preserve its state and review any changes to both f
 An older version's files normally have different names and remain untouched. A damaged file or a header for different roots at a current archive path stops comparison. Recovery also stops if a complete staged pair cannot be verified as one commit.
 
 Pause scheduled runs and preserve both replicas and their state directories, including `ar*` and `tm*` files. Verify the selected roots, aliases, state directories and engine versions on both ends. Avoid deleting a single archive or enabling `ignorearchives` to clear the error. Starting from scratch can turn an earlier deletion into a proposed copy.
+
+## Windows directory identity
+
+Back up the state directories before upgrading. The new engine can load earlier format 25 archives. It requires an archived Windows directory to exist, but older archives cannot distinguish a replacement already in place. Check both paths and drives before the first comparison. A first copy to a new, absent destination is still supported.
+
+The next archive commit records the volume serial and directory file index in the Windows archive. Compare alone can commit this change. Earlier builds refuse archives marked `Windows directory identity`. Upgrade remote peers together to sync protocol 2.
+
+If the check fails, pause automatic runs. Restore the original folder at its original path, reconnect the drive if needed and compare again. A new folder containing the same files can have a different ID. If the replacement is intentional, preserve both replicas and their state, then follow the separate-state trial above. Review every proposed direction before using the replacement. Without the old history a deleted file can return as a copy. Enabling `ignorearchives` also discards that history for the comparison and bypasses the saved ID.
 
 ## Windows junctions from earlier runs
 

@@ -97,6 +97,8 @@ module type Full = sig
 include Core with type fspath = string
 
 val extendedPath : string -> fspath
+(* Windows volume serial and file index, independent of truncated stat fields. *)
+val windows_directory_id : fspath -> string
 
 val putenv : string -> string -> unit
 val getenv : string -> string

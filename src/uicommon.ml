@@ -1404,7 +1404,8 @@ module Session = struct
     if numRemote = 0 then Prefs.set Xferhint.xferbycopying false;
     if Prefs.read Globals.paths = [] then Prefs.set Globals.paths [Path.empty];
     Globals.setRootsInitialized true;
-    connectRoots ~displayWaitMessage ()
+    connectRoots ~displayWaitMessage ();
+    Lwt_main.run (Update.checkReplicaRoots ~opening:true ())
 
   let open_profile ?(displayWaitMessage = fun () -> ()) profileName =
     close_session ();
@@ -1464,6 +1465,7 @@ module Session = struct
       ?(abort_requested = fun () -> false)
       ?(commit_archive = true)
       reconItemList =
+    Lwt_main.run (Update.checkReplicaRoots ());
     let summary = summarize reconItemList in
     if summary.updates_to_do = 0 then begin
       if commit_archive && Update.foundArchives () && Prefs.read repeat = `NoRepeat
@@ -1584,6 +1586,8 @@ module Session = struct
               transportItems items
                 (fun { ri; _ } -> not (Common.isDeletion ri))
                 ui_wrapper;
+              if Array.exists (fun { ri; _ } -> Common.isDeletion ri) items then
+                Lwt_main.run (Update.checkReplicaRoots ());
               transportItems items
                 (fun { ri; _ } -> Common.isDeletion ri)
                 ui_wrapper);

@@ -220,4 +220,124 @@ Test-ReplicaPair 'junction-deletion' {
     Assert-Condition (-not [IO.File]::Exists("$right/sub/file.txt")) 'Failed to retry deletion'
 }
 
+function Get-ArchiveSnapshot {
+    $archives = @(Get-ChildItem -LiteralPath $state -File -Filter 'ar*' | Sort-Object Name)
+    Assert-Condition ($archives.Count -eq 2) 'Expected both main archives'
+    ($archives | ForEach-Object { $_.Name + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ','
+}
+
+function Assert-RootFailure([string] $Method, [string] $Root) {
+    try {
+        $result = Invoke-Engine $Method
+    } catch {
+        $message = $_.Exception.Message
+        if ($message -notmatch 'replica root' -or $message -notmatch 'restore' -or
+            -not $message.Replace('\', '/').Contains($Root.Replace('\', '/'))) { throw }
+        return
+    }
+    throw "Expected a root error on $Method, got $(ConvertTo-Json $result -Depth 5 -Compress)"
+}
+
+foreach ($swap in 'missing', 'replaced') {
+    Test-ReplicaPair "root-$swap-before-first-compare" {
+        [IO.File]::WriteAllText("$left/item.txt", 'pending')
+        [IO.Directory]::Move($right, "$base/saved")
+        if ($swap -eq 'replaced') { [void][IO.Directory]::CreateDirectory($right) }
+        Assert-RootFailure scan $right
+        Assert-Condition (@(Get-ChildItem -LiteralPath $state -File -Filter 'ar*').Count -eq 0) 'Committed first scan'
+        if ($swap -eq 'replaced') { [IO.Directory]::Move($right, "$base/replacement") }
+        [IO.Directory]::Move("$base/saved", $right)
+        Sync-Change left_to_right
+    }
+    foreach ($phase in 'compare', 'reopen', 'copy', 'delete-source', 'delete-target') {
+        Test-ReplicaPair "root-$swap-$phase" {
+            foreach ($root in $left, $right) {
+                [IO.File]::WriteAllText("$root/keep.txt", 'keep')
+                [IO.File]::WriteAllText("$root/item.txt", 'original')
+            }
+            $null = Invoke-Engine scan
+            $victim = if ($phase -eq 'delete-source') { $left } else { $right }
+            $saved = Join-Path $base saved
+            $deleting = $phase -like 'delete-*'
+            $review = $deleting -or $phase -eq 'copy'
+            if ($review) {
+                if ($deleting) { [IO.File]::Delete("$left/item.txt") }
+                else { [IO.File]::WriteAllText("$left/new.txt", 'pending') }
+                $scan = Invoke-Engine scan
+                Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].direction -eq 'left_to_right' -and
+                    $scan.items[0].is_deletion -eq $deleting) 'Unexpected review'
+            }
+            $before = Get-ArchiveSnapshot
+            [IO.Directory]::Move($victim, $saved)
+            if ($swap -eq 'replaced') {
+                [void][IO.Directory]::CreateDirectory($victim)
+                [IO.File]::WriteAllText("$victim/unrelated.txt", 'unrelated')
+                if ($phase -eq 'delete-target') { [IO.File]::Copy("$saved/item.txt", "$victim/item.txt") }
+            }
+            if ($phase -eq 'reopen') {
+                $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false')}
+            }
+            if ($review) { Assert-RootFailure sync $victim }
+            Assert-RootFailure scan $victim
+            Assert-Condition ((Get-ArchiveSnapshot) -ceq $before) 'Changed sync history'
+            if ($swap -eq 'replaced') {
+                Assert-Condition ([IO.File]::ReadAllText("$victim/unrelated.txt") -ceq 'unrelated' -and
+                    -not [IO.File]::Exists("$victim/new.txt")) 'Changed replacement folder'
+                if ($phase -eq 'delete-target') {
+                    Assert-Condition ([IO.File]::ReadAllText("$victim/item.txt") -ceq 'original') 'Deleted from replacement'
+                }
+                [IO.Directory]::Move($victim, "$base/unrelated")
+            }
+            Assert-Condition (-not [IO.Directory]::Exists($victim)) 'Recreated missing root'
+            [IO.Directory]::Move($saved, $victim)
+            Assert-Condition ([IO.File]::ReadAllText("$right/item.txt") -ceq 'original' -and
+                [IO.File]::ReadAllText("$left/keep.txt") -ceq 'keep' -and
+                [IO.File]::ReadAllText("$right/keep.txt") -ceq 'keep') 'Lost original data'
+            if ($review) { Sync-Change left_to_right } else { Assert-Clean }
+        }
+    }
+}
+
+Test-ReplicaPair 'root-staged-recovery' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/item.txt", 'original') }
+    $null = Invoke-Engine scan
+    $before = Get-ArchiveSnapshot
+    foreach ($file in Get-ChildItem -LiteralPath $state -File -Filter 'ar*') {
+        [IO.File]::Copy($file.FullName, (Join-Path $state ('tm' + $file.Name.Substring(2))))
+    }
+    [IO.Directory]::Move($right, "$base/saved")
+    [void][IO.Directory]::CreateDirectory($right)
+    [IO.File]::WriteAllText("$right/item.txt", 'original')
+    Assert-RootFailure scan $right
+    Assert-Condition ((Get-ArchiveSnapshot) -ceq $before -and
+        @(Get-ChildItem -LiteralPath $state -File -Filter 'tm*').Count -eq 2) 'Consumed staged archives'
+    [IO.Directory]::Move($right, "$base/unrelated")
+    [IO.Directory]::Move("$base/saved", $right)
+    Assert-Clean
+    Assert-Condition (@(Get-ChildItem -LiteralPath $state -File -Filter 'tm*').Count -eq 0) 'Failed recovery'
+}
+
+Test-ReplicaPair 'root-first-copy' {
+    [IO.Directory]::Delete($right)
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false')}
+    [IO.File]::WriteAllText("$left/item.txt", 'original')
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/item.txt") -ceq 'original') 'First copy failed'
+    [IO.Directory]::Move($right, "$base/saved")
+    Assert-RootFailure scan $right
+    [IO.Directory]::Move("$base/saved", $right)
+    Assert-Clean
+}
+
+Test-ReplicaPair 'root-intentionally-empty' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/item.txt", 'original') }
+    $null = Invoke-Engine scan
+    [IO.File]::Delete("$left/item.txt")
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].is_deletion -and
+        $scan.dangerous_paths.Count -gt 0) 'Expected normal big deletion review'
+    [IO.File]::WriteAllText("$left/item.txt", 'original')
+    Assert-Clean
+}
+
 if ($script:executed -eq 0) { throw "No tests matched $Case" }

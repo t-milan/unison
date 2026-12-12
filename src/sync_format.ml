@@ -11,7 +11,7 @@ let archiveHeader =
 
 (* Bump for incompatible synchronization semantics or required RPC
    commands even when the archive and RPC framing are unchanged. *)
-let protocol = 1
+let protocol = 2
 
 let compatibility =
   Printf.sprintf "sync=%d archive=%d fingerprint=%s unicode=%d"

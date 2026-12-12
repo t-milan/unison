@@ -76,6 +76,7 @@ let sys_error e =
 (****)
 
 external stat_impl : string -> bool -> Unix.LargeFile.stats = "win_stat"
+external windows_directory_id : string -> string = "win_directory_id"
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
 

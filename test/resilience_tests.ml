@@ -46,14 +46,14 @@ let fixture_feature () = Features.register "test-retained-peer" None
 
 (* Pin the wire contract independently of the implementation. The peers
    below have no test commands and never need a network listener. *)
-let greeting ?(rpc=1) ?(sync=1) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
+let greeting ?(rpc=1) ?(sync=2) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
   Printf.sprintf "veloUnison %s rpc=%d sync=%d archive=%d fingerprint=%s unicode=%d\n"
     role rpc sync archive hash unicode
 
 let incompatible = [
   "upstream", (function "server" -> "Unison RPC\nVERSIONS 1\n" | _ -> "VERSION 1\n");
   "rpc", (fun role -> greeting ~rpc:2 role);
-  "sync", (fun role -> greeting ~sync:2 role);
+  "sync", (fun role -> greeting ~sync:1 role);
   "archive", (fun role -> greeting ~archive:24 role);
   "fingerprint", (fun role -> greeting ~hash:"MD5" role);
   "unicode", (fun role -> greeting ~unicode:15 role);
@@ -168,6 +168,34 @@ let run_pairs base =
     with_pair "second" false (fun sync_second -> sync_second ());
     sync_first ())
 
+(* Change the root synchronously at a real scan callback, or on the peer
+   after review. No sleeps, polling or fault hooks in the production engine. *)
+let change_root base phase scan =
+  let _, right = roots base in
+  let saved = path base "saved" in
+  let changed = ref false in
+  let swap _ =
+    if not !changed then begin
+      Unix.rename right saved;
+      changed := true;
+      if phase <> "missing-during-scan" then begin
+        Unix.mkdir right 0o700;
+        write (marker right) old
+      end
+    end
+  in
+  let attempt () =
+    if phase = "replaced-peer" then begin
+      let items = (scan ()).Session.items in
+      require "expected a pending deletion" (List.length items = 1 && Common.isDeletion (List.hd items));
+      swap ();
+      ignore (Session.propagate items)
+    end else ignore (Session.scan ~on_status:swap ~displayWaitMessage:ignore ())
+  in
+  match attempt () with
+  | exception Util.Fatal reason when !changed && Util.findsubstring "replica root" reason <> None -> ()
+  | _ -> failwith ("expected a root failure: " ^ phase)
+
 let run_worker base mode phase =
   let left, right = roots base in
   let delta = String.starts_with ~prefix:"rsync-" mode in
@@ -185,7 +213,9 @@ let run_worker base mode phase =
   Session.open_roots ~prefs src dst;
   Fun.protect ~finally:Session.close_session (fun () ->
     let scan () = Session.scan ~displayWaitMessage:ignore () in
-    if phase = "mixed" then
+    if List.mem phase ["missing-during-scan"; "replaced-during-scan"; "replaced-peer"] then
+      change_root base phase scan
+    else if phase = "mixed" then
       match scan () with
       | exception Util.Fatal reason when Util.findsubstring "different commits" reason <> None -> ()
       | _ -> failwith "mixed staged generations were accepted"
@@ -309,6 +339,35 @@ let with_fixture mode phase test =
     Unix.putenv "VELO_TEST_FIXTURE" base;
     test left right home worker;
     Printf.printf "PASS %s/%s\n%!" mode phase)
+
+let root_cases () =
+  if Sys.win32 then
+    List.iter (fun (mode, phase) ->
+      with_fixture mode phase (fun left right home worker ->
+        List.iter (fun dir ->
+          write (marker dir) old;
+          write (path dir "keep") "keep") [left; right];
+        worker "seed";
+        let snapshot () =
+          files_with_prefix home "ar" |> List.sort compare
+          |> List.map (fun name -> read (path home name))
+        in
+        let before = snapshot () in
+        require "expected two main archives" (List.length before = 2);
+        if phase = "replaced-peer" then Unix.unlink (marker left);
+        worker phase;
+        require "root failure changed archives" (snapshot () = before);
+        let base = Filename.dirname right in
+        if phase = "missing-during-scan" then
+          require "recreated missing directory" (not (Sys.file_exists right))
+        else begin
+          require "modified replacement directory" (read (marker right) = old);
+          Unix.rename right (path base "replacement")
+        end;
+        Unix.rename (path base "saved") right;
+        require "changed original directory" (read (marker right) = old);
+        worker (if phase = "replaced-peer" then "deletion" else "clean")))
+      ["local", "missing-during-scan"; "local", "replaced-during-scan"; "send", "replaced-peer"]
 
 let staging_file right =
   match files_with_prefix right ".unison." with
@@ -475,8 +534,10 @@ let () =
   | [_; "--cli"; engine] -> cli_compatibility engine
   | [_; "--compatibility"] -> compatibility_cases ()
   | [_; "--delta"] -> delta_cases ()
+  | [_; "--roots"] -> root_cases ()
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
+      root_cases ();
       remote_recovery ();
       delta_cases ();
       compatibility_cases ();

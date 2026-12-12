@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [missing and replaced replica roots](TESTING.md#next-regression) before addressing disk space failures and filename collisions. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [running out of disk space](TESTING.md#next-regression) during file copies and archive commits, then tackle filename collisions. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -37,8 +37,9 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Check versioned archive names and header integrity. Reject misplaced or inconsistent archives. Validate staged generations across both roots before recovery replaces either main. See [recovery tests](TESTING.md#recovery-fixture).
 - [x] Require matching [remote compatibility declarations](adr/0013-remote-compatibility.md) before any RPC. Verify client and server rejection, optional feature differences and a production CLI transfer [over pipes](TESTING.md#remote-compatibility).
 - [x] Exercise default Windows case matching, long Unicode paths and locked replacements. Block junction traversal during comparison and recheck reviewed paths before propagation. See [Windows filesystem tests](TESTING.md#windows-filesystem-tests).
-- [ ] Test missing and replaced roots during comparison and review. Guard against unintended deletion or recreation after a drive disappears. Verify behavior on removable drives and SMB.
-- [ ] Test exhausted disk space, reserved Windows names, Unicode collisions, case-sensitive directories and explicit symlink handling. Measure the cost of Windows parent directory checks. Exercise cloud file placeholders and volume mount points on real storage.
+- [x] Detect missing and replaced Windows directory roots before and during Compare, after review and during staged recovery. Verify [restoration and retry](TESTING.md#windows-filesystem-tests) with disposable local directories and a peer over pipes.
+- [ ] Test exhausted disk space during copies and archive commits, reserved Windows names, Unicode collisions, case-sensitive directories and explicit symlink handling.
+- [ ] Check directory IDs and disconnects on removable drives and SMB. Exercise cloud file placeholders and volume mount points on real storage. Measure the cost of Windows parent and root checks.
 - [ ] Walk through migration using actual older builds on disposable replicas.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile.

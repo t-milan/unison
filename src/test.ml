@@ -24,7 +24,7 @@ let (>>=) = Lwt.(>>=)
 let debug = Trace.debug "test"
 let verbose = Trace.debug "test"
 
-let rec remove_file_or_dir d =
+let rec remove_file_or_dir ?(keepDir=false) d =
   match try Some(Fs.lstat d) with Unix.Unix_error((Unix.ENOENT | Unix.ENOTDIR),_,_) -> None with
   | Some(s) ->
     if s.Unix.LargeFile.st_kind = Unix.S_DIR then begin
@@ -40,7 +40,7 @@ let rec remove_file_or_dir d =
             end
         | None ->
             handle.Fs.closedir ();
-            Fs.rmdir d
+            if not keepDir then Fs.rmdir d
       in loop ()
     end else
       Fs.unlink d
@@ -164,8 +164,14 @@ let writefs p fs =
         Fs.mkdir p default_perm;
         List.iter (fun (x,cont) -> loop (extend p x) cont) files
   in
-  remove_file_or_dir p;
-  loop p fs
+  (* Fixtures replace the contents of a replica, preserving its identity. *)
+  match fs with
+  | Dir files when Os.exists p Path.empty ->
+      remove_file_or_dir ~keepDir:true p;
+      List.iter (fun (x,cont) -> loop (extend p x) cont) files
+  | _ ->
+      remove_file_or_dir p;
+      loop p fs
 
 let checkRootEmpty : Common.root -> unit -> unit Lwt.t =
   Remote.registerRootCmd
