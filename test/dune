@@ -3,6 +3,11 @@
  (modules unit_tests)
  (libraries unison_lib lwt lwt.unix re unix))
 
+(test
+ (name resilience_tests)
+ (modules resilience_tests)
+ (libraries unison_lib lwt lwt.unix re unix))
+
 (executable
  (name fsmonitor_tests)
  (modules fsmonitor_tests)

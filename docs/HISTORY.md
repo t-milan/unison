@@ -120,3 +120,5 @@ Benchmarks run on SSD, SATA HDD and USB HDD with warm and cold caches; see [BENC
 - Added GUI compatibility checks to profile listing and both profile write methods. The GUI declines profiles containing unsupported directives. IPC writes use a flushed temporary file and same-directory replacement.
 - Refreshed the engine bundle during incremental desktop builds. The live C++ integration test now requires the engine produced by Dune.
 - Added regression coverage for competing processes, retained sessions, profile protection, desktop behavior and five interrupted archive commit states. See [Testing](TESTING.md).
+- Reproduced cancellation during the last copy progress callback installing a replacement and reporting success. Added an abort check in [Copy.file](../src/copy.ml) before handing off the staged file.
+- Added [subprocess tests](../test/resilience_tests.ml) for interrupted transfers, stale comparisons and termination between the two main archive replacements. The test executable can act as both ends of an RPC transfer over pipes.

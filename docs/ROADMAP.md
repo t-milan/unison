@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, test an interrupted file replacement and safe retry** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, isolate state across retained comparisons** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -29,8 +29,9 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Keep filters and lock cleanup scoped to the selected IPC comparison.
 - [x] Simulate five interrupted archive commit states in [IPC tests](../test/ipc_tests.ml). Each restarts twice and checks proposed direction, cleanup and unchanged replicas.
 - [x] Document [desktop profile compatibility](adr/0011-desktop-profile-compatibility.md) and [the limits of inline verification](adr/0012-copy-verification.md).
-- [ ] Interrupt local and remote copies, cancel mid-transfer and restart. Verify old destinations, partial files, source changes, conflicts and retry behavior.
-- [ ] Exercise live process termination during archive installation. Keep any fault injection in the [test binary](../src/linktest.ml).
+- [x] Interrupt local and pipe-based RPC copies in both directions. Check cancellation, partial files, edits after comparison, conflict detection and retry in [live tests](TESTING.md#live-interruptions).
+- [x] Terminate a live process between main archive installations and verify recovery twice. Fault injection stays in the [test executable](../test/resilience_tests.ml).
+- [ ] Repeat transfer interruption over real SSH and with rsync deltas. Test network loss and retries with mismatched partial data.
 - [ ] Audit negotiated features, xattr and ACL stores, `Os.tempFileSuffix`, connection cleanup and remaining process-wide caches. Exercise alternating sessions with different options and remote capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile. Add explicit incompatible-peer rejection before sync and a Windows-to-Linux SSH test.
 - [ ] Test archive version transitions and Windows edge cases including case-only renames, junctions, long paths, locked files, removable drives and SMB.

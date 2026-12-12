@@ -1339,6 +1339,9 @@ let file rootFrom pathFrom rootTo fspathTo pathTo realPathTo
         update desc fp ress id
   end >>= fun status ->
   Trace.showTimer timer;
+  (* The last progress callback can itself request cancellation. There is
+     no next chunk to check it before Files installs the staged file. *)
+  Abort.checkAll ();
   match status with
     TransferSucceeded info ->
       checkForChangesToSource rootFrom pathFrom desc fp stamp ress None false

@@ -737,6 +737,8 @@ let postCommitArchiveLocal (fspath,())
        end;
        System.rename ftmp fto;
        System.fsync_dir (Filename.dirname fto);
+       Util.debug "archive-install" (fun () ->
+         Util.msg "Installed archive %s\n" (System.fspathToDebugString fto));
        let arcFspath = Util.fileInUnisonDir toname in
        let st = State.current () in
        Hashtbl.replace st.archiveInfoCache thisRoot (getArchiveInfo arcFspath);

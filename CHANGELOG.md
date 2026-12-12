@@ -17,6 +17,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Stabilization
 
+- Cancelling a copy during its final progress update now stops the engine before it replaces the destination.
 - First comparisons and scans with identical changes retain locks while other changes await review. An idle lock file may remain after the comparison closes.
 - Switching folder pairs preserves scan filters and lock ownership. Removing the last difference through an exclusion releases the comparison locks.
 - Profiles with unsupported directives are CLI-only. Desktop saves use a temporary file and atomic replacement. Errors saving an exclusion are visible.
