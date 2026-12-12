@@ -100,6 +100,8 @@ val debug : string -> (unit->unit) -> unit
 (* The UI must supply a function to warn the user; a default calling Util.msg
    is set up initially. *)
 val warnPrinter : (string -> unit) option ref
+module Warnings : Session_state.S
+val setWarningForwarder : (string -> unit) -> unit
 val warn : string -> unit
 
 (* Gives the path of the archive directory on the machine, depending on      *)

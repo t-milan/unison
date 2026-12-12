@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, review callback ownership, identity caches and lock contention** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, test archive version transitions and damaged headers** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -34,7 +34,8 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Isolate negotiated features, xattr and ACL stores, staging names, tracked handles and Lwt transfer queues. Alternate two live RPC pairs with different options and capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
 - [x] Interrupt rsync uploads and downloads over pipes. Verify block reuse, intact prefix resume and rejection of damaged partial files in [four retry cases](TESTING.md#rsync-retries).
 - [ ] Repeat interrupted transfers over real SSH, including network loss and subsequent reconnection.
-- [ ] Review UID/GID lookup caches in `Props`, callback ownership in `Trace` and `Uutil`, and synchronization of the process-wide lock table in `Lock` before adding workers. Preserve exclusion between pairs that share an archive.
+- [x] Scope UID/GID caches, transfer and scan callbacks, status headings and RPC forwarding to each session. Synchronize the shared archive lock table and check duplicate pairs in one engine.
+- [ ] Before adding workers, verify POSIX owner/group mapping on Linux and address shared log channels and Lwt callback scheduling. See [Architecture](ARCHITECTURE.md#invariants-to-preserve).
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile. Add explicit incompatible-peer rejection before sync and a Windows-to-Linux SSH test.
 - [ ] Test archive version transitions and Windows edge cases including case-only renames, junctions, long paths, locked files, removable drives and SMB.
 

@@ -75,15 +75,14 @@ The direct range tests in [unit_tests.ml](../test/unit_tests.ml) check zero and 
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `b52f5b5` plus the Phase 4.4 session isolation changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `423e831` plus the callback and lock changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 285 unit/property and 211 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 217 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All ten live interruption and retry cases and the two-peer retention case passed. The added retention case was run separately with the resilience executable after the full suite.
-- The subsequent range-hashing fix passed 289 unit/property checks and all four rsync retry cases on Windows.
+- All 15 resilience cases passed, including the four rsync retries, live archive interruption and two-peer retention.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
-- Outstanding verification includes Linux, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
+- Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Alternate progress and status callbacks across contexts, including exceptional exits. Exercise concurrent lock attempts on shared and distinct archive names. Verify that only one owner acquires a shared name and that other sessions cannot release it.
+Use the recovery fixture to distinguish a genuine first comparison from a damaged current archive. Test a mismatched format line and valid archives copied under the wrong root names. Check the resulting direction or error and verify both replicas and the existing archive bytes.

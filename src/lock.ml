@@ -20,14 +20,17 @@
    process crashes or is killed, and work across all filesystem types. *)
 
 let held : (string, Unix.file_descr) Hashtbl.t = Hashtbl.create 8
+(* All domains must agree on process ownership. Keep the OS operation
+   and registry change together, including close on release. *)
+let mutex = Mutex.create ()
 
-let is_held_by_self name = Hashtbl.mem held name
+let is_held_by_self name = Mutex.protect mutex (fun () -> Hashtbl.mem held name)
 
 let write_lock_metadata fd =
   try
     let host = try Unix.gethostname () with Unix.Unix_error _ -> "unknown" in
     let info = Printf.sprintf "pid=%d host=%s\n" (Unix.getpid ()) host in
-    ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+    (* The newly opened descriptor is already at offset zero. *)
     (try Unix.ftruncate fd 0 with Unix.Unix_error _ -> ());
     ignore (Unix.write_substring fd info 0 (String.length info))
   with Unix.Unix_error _ -> ()
@@ -35,7 +38,7 @@ let write_lock_metadata fd =
 let acquire name =
   Util.convertUnixErrorsToTransient
     "Lock.acquire"
-    (fun () ->
+    (fun () -> Mutex.protect mutex (fun () ->
        if Hashtbl.mem held name then
          false
        else
@@ -55,21 +58,21 @@ let acquire name =
          end else begin
            (try Unix.close fd with Unix.Unix_error _ -> ());
            false
-         end)
+         end))
 
-let release name =
+let release name = Mutex.protect mutex (fun () ->
   match Hashtbl.find_opt held name with
   | None -> ()
   | Some fd ->
       Hashtbl.remove held name;
       (* Keep the inode stable. Another process can acquire it as soon as we
          close, and unlinking it would let a third process lock a new file. *)
-      (try Unix.close fd with Unix.Unix_error _ -> ())
+      (try Unix.close fd with Unix.Unix_error _ -> ()))
 
 let is_locked name =
   Util.convertUnixErrorsToTransient
     "Lock.test"
-    (fun () ->
+    (fun () -> Mutex.protect mutex (fun () ->
        if Hashtbl.mem held name then
          true
        else if not (System.file_exists name) then
@@ -89,4 +92,4 @@ let is_locked name =
            not acquired
          with
          | Unix.Unix_error (Unix.ENOENT, _, _) -> false
-         | Unix.Unix_error (Unix.EACCES, _, _) -> true)
+         | Unix.Unix_error (Unix.EACCES, _, _) -> true))

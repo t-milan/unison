@@ -1093,7 +1093,7 @@ let loadArchiveOnRoot: Common.root -> bool -> (string * string) option Lwt.t =
              ||
            let (lockFilename, _) = archiveName fspath Lock in
            let lockFile = Util.fileInUnisonDir lockFilename in
-           not (Lock.is_held_by_self lockFile) && Lock.is_locked lockFile
+           not (Hashtbl.mem (State.current ()).heldLocks lockFile) && Lock.is_locked lockFile
          then
            Lwt.return None
          else

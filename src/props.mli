@@ -3,6 +3,9 @@
 
 (* File properties: time, permission, length, etc. *)
 
+module UidCache : Session_state.S
+module GidCache : Session_state.S
+
 type _ props
 type basic = [`Basic] props
 type t = [`Full] props

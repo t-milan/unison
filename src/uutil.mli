@@ -48,10 +48,14 @@ module File :
     val toString : t -> string
     val dummy : t
   end
+module State : Session_state.S
 val setProgressPrinter :
   (File.t -> Filesize.t ->  string -> unit) -> unit
+val withProgressPrinter :
+  (File.t -> Filesize.t -> string -> unit) -> (unit -> 'a) -> 'a
 val showProgress : File.t -> Filesize.t -> string -> unit
 val setUpdateStatusPrinter : (string -> unit) option -> unit
+val withUpdateStatusPrinter : (string -> unit) option -> (unit -> 'a) -> 'a
 val showUpdateStatus : string -> unit
 
 (* Utility function to transfer bytes from one file descriptor to another

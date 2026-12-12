@@ -2213,11 +2213,9 @@ let commandLoop in_ch out_ch =
        Lwt.choose [handshake; handshake_timeout] >>= (fun () ->
        (* Set the local warning printer to make an RPC to the client and
           show the warning there; ditto for the message printer *)
-       Util.warnPrinter :=
-         Some (fun str ->
+       Util.setWarningForwarder (fun str ->
            Lwt.dont_wait (fun () -> showWarningOnClient conn str) (fun _ -> ()));
-       Trace.messageForwarder :=
-         Some (fun str ->
+       Trace.setMessageForwarder (fun str ->
            Lwt.dont_wait (fun () -> forwardMsgToClient conn str) (fun _ -> ()));
        receive conn >>= fun () ->
        fst (Lwt.wait ())))

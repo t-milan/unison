@@ -306,6 +306,7 @@ module Id (M : sig
   val get : Unix.LargeFile.stats -> int
 end) : sig
   include S
+  module State : Session_state.S
   val init : bool -> unit
 end = struct
 
@@ -353,13 +354,23 @@ let toString id =
 
 let syncedPartsToString = toString
 
-let tbl = Hashtbl.create 17
+type cache = {
+  by_name : (string, int) Hashtbl.t;
+  by_id : (int, t) Hashtbl.t;
+}
+
+module State = Session_state.Make (struct
+  type t = cache
+  let create () = { by_name = Hashtbl.create 17; by_id = Hashtbl.create 17 }
+  let reset st = Hashtbl.reset st.by_name; Hashtbl.reset st.by_id
+end)
 
 let extern id =
   match id with
     IdIgnored   -> -1
   | IdNumeric i -> i
   | IdNamed nm  ->
+      let tbl = (State.current ()).by_name in
       try
         Hashtbl.find tbl nm
       with Not_found ->
@@ -384,12 +395,11 @@ let set abspath id =
         (fun () ->
            M.set abspath id)
 
-let tbl = Hashtbl.create 17
-
 let get stats =
   if not (Prefs.read M.sync) then IdIgnored else
   let id = M.get stats in
   if id = 0 || Prefs.read numericIds then IdNumeric id else
+  let tbl = (State.current ()).by_id in
   try
     Hashtbl.find tbl id
   with Not_found ->
@@ -446,6 +456,9 @@ let set path id = Fs.chown path (-1) id
 let get stats = stats.Unix.LargeFile.st_gid
 
 end)
+
+module UidCache = Uid.State
+module GidCache = Gid.State
 
 (* ------------------------------------------------------------------------- *)
 (*                          Modification time                                *)

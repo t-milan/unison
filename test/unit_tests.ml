@@ -725,6 +725,26 @@ let test_lock_fsync_fpcache () =
     check "Lock re-acquire succeeds" (Lock.acquire lk);
     Lock.release lk;
 
+    (* Each contender keeps its locks until both attempts finish. *)
+    let start = Atomic.make false in
+    let contend suffix =
+      let own = lk ^ suffix in
+      while not (Atomic.get start) do Domain.cpu_relax () done;
+      let shared = Lock.acquire lk in
+      let separate = Lock.acquire own in
+      shared, separate
+    in
+    let peer = Domain.spawn (fun () -> contend ".peer") in
+    Atomic.set start true;
+    let first, local = contend ".local" in
+    let second, remote = Domain.join peer in
+    check "one domain acquires the shared archive" (first <> second && Lock.is_held_by_self lk);
+    check "both domains can lock independent archives"
+      (local && remote && Lock.is_held_by_self (lk ^ ".local") && Lock.is_held_by_self (lk ^ ".peer"));
+    List.iter Lock.release [lk; lk ^ ".local"; lk ^ ".peer"];
+    check "contended lock can be acquired again" (Lock.acquire lk);
+    Lock.release lk;
+
     (* Simulate stale lock file left after a crash (file exists, no OS lock held) *)
     let stale = Filename.concat dir "lk.stale" in
     let oc = open_out_bin stale in
@@ -809,7 +829,72 @@ let test_json () =
 (* 9. Explicit Context.t, Prefs.Config.t & OCaml 5 multicore Domain tests    *)
 (* ------------------------------------------------------------------------- *)
 
+let test_session_callbacks () =
+  let a = Context.create () and b = Context.create () in
+  let seen = ref [] in
+  let record value = seen := value :: !seen in
+  let install label =
+    Uutil.setProgressPrinter (fun _ _ _ -> record (label ^ "-progress"));
+    Uutil.setUpdateStatusPrinter (Some (fun _ -> record (label ^ "-scan")))
+  in
+  let emit () =
+    Uutil.showProgress (Uutil.File.ofLine 0) Uutil.Filesize.zero "test";
+    Uutil.showUpdateStatus "file"
+  in
+  let display = !Trace.messageDisplayer and warn = !Util.warnPrinter in
+  Fun.protect ~finally:(fun () ->
+    Trace.messageDisplayer := display;
+    Util.warnPrinter := warn) (fun () ->
+    Trace.messageDisplayer := record;
+    Util.warnPrinter := Some record;
+    Context.with_context a (fun () ->
+      install "a";
+      Trace.status "first";
+      (try Context.with_context b (fun () ->
+         install "b";
+         Trace.status "second";
+         Trace.setMessageForwarder (fun _ -> record "b-message");
+         Util.setWarningForwarder (fun _ -> record "b-warning");
+         emit ();
+         raise Exit)
+       with Exit -> ());
+      seen := [];
+      emit ();
+      check "callbacks restored after nested session exception"
+        (!seen = ["a-scan"; "a-progress"]);
+      seen := [];
+      (try
+         Uutil.withUpdateStatusPrinter None (fun () ->
+           Uutil.withProgressPrinter (fun _ _ _ -> raise Exit) emit)
+       with Exit -> ());
+      emit ();
+      check "failed operation restores previous callbacks"
+        (!seen = ["a-scan"; "a-progress"]);
+      Trace.statusMinor "detail";
+      check "status detail uses its own session heading" (List.hd !seen = "first detail");
+      Util.warn "local";
+      check "another session cannot intercept warnings" (List.hd !seen = "local"));
+    Context.reset a;
+    seen := [];
+    Context.with_context a (fun () ->
+      Uutil.showProgress (Uutil.File.ofLine 0) Uutil.Filesize.zero "test";
+      check "reset drops progress callbacks" (!seen = []);
+      Uutil.showUpdateStatus "file";
+      check "reset clears status heading and scan callback" (!seen = [" file"]));
+    seen := [];
+    Context.with_context b emit;
+    check "other session keeps its callbacks" (!seen = ["b-scan"; "b-progress"]);
+    let report () = Trace.message "message"; Util.warn "warning" in
+    seen := [];
+    Context.with_context b report;
+    check "peer receives its own messages and warnings" (!seen = ["b-warning"; "b-message"]);
+    Context.reset b;
+    seen := [];
+    Context.with_context b report;
+    check "reset drops peer forwarders" (!seen = ["warning"; "message"]))
+
 let test_context_and_domains () =
+  test_session_callbacks ();
   (* 9a. Single-domain isolation between two independent Context.t sessions *)
   with_temp_dir "unison_ctx_test" (fun dir ->
   let write_s p s = let oc = open_out_bin p in output_string oc s; close_out oc in

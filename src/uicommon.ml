@@ -1437,10 +1437,8 @@ module Session = struct
   let scan ?wantWatcher ?(pathsOpt = None) ?on_status ~displayWaitMessage () =
     connectRoots ~displayWaitMessage ();
     Trace.status "Looking for changes";
-    Uutil.setUpdateStatusPrinter on_status;
     let updates =
-      Fun.protect
-        ~finally:(fun () -> Uutil.setUpdateStatusPrinter None)
+      Uutil.withUpdateStatusPrinter on_status
         (fun () -> Update.findUpdates ?wantWatcher pathsOpt)
     in
     let items, any_equal_updates, dangerous_paths =
@@ -1541,8 +1539,6 @@ module Session = struct
       let show_progress i bytes _dbg =
         emit_progress (Uutil.File.toLine i) bytes
       in
-      Uutil.setProgressPrinter show_progress;
-      transportStart ();
       let failed_paths = ref [] in
       let partial_paths = ref [] in
       let not_started = ref (Array.length items) in
@@ -1581,10 +1577,9 @@ module Session = struct
                 Lwt.return ()
             | _ -> Lwt.fail e)
       in
-      Fun.protect
-        ~finally:(fun () ->
-          Uutil.setProgressPrinter (fun _ _ _ -> ()))
+      Uutil.withProgressPrinter show_progress
         (fun () ->
+          transportStart ();
           wrap_transport (fun () ->
               transportItems items
                 (fun { ri; _ } -> not (Common.isDeletion ri))

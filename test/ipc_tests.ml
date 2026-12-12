@@ -773,8 +773,13 @@ let () =
           (match message with Some (Json.String s) -> Util.startswith s "Warning: the archives are locked" | _ -> false)
       in
       expect_locked "first comparison retains its locks while parked";
+      ignore (request "open_profile" ["session", Json.int 2; "keep_sessions", Json.bool true;
+        "root1", Json.string first_left; "root2", Json.string first_right]);
+      expect_err "duplicate pair cannot acquire a parked pair's locks" "fatal"
+        (call_with_prompt_handler c "scan" (Json.Object []));
       write_text (Filename.concat second_right "file.txt") "created after Compare";
       ignore (request "select_session" ["session", Json.int 0]);
+      expect_locked "closing a failed duplicate comparison preserves the original locks";
       ignore (request "sync" []);
       check "retained skip decision survives switching pairs"
         (not (Sys.file_exists (Filename.concat first_right "file.txt")));

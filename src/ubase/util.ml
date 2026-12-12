@@ -111,11 +111,21 @@ let debug s th =
 (* This should be set by the UI to a function that can be used to warn users *)
 let warnPrinter = ref (Some (msg "Warning: %s"))
 
+(* A server session forwards warnings to its own client. Leave the
+   process-wide UI default intact for contexts without a connection. *)
+module Warnings = Session_state.Make (struct
+  type t = (string -> unit) option ref
+  let create () = ref None
+  let reset forward = forward := None
+end)
+
+let setWarningForwarder f = Warnings.current () := Some f
+
 (* The rest of the program invokes this function to warn users.              *)
 let warn message =
-  match !warnPrinter with
-    None -> ()
-  | Some p -> p message
+  match !(Warnings.current ()) with
+  | Some forward -> forward message
+  | None -> Option.iter (fun print -> print message) !warnPrinter
 
 (*****************************************************************************)
 (*                    EXCEPTION HANDLING                                     *)

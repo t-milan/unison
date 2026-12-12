@@ -4,6 +4,11 @@
 
 type t = {
   config   : Prefs.Config.t;
+  progress : Uutil.State.t;
+  messages : Trace.State.t;
+  warnings : Util.Warnings.t;
+  uids     : Props.UidCache.t;
+  gids     : Props.GidCache.t;
   features : Features.State.t;
   xattrs   : Propsdata.Xattr.State.t;
   acls     : Propsdata.ACL.State.t;

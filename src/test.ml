@@ -605,9 +605,7 @@ let test() =
         (* A very crude way of counting propagated moves *)
         if dbg = "mov" then incr moved
       in
-      Uutil.setProgressPrinter count_moves;
-      sync ~verbose:false ();
-      Uutil.setProgressPrinter (fun _ _ _ -> ());
+      Uutil.withProgressPrinter count_moves (fun () -> sync ~verbose:false ());
       !moved
     in
 

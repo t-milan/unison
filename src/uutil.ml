@@ -96,15 +96,37 @@ module File =
     let toString l = if l=dummy then "<dummy>" else string_of_int l
   end
 
-let progressPrinter = ref (fun _ _ _ -> ())
-let setProgressPrinter p = progressPrinter := p
-let showProgress i bytes ch =
-  if i <> File.dummy then !progressPrinter i bytes ch
+type printers = {
+  mutable progress : File.t -> Filesize.t -> string -> unit;
+  mutable status : (string -> unit) option;
+}
 
-let statusPrinter = ref None
-let setUpdateStatusPrinter p = statusPrinter := p
+module State = Session_state.Make (struct
+  type t = printers
+  let ignore_progress _ _ _ = ()
+  let create () = { progress = ignore_progress; status = None }
+  let reset st = st.progress <- ignore_progress; st.status <- None
+end)
+
+let setProgressPrinter p = (State.current ()).progress <- p
+let withProgressPrinter p f =
+  let st = State.current () in
+  let previous = st.progress in
+  st.progress <- p;
+  Fun.protect ~finally:(fun () -> st.progress <- previous) f
+
+let showProgress i bytes ch =
+  if i <> File.dummy then (State.current ()).progress i bytes ch
+
+let setUpdateStatusPrinter p = (State.current ()).status <- p
+let withUpdateStatusPrinter p f =
+  let st = State.current () in
+  let previous = st.status in
+  st.status <- p;
+  Fun.protect ~finally:(fun () -> st.status <- previous) f
+
 let showUpdateStatus path =
-  match !statusPrinter with
+  match (State.current ()).status with
     Some f -> f path
   | None   -> Trace.statusDetail path
 
@@ -114,9 +136,10 @@ let showUpdateStatus path =
 
 let bufsize = 65536
 let bufsizeFS = Filesize.ofInt bufsize
-let buf = Bytes.create bufsize
+let copy_buffer = Domain.DLS.new_key (fun () -> Bytes.create bufsize)
 
 let readWrite source target notify =
+  let buf = Domain.DLS.get copy_buffer in
   let len = ref 0 in
   let rec read () =
     let n = input source buf 0 bufsize in
@@ -134,6 +157,7 @@ let readWrite source target notify =
   Util.convertUnixErrorsToTransient "readWrite" read
 
 let readWriteBounded source target len notify =
+  let buf = Domain.DLS.get copy_buffer in
   let l = ref 0 in
   let rec read len =
     if len > Filesize.zero then begin

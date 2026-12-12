@@ -44,6 +44,8 @@ Alternating contexts exposed shared negotiation results, property data and tempo
 - Keep feature definitions and their slot numbers process-wide. Each context stores the enabled flags resulting from negotiation. The existing feature names and archive encoding are unchanged.
 - Use [Session_state.Make](../../src/session_state.ml) to scope these flags, both property stores including pending and retained entries, and the archive-derived suffix used for staging and cleanup.
 - Store each resource tracker's table or Lwt region in `Remote.State` on first use. Disconnect purges only the active session's queues and closes outstanding handles. Reset provides the same cleanup for resources left over when a context is discarded.
+- Keep user and group name lookups in separate session caches. Scope transfer and scan callbacks to the operation and restore the prior callbacks on exceptions. Keep the status heading, message forwarding and warning forwarding with the session. The frontend supplies the default display functions for the whole process.
+- Protect the process-wide advisory lock registry with a mutex. Only a comparison's own held-lock set permits it to treat an archive as already locked by that comparison. The fallback copy buffer is private to each domain.
 
 ## Consequences
 

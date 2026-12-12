@@ -2,6 +2,11 @@
 
 type t = {
   config   : Prefs.Config.t;
+  progress : Uutil.State.t;
+  messages : Trace.State.t;
+  warnings : Util.Warnings.t;
+  uids     : Props.UidCache.t;
+  gids     : Props.GidCache.t;
   features : Features.State.t;
   xattrs   : Propsdata.Xattr.State.t;
   acls     : Propsdata.ACL.State.t;
@@ -25,6 +30,11 @@ let create ?config () =
   in
   {
     config;
+    progress = Uutil.State.create ();
+    messages = Trace.State.create ();
+    warnings = Util.Warnings.create ();
+    uids = Props.UidCache.create ();
+    gids = Props.GidCache.create ();
     features = Features.State.create ();
     xattrs = Propsdata.Xattr.State.create ();
     acls = Propsdata.ACL.State.create ();
@@ -42,6 +52,11 @@ let create ?config () =
 
 let current () = {
   config = Prefs.Config.current ();
+  progress = Uutil.State.current ();
+  messages = Trace.State.current ();
+  warnings = Util.Warnings.current ();
+  uids = Props.UidCache.current ();
+  gids = Props.GidCache.current ();
   features = Features.State.current ();
   xattrs = Propsdata.Xattr.State.current ();
   acls = Propsdata.ACL.State.current ();
@@ -60,6 +75,11 @@ let current () = {
 let with_context ctx f =
   let ( let* ) scope body = scope body in
   let* () = Prefs.Config.with_config ctx.config in
+  let* () = Uutil.State.with_state ctx.progress in
+  let* () = Trace.State.with_state ctx.messages in
+  let* () = Util.Warnings.with_state ctx.warnings in
+  let* () = Props.UidCache.with_state ctx.uids in
+  let* () = Props.GidCache.with_state ctx.gids in
   let* () = Features.State.with_state ctx.features in
   let* () = Propsdata.Xattr.State.with_state ctx.xattrs in
   let* () = Propsdata.ACL.State.with_state ctx.acls in
@@ -75,6 +95,11 @@ let with_context ctx f =
   Copy.State.with_state ctx.copy f
 
 let reset ctx =
+  Uutil.State.reset ctx.progress;
+  Trace.State.reset ctx.messages;
+  Util.Warnings.reset ctx.warnings;
+  Props.UidCache.reset ctx.uids;
+  Props.GidCache.reset ctx.gids;
   Features.State.reset ctx.features;
   Propsdata.Xattr.State.reset ctx.xattrs;
   Propsdata.ACL.State.reset ctx.acls;

@@ -165,8 +165,8 @@ let stripColorEscapes s =
 
 let sendLogMsgsToStderr = ref true
 
-let writeLog s stripColor =
-  if !sendLogMsgsToStderr then begin
+let writeLog ?(echo=true) s stripColor =
+  if echo && !sendLogMsgsToStderr then begin
       match !traceprinter with
       | `Stdout -> Printf.printf "%s" s
       | `Stderr -> Util.msg "%s" s
@@ -227,24 +227,32 @@ let defaultStatusFormatter s1 s2 = s1 ^ " " ^ s2
 
 let statusFormatter = ref defaultStatusFormatter
 
-let statusMsgMajor = ref ""
-let statusMsgMinor = ref ""
+type messages = {
+  mutable heading : string;
+  mutable forward : (msg -> unit) option;
+}
+
+module State = Session_state.Make (struct
+  type t = messages
+  let create () = { heading = ""; forward = None }
+  let reset st = st.heading <- ""; st.forward <- None
+end)
 
 let displayMessageLocally (mt,s) =
   let display = !messageDisplayer in
-  let displayStatus() =
-    display (!statusFormatter !statusMsgMajor !statusMsgMinor) in
+  let st = State.current () in
+  let displayStatus detail = display (!statusFormatter st.heading detail) in
   match mt with
     Msg -> display s
-  | StatusMajor -> statusMsgMajor := s; statusMsgMinor := ""; displayStatus()
-  | StatusMinor -> statusMsgMinor := s; displayStatus()
+  | StatusMajor -> st.heading <- s; displayStatus ""
+  | StatusMinor -> displayStatus s
   | Log      -> writeLog s false
   | LogColor -> writeLog s true
 
-let messageForwarder = ref None
+let setMessageForwarder f = (State.current ()).forward <- Some f
 
 let displayMessage m =
-  match !messageForwarder with
+  match (State.current ()).forward with
     None -> displayMessageLocally m
   | Some(f) -> f m
 
@@ -267,16 +275,11 @@ let log s = displayMessage (Log, s)
 let log_color s = displayMessage (LogColor, s)
 
 let logonly s =
-  let temp = !sendLogMsgsToStderr in
-  sendLogMsgsToStderr := false;
-  displayMessage (Log, s);
-  sendLogMsgsToStderr := temp
+  match (State.current ()).forward with
+  | Some forward -> forward (Log, s)
+  | None -> writeLog ~echo:false s false
 
-let logverbose s =
-  let temp = !sendLogMsgsToStderr in
-  sendLogMsgsToStderr := !sendLogMsgsToStderr && not (Prefs.read terse);
-  displayMessage (Log, s);
-  sendLogMsgsToStderr := temp
+let logverbose s = if Prefs.read terse then logonly s else log s
 
 (* ---------------------------------------------------------------------- *)
 (* Timing *)

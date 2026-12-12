@@ -60,7 +60,8 @@ val displayMessageLocally : msg -> unit
    On the server, it should be set to something that moves the message
    across the network and then calls displayMessageLocally on the
    client.) *)
-val messageForwarder : (msg -> unit) option ref
+module State : Session_state.S
+val setMessageForwarder : (msg -> unit) -> unit
 
 (* Allow outside access to the logging preference, so that the main program
    can turn it off by default *)
