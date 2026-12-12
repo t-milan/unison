@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- Windows Sync opens an ordinary replica root once for its type and identity during each transfer path check. This reduces repeated metadata requests when updating many files.
 - Sync rechecks Windows replica identity between operations. A drive letter reassigned during Sync could previously redirect a deletion into an unrelated folder. Recognized device and network I/O failures stop pending work. Reconnect the original storage and compare again.
 - Windows pairs preserve file and directory symlinks even with missing targets. Sync rejects substituted links and changed destinations under explicit `follow` rules.
 - Review two-way, mirror and update operations in a dual-pane desktop view. Compare up to eight folder pairs and reuse their scans during synchronization.

@@ -22,6 +22,17 @@ The pass boundaries alone left a gap. After the first of two deletions, substitu
 
 The [drive and share tests](../TESTING.md#drive-and-share-disconnects) kept the same volume and directory ID across local and loopback SMB drive-letter reattachment. A different directory on the same volume had a different ID. Keep the strict ID policy until independent storage tests show how real devices and servers behave.
 
+## Cost of per-operation checks
+
+An ordinary Windows root used to be opened separately for type, full ID
+and the root component of the parent walk. [One handle](../../src/system/system_win_stubs.c)
+now provides attributes, volume serial and file index. Reparse points still
+go through `lstat` for tag inspection. Exact matching still checks the
+directory flag. The immediately following parent walk can start below a
+verified directory unless a `follow` rule applies to the root. Other
+parent walks still start at the root. No handle or verification result
+survives into the next action. The ID format and protocol are unchanged.
+
 ## Limits
 
 These checks detect changes at the specified boundaries. A directory can still change between checks and filesystem calls. Completed operations are not rolled back. IDs can be reused or change on some filesystems. Cloned volumes can duplicate identifiers. Verify removable drives and SMB separately. [Migration](../MIGRATION.md#windows-directory-identity) covers intentional replacement and older archives.

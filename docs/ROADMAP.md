@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, [measure the cost of Windows root and parent checks](TESTING.md#next-regression) on existing files. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows performance is the current priority.** Next, [profile staging and replacement of existing files](TESTING.md#next-regression) on local storage and SMB. Keep the filesystem reliability checks in place. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -15,12 +15,12 @@ Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING
 | 2 · Desktop | Implemented | C++17 VeloUI, two-pane comparison, up to eight retained pairs processed sequentially |
 | 3 · Engine | Mostly implemented | BLAKE3, Unicode 16, archive v25, modern Lwt and explicit session contexts. Socket policy and state isolation remain open. |
 | 4.1 · Performance | Implemented | Fewer redundant operations in comparison, IPC and view updates |
-| 4.2 · Performance | In progress | Copy and hash, serialization, map reuse and retained scans landed in stages. Validate remaining work across storage classes. |
-| 4.4 · Correctness and resilience | **Current priority** | Prove recovery, isolation and compatibility before parallel execution |
+| 4.2 · Performance | **Current priority** | Copy and hash, serialization, map reuse and retained scans landed in stages. Validate remaining work across storage classes. |
+| 4.4 · Correctness and resilience | Validation continues | Prove recovery, isolation and compatibility before parallel execution |
 | 4.3 · Parallelism and remote transfers | Deferred | Run experiments after the relevant safety and measurement criteria below |
 | 5 · Windows preview | Planned | Reproducible package, migration guidance and cross-platform verification |
 
-Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2, then selected 4.3 experiments. A preview does not depend on shipping every optimization.
+Phase numbers preserve earlier references. Phases 4.2 and 4.4 proceed together before selected 4.3 experiments. A preview does not depend on shipping every optimization.
 
 This is a new application. Prioritize reliable synchronization and recovery with matching builds. Supporting upgrades from every development revision is a low priority. Keep incompatible peers and unreadable archives from silently changing user data.
 
@@ -48,7 +48,7 @@ This is a new application. Prioritize reliable synchronization and recovery with
 - [x] Run [Unicode 16 regression checks](TESTING.md#unicode-reference) across every scalar value, adapting the upstream table tests.
 - [x] Compare [independent CLI pairs against stock Unison 2.54.0](TESTING.md#comparing-with-stock-unison) and pin intentional differences. Run inherited link tests when both hosts support creation.
 - [x] Verify [drive-letter reattachment and localhost SMB](TESTING.md#drive-and-share-disconnects). Refuse a changed root between operations and stop on recognized device or network failures before pending deletions.
-- [ ] Measure the cost of Windows parent and root checks for individual file updates on local storage and SMB.
+- [x] Measure individual file updates on Windows NVMe and localhost SMB. Read the [benchmark results](BENCHMARKING.md#existing-file-updates-on-windows) and preserve fresh identity checks between actions.
 - [ ] Verify directory IDs across physical remounts and independent SMB server disconnects. Exercise cloud file placeholders and volume mount points on real storage.
 - [ ] Verify real disk exhaustion on a size-limited disposable volume. Include filesystem-specific error reporting and failures during directory replacement.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).
@@ -57,9 +57,11 @@ This is a new application. Prioritize reliable synchronization and recovery with
 
 ## 4.2 · Finish measured improvements
 
-[Benchmarking](BENCHMARKING.md) records fixture sizes, raw samples and the December 11 results. The Windows one-handle metadata change reduced warm small-file sync time by 12% on NVMe and 9% on USB HDD in those runs. The records identify dirty trees, so repeat with pinned builds before using them as release evidence.
+The [December 12 workload](BENCHMARKING.md#existing-file-updates-on-windows) records executable hashes and times individual updates through desktop IPC. Reading the root type and identity together cut median Sync time by 10.2% on localhost SMB and 10.1% in the seven-round NVMe repeat. Verify with an independent server before generalising.
 
-- [ ] Establish a reproducible baseline for the current benchmark harness and metadata change. Keep the harness, [C stubs](../test/bench_stubs.c), measurements and build instructions together. Verify expected file counts and contents alongside timings.
+[Benchmarking](BENCHMARKING.md) also records the December 11 results. The Windows one-handle metadata change reduced warm small-file sync time by 12% on NVMe and 9% on USB HDD in those runs. The records identify dirty trees, so repeat with pinned builds before using them as release evidence.
+
+- [ ] Repeat the December 11 file property measurements on pinned builds across NVMe and both HDDs. Keep the harness, [C stubs](../test/bench_stubs.c), measurements and build instructions together. Verify expected file counts and contents alongside timings.
 - [ ] Profile temporary-file creation (~290 µs per file in the NVMe sample), existence checks, source rechecks and directory rename retries (~3.6 ms per affected directory). Preserve exclusive creation and stale-file checks.
 - [ ] Measure remaining primitive allocations in `Umarshal`, sorted `NameMap` loading, sequential read hints and buffer sizes. Keep changes only when end-to-end measurements justify them.
 - [ ] Collect cold **metadata** measurements on a dedicated test machine. Existing `cold-file` runs leave NTFS metadata cached. Alternate binaries over one fixture on spinning disks.

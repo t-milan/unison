@@ -61,7 +61,50 @@ Unison does not `fsync` copied files, so `initial-sync` alone mostly measures
 writing into the OS cache. On a spinning disk the `+flush` figure shows the
 real device cost.
 
+## Individual file updates
+
+Use [bench_updates.py](../test/bench_updates.py) to measure the desktop IPC path
+with one reviewed operation per file. The `small` scenario above changes only
+40 files after the initial copy. This workload edits all 2,000 by default.
+It can compare older production executables without changing their source.
+
+Build each revision from a clean checkout with
+`opam exec -- dune build src/linktext.exe`. Keep a separate copy of each
+executable and supply its Git revision. The harness records the supplied
+label and the SHA-256 of the executable. Both scratch directories must
+exist. They can be the same directory or on different devices.
+
+```powershell
+python -B test/bench_updates.py --pair C:\test C:\test --target NVMe `
+    --engine 7dd2855 C:\engines\7dd2855.exe `
+    --engine c64dc43 C:\engines\c64dc43.exe `
+    --engine 82dc703 C:\engines\82dc703.exe `
+    --files 300 --reps 3 --out updates.jsonl
+```
+
+For SMB, replace the second scratch path with a writable UNC test folder
+and change `--target`. Use an output file per experiment. Each invocation
+appends separate rows per executable and phase. The older OCaml
+`--compare` command expects one build per input file.
+
+Each round rotates the order of the engines over the same two disposable
+trees, with 50 files per directory. Every sample opens a private archive,
+scans the matching replicas, rewrites all source files with new 4 KiB
+contents and advances their modification times by ten seconds. It reads
+both sides before timing to remove first-read variability. Unlike the
+OCaml storage suites, this warm workload does not request a device flush.
+
+- **Compare** measures the scan request through receipt and decoding of
+  the complete response. Require exactly the expected paths, each a
+  left-to-right update.
+- **Sync** measures the approved transfer through its final IPC response,
+  including archive commit. Require a successful transfer for every file.
+- Outside the timers, require a clean rescan with history, a clean engine
+  exit, matching file lists and the expected bytes on both sides.
+
 ## Cache modes
+
+The following modes apply to the OCaml harness.
 
 - **warm**: dirty pages are flushed before each timed phase, so background
   writeback does not overlap the measurement. File data stays cached.
@@ -190,6 +233,49 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Existing file updates on Windows
+
+December 12, 2026, Windows 11, OCaml 5.5.2. The [individual update
+workload](#individual-file-updates) changed 300 files in six directories
+per sample. Both tests used the same NVMe volume. The second accessed
+the destination via a localhost UNC share. It includes SMB processing
+without a physical network link or remote server.
+
+[Three rotating rounds](bench/2026-12-12-updates.jsonl), medians in milliseconds.
+`7dd2855` predates the per-operation identity checks. `c64dc43` added those
+checks and storage error handling. `82dc703` reads the root type and full
+ID together and reuses the result for the root component of that same
+parent walk. All three keep the checks on subdirectories.
+
+| Target and phase | 7dd2855 | c64dc43 | 82dc703 |
+|---|---:|---:|---:|
+| NVMe Compare | 79.6 | 78.5 | 83.7 |
+| NVMe Sync | 1,041.7 | 922.1 | 1,063.7 |
+| Loopback SMB Compare | 344.7 | 351.0 | 364.2 |
+| Loopback SMB Sync | 8,529.7 | 9,285.1 | 8,337.8 |
+
+**SMB Sync took 10.2% less time** than `c64dc43`. The slowest optimised
+run (8,809 ms) beat the fastest previous run (9,151 ms). The result was
+within the range of the older build without the per-operation checks.
+SMB Compare ranges overlapped.
+
+The local three-round run showed substantial variation. NVMe Sync ranges
+overlapped and Compare flagged a slowdown of 5.2 ms. To check both, the
+[two relevant builds ran again](bench/2026-12-12-updates-NVMe-repeat.jsonl)
+on a fresh local fixture with the same 300-file workload. They alternated
+order for seven rounds.
+
+| NVMe repeat | c64dc43 median [min, max] ms | 82dc703 median [min, max] ms |
+|---|---:|---:|
+| Compare | 112.7 [85.8, 125.4] | 104.6 [91.6, 106.9] |
+| Sync | 1,104.8 [1,063.7, 1,190.5] | 992.8 [961.8, 1,039.1] |
+
+**NVMe Sync took 10.1% less time** in the repeat. The Compare slowdown
+did not reproduce. Its ranges overlapped, so there is no clear change
+in Compare speed. Keep these results scoped to warm, existing-file
+updates. Other disk types, cold caches and a separate SMB server remain
+to be measured.
 
 ### Fewer path lookups when setting file properties (2026-12-11)
 

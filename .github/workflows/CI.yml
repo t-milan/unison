@@ -42,6 +42,14 @@ jobs:
         shell: pwsh
         run: ./test/windows_filesystem_tests.ps1 -DriveTests
 
+      - name: Verify existing-file updates through desktop IPC
+        if: startsWith(matrix.job.os, 'windows')
+        shell: pwsh
+        run: |
+          python -B test/bench_updates.py --pair _build _build --target CI `
+            --engine $env:GITHUB_SHA _build/default/src/linktext.exe `
+            --files 51 --reps 1 --out _build/updates-smoke.jsonl
+
       - name: Run self-tests over local socket RPC
         run: python test/socket_tests.py
 

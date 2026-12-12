@@ -170,7 +170,7 @@ The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. I
 - Check link text and file versus directory kind with default settings, disabled links, forced preservation and a Windows peer. Change just the kind of a dangling link. Verify explicit `follow` on files, directories and missing targets. Substitute a link before a copy or deletion, change a followed destination, and verify refusal, untouched targets and retry after restoration.
 - Reject a junction at Compare. Substitute a junction after Compare for a destination parent during a copy or deletion, or a nested source directory during a tree copy. Verify the target stays unchanged, no partial tree is installed and the original operation succeeds after restoring the directory.
 - Move a replica aside before the first scan, after a baseline, across a profile reopen and after reviewing a copy or a deletion. Repeat with another directory at the same path. Check both sides of a deletion, the error path and recovery instructions, unchanged main archive hashes, original data and successful retry. Keep complete staged archives until the original directory returns.
-- Verify that an initially absent destination can receive its first copy, and that emptying the original directory still offers deletion review.
+- Verify that an initially absent destination can receive its first copy, and that emptying the original directory still offers deletion review. Substitute a junction to the original root, then require rejection, unchanged history and successful retry. Check both update directions on single-file replicas.
 
 The Windows-only `--roots` resilience cases move or replace a directory from a scan progress callback and substitute a peer directory after reviewing a deletion over pipes. They check untouched archive bytes and restart after restoration. These three cases also run under Dune on Windows.
 
@@ -199,22 +199,22 @@ For hardware validation, use a dedicated removable volume and a separate test se
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `7dd2855` with the drive and share changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested engine `82dc703` with the [existing-file benchmark](BENCHMARKING.md#existing-file-updates-on-windows).
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 387 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
 - Both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.
 - Built stock Unison from the local `v2.54.0` tag. Both CLIs passed the 11 shared checks. Verified the expected dangling directory link difference with symlinks required. The updated hosted workflow and Linux runs remain unverified locally.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 38 resilience cases passed, including the production CLI check and seven new [mid-sync storage cases](#drive-and-share-disconnects).
-- All 74 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
+- All 76 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
-- Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
+- The [individual update harness](../test/bench_updates.py) checked the exact reviewed paths, transfer count, file lists, contents and clean rescan for each sample on NVMe and loopback SMB. The 51-file Windows CI command and a separate 2,000-file local run both passed. Neither is used for timing claims. The CI check spans two directories and has no timing threshold.
 - Outstanding verification includes Linux owner/group mapping, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Measure the cost of Windows root and parent checks. The [small-file benchmark](BENCHMARKING.md) populates a fresh destination, which can group many children under one directory action. Add a second pass editing individual files under existing parents. Count reviewed actions and verify bytes and a clean rescan. Compare pinned builds before and after the per-operation checks on local storage and SMB, timing Compare and Sync separately. Keep the safety checks enabled in production.
+Use the [individual update workload](BENCHMARKING.md#individual-file-updates) to profile time spent checking for existing staging files, creating a file exclusively, rechecking the source and installing the destination. Measure these operations separately on local storage and SMB. Count calls in a diagnostic build and compare timings with uninstrumented production builds. Preserve exclusive creation, stale staging checks and per-operation identity checks. Repeat the locked-file, substituted parent, interrupted transfer and storage failure cases before accepting a change.
 
 ## Deferred SSH verification
 
