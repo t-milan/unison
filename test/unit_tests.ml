@@ -589,6 +589,22 @@ let test_blake3_vectors () =
     let oc = open_out_bin f in
     output_string oc big;
     close_out oc;
+    let file = Fspath.canonize (Some f) in
+    let range offset len =
+      Fingerprint.subfile file (Int64.of_int offset) (Uutil.Filesize.ofInt len)
+      |> Fingerprint.to_raw_bytes
+    in
+    let check_range label offset len =
+      check label
+        (try range offset len = Blake3.substring big offset len
+         with Util.Transient _ -> false)
+    in
+    check_range "subfile digest at start" 0 65537;
+    check_range "subfile digest after nonzero seek" 1025 65537;
+    check_range "subfile digest ending at EOF" 4097 (String.length big - 4097);
+    check_raises "subfile digest rejects truncated input"
+      (function Util.Transient _ -> true | _ -> false)
+      (fun () -> range 4097 (String.length big - 4096));
     let fd = Unix.openfile f [Unix.O_RDONLY] 0 in
     Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
       check "BLAKE3 fd exact prefix"

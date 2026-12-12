@@ -168,8 +168,13 @@ let validFilePrefix connFrom fspathFrom pathFrom fspathTo pathTo info desc =
          fingerprintPrefixRemotely connFrom (fspathFrom, pathFrom, len))
       (fun fpFrom ->
          let fpTo = fingerprintPrefix fspathTo pathTo 0L len [] in
-         Lwt.return (if fpFrom = fpTo then Some len else None))
-      (fun _ ->
+         if fpFrom = fpTo then Lwt.return (Some len)
+         else begin
+           debug (fun () -> Util.msg "Discarding mismatched prefix for %s\n" (Path.toString pathTo));
+           Lwt.return None
+         end)
+      (fun e ->
+         debug (fun () -> Util.msg "Cannot verify partial file prefix: %s\n" (Printexc.to_string e));
          Lwt.return None)
   end else
     Lwt.return None

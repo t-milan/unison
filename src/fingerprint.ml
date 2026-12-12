@@ -55,12 +55,15 @@ let subfile path offset len =
   Util.convertUnixErrorsToTransient
     "digesting subfile"
     (fun () ->
-       let fd = Fs.openfile path [Unix.O_RDONLY] 0 in
+       (* On Windows, Unix.LargeFile.lseek can position this descriptor
+          beyond EOF even for offset zero. Use the same channel seek as
+          the transfer code. No buffered reads precede the direct hash. *)
+       let ch = Fs.open_in_bin path in
        Fun.protect
-         ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+         ~finally:(fun () -> close_in_noerr ch)
          (fun () ->
-           ignore (Unix.LargeFile.lseek fd offset Unix.SEEK_SET);
-           try Blake3.fd fd (Uutil.Filesize.toInt64 len)
+           if offset <> 0L then LargeFile.seek_in ch offset;
+           try Blake3.fd (Unix.descr_of_in_channel ch) (Uutil.Filesize.toInt64 len)
            with End_of_file ->
              raise (Util.Transient
                       (Format.sprintf

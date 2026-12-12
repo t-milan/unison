@@ -11,10 +11,19 @@ let marker dir = path dir "marker.bin"
 let read file = In_channel.with_open_bin file In_channel.input_all
 let write file data = Out_channel.with_open_bin file (fun oc -> output_string oc data)
 let old = "previous destination"
+let mib = 1024 * 1024
 let replacement () =
   (* Larger than both a 10 MiB range-copy request and a 4 MiB buffered
      chunk. A filesystem clone may report a single completed extent. *)
-  String.init (12 * 1024 * 1024 + 17) (fun i -> Char.chr ((i + (i lsr 16)) land 255))
+  String.init (12 * mib + 17) (fun i -> Char.chr ((i + (i lsr 16)) land 255))
+
+(* Leave long matching runs around two literal ranges. The first run
+   exercises block reuse before the interruption, the second after it. *)
+let delta_contents original =
+  let data = Bytes.of_string original in
+  Bytes.fill data (3 * mib) (2 * mib) '\xaa';
+  Bytes.fill data (9 * mib) (mib / 2) '\x55';
+  Bytes.unsafe_to_string data
 
 let roots base = path base "left", path base "right"
 let server_lock base host = path base (host ^ ".lock")
@@ -75,13 +84,14 @@ let run_pairs base =
 
 let run_worker base mode phase =
   let left, right = roots base in
+  let delta = String.starts_with ~prefix:"rsync-" mode in
   let src, dst, prefs =
     let remote p = "ssh://fixture/" ^ p in
-    let rpc = ["sshcmd = " ^ self; "rsync = false"; "xferbycopying = false"] in
+    let rpc = ["sshcmd = " ^ self; "rsync = " ^ string_of_bool delta; "xferbycopying = false"] in
     match mode with
     | "local" -> left, right, []
-    | "receive" -> remote left, right, rpc
-    | "send" -> left, remote right, rpc
+    | "receive" | "rsync-receive" -> remote left, right, rpc
+    | "send" | "rsync-send" -> left, remote right, rpc
     | _ -> invalid_arg mode
   in
   let prefs = ["batch = true"; "log = false"; "fastcheck = false"] @ prefs in
@@ -112,14 +122,34 @@ let run_worker base mode phase =
           Util.debugPrinter := Some (fun tag message ->
             if tag = "archive-install" then Unix._exit interrupted
             else Trace.debug tag message);
+        let previous =
+          if delta && phase <> "crash" then read (marker right) else ""
+        in
         let triggered = ref false in
+        let wire () = Remote.emittedBytes () +. Remote.receivedBytes () in
+        let before = wire () in
+        let check_wire low high =
+          let bytes = wire () -. before in
+          require (Printf.sprintf "%s/%s unexpected RPC traffic (%.0f bytes)" mode phase bytes)
+            (bytes >= float low && bytes < float high)
+        in
+        let threshold = Uutil.Filesize.ofInt (if delta then 9 * mib / 2 else mib) in
         let progress (ev : Session.progress_event) =
           (* Get past buffered writes before an abrupt exit. *)
           if not !triggered && ev.total_items_transferred = 0 &&
-             ev.item_bytes_transferred >= Uutil.Filesize.ofInt (1024 * 1024) then begin
+             ev.item_bytes_transferred >= threshold then begin
             let complete = ev.item_bytes_transferred >= ev.item_bytes_total in
             match phase with
-            | "crash" -> Unix._exit interrupted
+            | "crash" ->
+                if delta then begin
+                  require "rsync transfer already complete" (not complete);
+                  check_wire mib (2 * mib)
+                end;
+                Unix._exit interrupted
+            | "resume" | "rebuild" ->
+                triggered := true;
+                require "retry overwrote the destination before installation"
+                  (read (marker right) = previous)
             | "cancel" | "cancel-last" when phase = "cancel" || complete ->
                 triggered := true;
                 Abort.all ()
@@ -133,8 +163,15 @@ let run_worker base mode phase =
             require "cancelled replacement counted as successful" (r.transferred = 0)
         | "source-edit" | "destination-edit" ->
             require "stale comparison accepted" (r.transferred = 0 && r.failed_paths <> [])
-        | "retry" ->
-            require "retry failed" (r.transferred = 1 && r.failed_paths = [] && not r.aborted)
+        | "retry" | "resume" | "rebuild" ->
+            require "retry failed" (r.transferred = 1 && r.failed_paths = [] && not r.aborted);
+            if delta then begin
+              require "missing retry progress" !triggered;
+              (* A restart sends all 2.5 MiB of literals. An intact prefix
+                 saves at least 1 MiB. Both must reuse the unchanged blocks. *)
+              if phase = "resume" then check_wire (mib / 2) (2 * mib)
+              else check_wire (5 * mib / 2) (4 * mib)
+            end
         | _ -> failwith ("missing interruption: " ^ phase)
       end
     end)
@@ -179,6 +216,47 @@ let with_fixture mode phase test =
     test left right home worker;
     Printf.printf "PASS %s/%s\n%!" mode phase)
 
+let staging_file right =
+  match files_with_prefix right ".unison." with
+  | [name] -> path right name
+  | _ -> failwith "expected one staging file after abrupt exit"
+
+let run_delta mode phase =
+  with_fixture mode phase (fun left right _ worker ->
+    let source = marker left and destination = marker right in
+    let original = replacement () in
+    let changed = delta_contents original in
+    write source original;
+    write destination original;
+    worker "seed";
+    write source changed;
+    worker ~expected:interrupted "crash";
+    require "interrupted delta changed replicas" (read source = changed && read destination = original);
+    let file = staging_file right in
+    let prefix = read file in
+    let len = String.length prefix in
+    require (Printf.sprintf "expected a resumable prefix, got %d bytes" len)
+      (len >= 4 * mib && len < 5 * mib && String.starts_with ~prefix changed);
+    if phase = "rebuild" then begin
+      (* Corrupt a byte near the end without truncating the staged file. *)
+      let offset = len - 17 in
+      Out_channel.with_open_gen [Open_wronly; Open_binary] 0o600 file (fun out ->
+        seek_out out offset;
+        output_byte out (Char.code prefix.[offset] lxor 1));
+      let damaged = read file in
+      require "failed to damage partial file in place"
+        (String.length damaged = len && damaged.[offset] <> prefix.[offset])
+    end;
+    worker phase;
+    require "delta retry changed source or installed wrong bytes"
+      (read source = changed && read destination = changed);
+    require "delta staging file left after retry" (Sys.readdir right = [|"marker.bin"|]);
+    worker "clean")
+
+let delta_cases () =
+  List.iter (fun mode -> List.iter (run_delta mode) ["resume"; "rebuild"])
+    ["rsync-receive"; "rsync-send"]
+
 let run_case mode phase =
   with_fixture mode phase (fun left right home worker ->
     let source = marker left and destination = marker right in
@@ -204,14 +282,11 @@ let run_case mode phase =
       let latest = if phase = "source-edit" then "source changed since scan" else bytes in
       require "unexpected source change" (read source = latest);
       if phase = "crash" then begin
-        match files_with_prefix right ".unison." with
-        | [name] ->
-            let staged = read (path right name) in
-            require (Printf.sprintf "%s staging file has unexpected content (%d bytes)"
-                       mode (String.length staged))
-              (staged <> "" && String.starts_with ~prefix:staged bytes &&
-               (mode = "local" || String.length staged < String.length bytes))
-        | _ -> failwith "expected one staging file after abrupt exit"
+        let staged = read (staging_file right) in
+        require (Printf.sprintf "%s staging file has unexpected content (%d bytes)"
+                   mode (String.length staged))
+          (staged <> "" && String.starts_with ~prefix:staged bytes &&
+           (mode = "local" || String.length staged < String.length bytes))
       end;
       worker "retry";
       require "retried file differs from source" (read destination = latest && read source = latest);
@@ -223,7 +298,9 @@ let () =
   Printexc.record_backtrace true;
   Context.init ();
   match Array.to_list Sys.argv with
+  | [_; "--delta"] -> delta_cases ()
   | [_] ->
+      delta_cases ();
       with_fixture "pairs" "retain" (fun _ _ _ worker -> worker "retain");
       List.iter (fun mode -> List.iter (run_case mode) ["crash"; "cancel"]) ["receive"; "send"];
       List.iter (run_case "local")
