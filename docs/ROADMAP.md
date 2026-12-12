@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, test archive version transitions and damaged headers** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, verify remote compatibility before synchronization** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -11,7 +11,7 @@ Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING
 | Phase | State | Result or remaining decision |
 |---|---|---|
 | 0 · Foundations | Implemented | Dune, target cleanup, C and RPC hardening, separate test executable |
-| 1 · Durability | Implemented, validation continues | Archive checkpoints retain locks through review. Five simulated restart cases pass on Windows. |
+| 1 · Durability | Implemented, validation continues | Checkpoints retain locks through review. Recovery validates staged archives together before installation. |
 | 2 · Desktop | Implemented | C++17 VeloUI, two-pane comparison, up to eight retained pairs processed sequentially |
 | 3 · Engine | Mostly implemented | BLAKE3, Unicode 16, archive v25, modern Lwt and explicit session contexts. Socket policy and state isolation remain open. |
 | 4.1 · Performance | Implemented | Fewer redundant operations in comparison, IPC and view updates |
@@ -33,11 +33,13 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Terminate a live process between main archive installations and verify recovery twice. Fault injection stays in the [test executable](../test/resilience_tests.ml).
 - [x] Isolate negotiated features, xattr and ACL stores, staging names, tracked handles and Lwt transfer queues. Alternate two live RPC pairs with different options and capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
 - [x] Interrupt rsync uploads and downloads over pipes. Verify block reuse, intact prefix resume and rejection of damaged partial files in [four retry cases](TESTING.md#rsync-retries).
-- [ ] Repeat interrupted transfers over real SSH, including network loss and subsequent reconnection.
 - [x] Scope UID/GID caches, transfer and scan callbacks, status headings and RPC forwarding to each session. Synchronize the shared archive lock table and check duplicate pairs in one engine.
+- [x] Check versioned archive names and header integrity. Reject misplaced or inconsistent archives. Validate staged generations across both roots before recovery replaces either main. See [recovery tests](TESTING.md#recovery-fixture).
+- [ ] Define the remote compatibility contract and reject incompatible peers before scan or propagation. The current recovery command check covers only interrupted archive installation.
+- [ ] Verify a Windows-to-Linux SSH round trip with matching builds. Interrupt an actual network transfer and check reconnection and retry.
+- [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile.
+- [ ] Exercise Windows case-only renames, junctions, long paths, locked files, removable drives and SMB. Walk through migration using actual older builds on disposable replicas.
 - [ ] Before adding workers, verify POSIX owner/group mapping on Linux and address shared log channels and Lwt callback scheduling. See [Architecture](ARCHITECTURE.md#invariants-to-preserve).
-- [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile. Add explicit incompatible-peer rejection before sync and a Windows-to-Linux SSH test.
-- [ ] Test archive version transitions and Windows edge cases including case-only renames, junctions, long paths, locked files, removable drives and SMB.
 
 ## 4.2 · Finish measured improvements
 

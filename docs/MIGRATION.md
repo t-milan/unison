@@ -26,6 +26,12 @@
 
 To roll back, stop the fork, preserve its state and review any changes to both folders before resuming the old build. Restoring old archives alone cannot undo file operations.
 
+## When an archive check stops comparison
+
+An older version's files normally have different names and remain untouched. A damaged file or a header for different roots at a current archive path stops comparison. Recovery also stops if a complete staged pair cannot be verified as one commit.
+
+Pause scheduled runs and preserve both replicas and their state directories, including `ar*` and `tm*` files. Verify the selected roots, aliases, state directories and engine versions on both ends. Avoid deleting a single archive or enabling `ignorearchives` to clear the error. Starting from scratch can turn an earlier deletion into a proposed copy.
+
 ## Profiles
 
 The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times and ignorearchives. GUI-specific comments store extra pairs, mode, size and date filters.

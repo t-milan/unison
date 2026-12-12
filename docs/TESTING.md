@@ -52,6 +52,10 @@ Each pair of hashes should match. Check that the live engine test actually trans
 
 Each case scans twice in fresh processes, checks direction and cleanup, and verifies both replicas are unchanged. These tests model restart states. They do not simulate power loss, device write caching or a process killed during a system call.
 
+Additional IPC cases damage the format line, supply a different format with a valid checksum, exchange the roots' archive files, remove one main and mix archives from separate commits. A complete staged set containing corruption or different commits must leave all main and staged bytes intact. The version transition case derives filenames using the current hash scheme with format numbers 24 and 25. It verifies first-scan direction and preservation of the other files. It does not run an older binary or decode a historical archive.
+
+Run `opam exec -- dune exec test/resilience_tests.exe -- --recovery` for live local interruption and remote recovery. The pipe fixture first rejects a mixed pair, then restores a matching staged pair. After one replica's marker is removed, the recovered history must propose a deletion twice. The previous generation would give a conflict. Neither scan applies the proposal.
+
 ### Live interruptions
 
 Run `opam exec -- dune exec test/resilience_tests.exe`. Every case uses disposable replicas, a private `UNISON` directory and a new engine process for each scan or retry.
@@ -75,14 +79,14 @@ The direct range tests in [unit_tests.ml](../test/unit_tests.ml) check zero and 
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `423e831` plus the callback and lock changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `0ef2369` plus the archive validation changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 217 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All 15 resilience cases passed, including the four rsync retries, live archive interruption and two-peer retention.
+- All 16 resilience cases passed, including the four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
 - Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Use the recovery fixture to distinguish a genuine first comparison from a damaged current archive. Test a mismatched format line and valid archives copied under the wrong root names. Check the resulting direction or error and verify both replicas and the existing archive bytes.
+Use the pipe fixture to exercise remote compatibility before any archive or replica writes. Cover a matching pair, a peer that only speaks upstream RPC and a fork peer with incompatible fingerprint or archive semantics. Check both client and server rejection, an actionable error and unchanged replicas and state. Keep optional feature differences working as in the two-peer retention case.

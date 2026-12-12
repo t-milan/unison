@@ -17,6 +17,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Stabilization
 
+- Compare stops if a current archive has a damaged header or belongs to different roots. After an interruption, the engine checks that both staged archives belong to the same commit before replacing either main archive. Use matching builds at both ends.
 - Windows remote transfers can resume from a verified partial file again. A damaged prefix is discarded before retrying.
 - Cancelling a copy during its final progress update now stops the engine before it replaces the destination.
 - First comparisons and scans with identical changes retain locks while other changes await review. An idle lock file may remain after the comparison closes.

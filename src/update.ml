@@ -482,124 +482,96 @@ let find_line_in_bytes data start limit =
       in
       Some (Bytes.sub_string data start len, nl + 1)
 
-(* Load in the archive in [fspath]; check archiveFormat (first line), verify
-   the whole-file 256-bit BLAKE3 integrity trailer before deserializing, check
-   roots (second line) and features (third line), and decode payload. *)
+(* Verify the whole-file BLAKE3 trailer before interpreting the format,
+   roots, features or payload. Only an absent archive returns None. *)
 let loadArchiveLocal fspath (thisRoot: string) :
     (archive * string * string * Proplist.t) option =
   debug (fun() ->
     Util.msg "Loading archive from %s\n" (System.fspathToDebugString fspath));
   Util.convertUnixErrorsToFatal "loading archive" (fun () ->
-    if System.file_exists fspath then
+    if System.file_exists fspath then begin
       let c = System.open_in_bin fspath in
       let data =
         Fun.protect ~finally:(fun () -> close_in_noerr c) (fun () -> read_all_bytes c)
       in
-      let total_len = Bytes.length data in
-      match find_line_in_bytes data 0 total_len with
-      | None ->
-          raise (Util.Fatal (Printf.sprintf
-            "Archive file integrity check failed (empty or truncated archive): %s\n\
-             Use the -ignorearchives option, or throw away archives on both machines and try again."
-            fspath))
-      | Some (header, after_line1) ->
-      (* Sanity check on archive format *)
-      if header <> formatString then begin
-        Util.warn
-          (Printf.sprintf
-             "Archive format mismatch: found\n '%s'\n\
-              but expected\n '%s'.\n\
-              I will delete the old archive and start from scratch.\n"
-             header formatString);
-        None
-      end else begin
-        (* Whole-archive BLAKE3 integrity verification before any deserialization *)
-        if total_len < after_line1 + Blake3.digest_length then
-          raise (Util.Fatal (Printf.sprintf
-            "Archive file integrity check failed (truncated archive): %s\n\
-             Use the -ignorearchives option, or throw away archives on both machines and try again."
-            fspath));
-        let body_len = total_len - Blake3.digest_length in
-        let actual_mac = Blake3.subbytes data 0 body_len in
-        let stored_mac = Bytes.sub_string data body_len Blake3.digest_length in
-        if not (String.equal actual_mac stored_mac) then
-          raise (Util.Fatal (Printf.sprintf
-            "Archive file integrity check failed (BLAKE3 checksum mismatch â€” possible disk corruption or truncation): %s\n\
-             Use the -ignorearchives option, or throw away archives on both machines and try again."
-            fspath));
-        let roots, after_line2 =
-          match find_line_in_bytes data after_line1 body_len with
-          | Some r -> r
-          | None ->
-              raise (Util.Fatal (Printf.sprintf
-                "Archive file seems damaged (missing roots header): %s" fspath))
-        in
-        (* Sanity check on roots. *)
-        if roots <> verboseArchiveName thisRoot then begin
-          Util.warn
-            (Printf.sprintf
-               "Archive mismatch: found\n '%s'\n\
-                but expected\n '%s'.\n\
-                I will delete the old archive and start from scratch.\n"
-               roots (verboseArchiveName thisRoot));
-          None
-        end else
-          let line3, payload_ofs =
-            match find_line_in_bytes data after_line2 body_len with
-            | Some r -> r
-            | None ->
-                raise (Util.Fatal (Printf.sprintf
-                  "Archive file seems damaged (missing features header): %s" fspath))
+      (* The format and roots already participate in the archive name.
+         A mismatch here is a misplaced or damaged archive, not a first
+         synchronization. Verify the trailer before trusting any header. *)
+      let body_len = Bytes.length data - Blake3.digest_length in
+      if body_len <= 0 then
+        raise (Util.Fatal (Printf.sprintf
+          "Archive file integrity check failed (empty or truncated archive): %s" fspath));
+      let actual = Blake3.subbytes data 0 body_len in
+      let stored = Bytes.sub_string data body_len Blake3.digest_length in
+      if not (String.equal actual stored) then
+        raise (Util.Fatal (Printf.sprintf
+          "Archive file integrity check failed (BLAKE3 checksum mismatch): %s\n\
+           Preserve the archives on both replicas and check for corruption before retrying."
+          fspath));
+      let header_line label offset =
+        match find_line_in_bytes data offset body_len with
+        | Some line -> line
+        | None ->
+            raise (Util.Fatal (Printf.sprintf
+              "Archive file seems damaged (missing %s header): %s" label fspath))
+      in
+      let header, after_line1 = header_line "format" 0 in
+      if header <> formatString then
+        raise (Util.Fatal (Printf.sprintf
+          "Archive format mismatch in %s. Expected %s. Check the engine version and state directory."
+          fspath formatString));
+      let roots, after_line2 = header_line "roots" after_line1 in
+      if roots <> verboseArchiveName thisRoot then
+        raise (Util.Fatal (Printf.sprintf
+          "Archive root mismatch in %s. Check the selected roots, aliases and state directory."
+          fspath));
+      let line3, payload_ofs = header_line "features" after_line2 in
+      let featrs =
+        match String.split_on_char '\030' line3 with
+        | [] -> []
+        | _ :: rest ->
+            List.filter (fun x -> x <> "") rest
+      in
+      let commonFts = Features.inter featrs (Features.all ()) in
+      if List.length featrs <> List.length commonFts then
+        raise
+          (Util.Fatal ("Archive format mismatch: the archive was stored with \
+                       features that are currently not available.\n\
+                       Missing features: "
+                       ^ (String.concat ", " (List.filter
+                           (fun x -> not (List.mem x commonFts)) featrs))
+                       ^ "\nArchive file: "
+                       ^ fspath ^ "\n\
+                       Use matching builds with support for these features before retrying."));
+      let negotiatedFts = Features.getEnabled () in
+      Fun.protect ~finally:(fun () -> Features.setEnabled negotiatedFts) (fun () ->
+        try
+          Features.setEnabled commonFts;
+          if payload_ofs + Umarshal.header_size > body_len then
+            raise (Umarshal.Error "truncated archive payload header");
+          let payload_data_len = Umarshal.data_size data payload_ofs in
+          let payload_end = payload_ofs + Umarshal.header_size + payload_data_len in
+          if payload_data_len < 0 || payload_end > body_len then
+            raise (Umarshal.Error "truncated archive payload");
+          let ((archive, hash, magic, properties) : archive * string * string * Proplist.t) =
+            Umarshal.from_bytes mpayload data payload_ofs in
+          let properties =
+            if payload_end < body_len then begin
+              if payload_end + Umarshal.header_size > body_len then
+                raise (Umarshal.Error "truncated archive paths header");
+              let paths_data_len = Umarshal.data_size data payload_end in
+              if paths_data_len < 0 || payload_end + Umarshal.header_size + paths_data_len > body_len then
+                raise (Umarshal.Error "truncated archive paths payload");
+              let paths = Umarshal.from_bytes mpaths data payload_end in
+              Proplist.add propPathKey paths properties
+            end else properties
           in
-          let featrs =
-            match String.split_on_char '\030' line3 with
-            | [] -> []
-            | _ :: rest ->
-                List.filter (fun x -> x <> "") rest
-          in
-          let commonFts = Features.inter featrs (Features.all ()) in
-          if List.length featrs <> List.length commonFts then
-            raise
-              (Util.Fatal ("Archive format mismatch: the archive was stored with \
-                           features that are currently not available.\n\
-                           Missing features: "
-                           ^ (String.concat ", " (List.filter
-                               (fun x -> not (List.mem x commonFts)) featrs))
-                           ^ "\nArchive file: "
-                           ^ fspath ^ "\n\
-                           You should either upgrade Unison or invoke Unison \
-                           once with -ignorearchives flag and then try again."));
-          let negotiatedFts = Features.getEnabled () in
-          Fun.protect ~finally:(fun () -> Features.setEnabled negotiatedFts) (fun () ->
-            try
-              Features.setEnabled commonFts;
-              if payload_ofs + Umarshal.header_size > body_len then
-                raise (Umarshal.Error "truncated archive payload header");
-              let payload_data_len = Umarshal.data_size data payload_ofs in
-              let payload_end = payload_ofs + Umarshal.header_size + payload_data_len in
-              if payload_data_len < 0 || payload_end > body_len then
-                raise (Umarshal.Error "truncated archive payload");
-              let ((archive, hash, magic, properties) : archive * string * string * Proplist.t) =
-                Umarshal.from_bytes mpayload data payload_ofs in
-              let properties =
-                if payload_end < body_len then begin
-                  if payload_end + Umarshal.header_size > body_len then
-                    raise (Umarshal.Error "truncated archive paths header");
-                  let paths_data_len = Umarshal.data_size data payload_end in
-                  if paths_data_len < 0 || payload_end + Umarshal.header_size + paths_data_len > body_len then
-                    raise (Umarshal.Error "truncated archive paths payload");
-                  let paths = Umarshal.from_bytes mpaths data payload_end in
-                  Proplist.add propPathKey paths properties
-                end else properties
-              in
-              Some (archive, hash, magic, properties)
-            with Failure s | Invalid_argument s | Umarshal.Error s ->
-              raise (Util.Fatal (Printf.sprintf
-                "Archive file seems damaged (%s): \
-                 use the -ignorearchives option, or \
-                 throw away archives on both machines and try again" s)))
-      end
-    else
+          Some (archive, hash, magic, properties)
+        with Failure s | Invalid_argument s | Umarshal.Error s ->
+          raise (Util.Fatal (Printf.sprintf
+            "Archive file %s seems damaged (%s). \
+             Preserve the archives on both replicas before investigating." fspath s)))
+    end else
       (debug (fun() ->
          Util.msg "Archive %s not found\n"
            (System.fspathToDebugString fspath));
@@ -1139,26 +1111,10 @@ let loadArchives (optimistic: bool) =
      >>= (fun checksums ->
   let identicals = archivesIdentical checksums in
   if not (optimistic || identicals) then
-    raise (Util.Fatal(
-        "Internal error: On-disk archives are not identical.\n"
-      ^ "\n"
-      ^ "This can happen when both machines have the same hostname.\n"
-      ^ "It can also happen when one copy of Unison has been compiled with\n"
-      ^ "OCaml version 3 and one with OCaml version 4.\n"
-      ^ "\n"
-      ^ "If this is not the case and you get this message repeatedly, please:\n"
-      ^ "  a) Send a bug report to unison-users@seas.upenn.edu (you may need\n"
-      ^ "     to join the group before you will be allowed to post).\n"
-      ^ "     For information, see https://github.com/bcpierce00/unison/wiki\n"
-      ^ "  b) Move the archive files on each machine to some other directory\n"
-      ^ "     (in case they may be useful for debugging).\n"
-      ^ "     The archive files on this machine are in the directory\n"
-      ^ (Printf.sprintf "       %s\n"
-           Util.unisonDir)
-      ^ "     and have names of the form\n"
-      ^ "       arXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\n"
-      ^ "     where the X's are hexadecimal numbers.\n"
-      ^ "  c) Run unison again to synchronize from scratch.\n"));
+    raise (Util.Fatal (Printf.sprintf
+      "The main archives belong to different commits. Preserve both replicas and \
+       their archive directories. Check the host names, roots and state directories \
+       before retrying. The local state directory is %s." Util.unisonDir));
   Lwt.return (identicals, checksums))
 
 
@@ -1283,8 +1239,8 @@ let unlockArchives () =
 
    Before we LOAD archives (findUpdates), we perform a crash recovery
    procedure, in case there was a crash during any of the above operations.
-     - if all hosts have a temporary archive, we copy these to the
-       regular archive names
+     - if all hosts have a temporary archive, we validate the complete
+       generation before copying it to the regular archive names
      - otherwise, if some hosts have temporary archives, we delete them
 *)
 
@@ -1303,6 +1259,24 @@ let archivesExistOnRoot: Common.root -> unit -> (bool * bool) Lwt.t =
 let forall = List.for_all (fun x -> x)
 let exists = List.exists (fun x -> x)
 
+(* A complete set of names alone cannot establish a coherent commit.
+   Check the same digest and commit marker as loadArchives, without
+   publishing anything or populating the main archive caches. *)
+let stagedArchiveSummary =
+  let cmd = "stagedArchiveSummary" in
+  let read = Remote.registerRootCmd cmd Umarshal.unit
+    Umarshal.(option (prod2 string string id id))
+    (fun (fspath, ()) ->
+      let name, root = archiveName fspath NewArch in
+      let archive = loadArchiveLocal (Util.fileInUnisonDir name) root in
+      Lwt.return (Option.map (fun (_, hash, magic, _) -> hash, magic) archive))
+  in
+  fun root ->
+    Remote.commandAvailable root cmd >>= fun available ->
+    if available then read root ()
+    else Lwt.fail (Util.Fatal
+      "The peer cannot validate staged archives. Use matching veloUnison builds before retrying.")
+
 let doArchiveCrashRecovery () =
   (* Check which hosts have copies of the old/new archive *)
   Globals.allRootsMap (fun r -> archivesExistOnRoot r ()) >>= (fun exl ->
@@ -1312,7 +1286,11 @@ let doArchiveCrashRecovery () =
 
   (* Do something with the new archives, if there are any *)
   begin if forall newnamesExist then begin
-    (* All new versions were written: use them *)
+    Globals.allRootsMap stagedArchiveSummary >>= fun summaries ->
+    if not (archivesIdentical summaries) then
+      raise (Util.Fatal
+        "Staged archives are missing or belong to different commits. \
+         Preserve the archive directories on both replicas before investigating.");
     Util.warn
       (Printf.sprintf
          "Warning: %s may have terminated abnormally last time.\n\
@@ -1343,23 +1321,21 @@ let doArchiveCrashRecovery () =
   end else if exists oldnamesExist then
     Globals.allRootsMap
       (fun r -> archiveNameOnRoot r MainArch) >>= (fun names ->
-    let whatToDo =
+    let locations =
       List.map
         (fun (name,host,exists) ->
           Printf.sprintf "  Archive %s on host %s %s"
             name
             host
-            (if exists then "should be DELETED" else "is MISSING"))
+            (if exists then "is present" else "is missing"))
         names in
     raise
       (Util.Fatal
          (String.concat "\n"
-            (["Warning: inconsistent state.  ";
-              "The archive file is missing on some hosts.";
-              "For safety, the remaining copies should be deleted."]
-             @ whatToDo @
-             ["Please delete archive files as appropriate and try again";
-             "or invoke Unison with -ignorearchives flag."]))))
+            (["An archive is missing for one replica."]
+             @ locations @
+             ["Preserve both replicas and the remaining archives.";
+              "Check the selected roots and state directories before retrying."]))))
   else begin
     (State.current ()).foundArchives <- false;
     let expectedRoots =

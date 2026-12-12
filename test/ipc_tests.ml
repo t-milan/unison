@@ -185,7 +185,7 @@ let test_archive_recovery unison_bin tmp =
     p
   in
   let home = dir "recovery_home" and left = dir "recovery_left" and right = dir "recovery_right" in
-  let scan () =
+  let scan_response () =
     let c = spawn_ipc unison_bin home in
     Fun.protect ~finally:(fun () ->
       close_out_noerr c.oc;
@@ -195,8 +195,9 @@ let test_archive_recovery unison_bin tmp =
         ignore (call_with_prompt_handler c "open_profile"
           (Json.Object ["root1", Json.string left; "root2", Json.string right])
           |> expect_ok "open recovery pair");
-        call_with_prompt_handler c "scan" (Json.Object []) |> expect_ok "recovery scan")
+        call_with_prompt_handler c "scan" (Json.Object []))
   in
+  let scan () = scan_response () |> expect_ok "recovery scan" in
   let file root = Filename.concat root "marker.txt" in
   ignore (scan ());
   let names = Sys.readdir home |> Array.to_list |> List.filter (fun n -> Util.startswith n "ar") in
@@ -236,7 +237,90 @@ let test_archive_recovery unison_bin tmp =
   scenario "complete preparation" 0 2 true;
   scenario "one main installed" 1 2 true;
   scenario "interrupted cleanup" 2 1 true;
-  scenario "first commit without main archives" (-1) 2 true
+  scenario "first commit without main archives" (-1) 2 true;
+
+  (* A misplaced or damaged file at a current archive path must never
+     silently turn the deletion above into a new file. *)
+  let reject label message mains pending =
+    List.iter2 (fun name data -> write_text (archive name) data) names mains;
+    List.iter2 (fun name data ->
+      match data with
+      | None -> if Sys.file_exists (staged name) then Unix.unlink (staged name)
+      | Some bytes -> write_text (staged name) bytes) names pending;
+    let response = scan_response () in
+    expect_err label "fatal" response;
+    let error = Option.bind (Json.member "error" response) (Json.member "message") in
+    check (label ^ " explains the problem")
+      (match error with
+       | Some (Json.String s) -> Util.findsubstring message s <> None
+       | _ -> false);
+    check (label ^ " preserves main archives") (snapshot () = mains);
+    check (label ^ " preserves staged archives")
+      (List.for_all2 (fun name data ->
+        let path = staged name in
+        (if Sys.file_exists path then Some (read_text path) else None) = data) names pending);
+    check (label ^ " preserves replicas")
+      (read_text (file left) = "marker" && not (Sys.file_exists (file right)))
+  in
+  let damage data =
+    let b = Bytes.of_string data in
+    Bytes.set b 0 'X';
+    Bytes.to_string b
+  in
+  let different_format data =
+    let body = String.sub data 0 (String.length data - Blake3.digest_length) in
+    let _, rest = Util.splitAtChar body '\n' in
+    let body = "Unison archive format 24\n" ^ Option.get rest in
+    body ^ Blake3.string body
+  in
+  let none = [None; None] in
+  reject "damaged format line" "BLAKE3 checksum mismatch" (List.map damage fresh) none;
+  reject "foreign format at current path" "Archive format mismatch"
+    (List.map different_format fresh) none;
+  reject "exchanged archive files" "Archive root mismatch" (List.rev fresh) none;
+  reject "main archives from distinct commits" "different commits"
+    [List.hd fresh; List.nth old 1] none;
+  let missing = archive (List.hd names) and remaining = archive (List.nth names 1) in
+  Unix.unlink missing;
+  let response = scan_response () in
+  expect_err "single missing archive" "fatal" response;
+  let error = Option.bind (Json.member "error" response) (Json.member "message") in
+  check "missing archive identifies the file and advises preservation"
+    (match error with
+     | Some (Json.String s) ->
+         Util.findsubstring (List.hd names) s <> None && Util.findsubstring "Preserve" s <> None
+     | _ -> false);
+  check "remaining archive preserved"
+    (not (Sys.file_exists missing) && read_text remaining = List.nth old 1);
+  reject "corrupt staged pair" "BLAKE3 checksum mismatch" old
+    [Some (List.hd fresh); Some (damage (List.nth fresh 1))];
+  reject "staged pair from distinct commits" "different commits" old
+    [Some (List.hd fresh); Some (List.nth old 1)];
+  (* Old-format filenames alone do not establish history. This simulates
+     a change of format number using the fork's current naming scheme. *)
+  let legacy = List.map2 (fun name data ->
+    Unix.unlink (archive name);
+    if Sys.file_exists (staged name) then Unix.unlink (staged name);
+    let roots = List.nth (String.split_on_char '\n' data) 1 in
+    let _, rest = Util.splitAtString roots "Archive for root " in
+    let here, both = Util.splitAtString (Option.get rest) " synchronizing roots " in
+    let filename version =
+      let key = Printf.sprintf "%s;%s;%d" here (Option.get both) version in
+      "ar" ^ String.sub (Blake3.to_hex (Blake3.string key)) 0 32
+    in
+    check "fixture reproduces current archive name" (filename 25 = name);
+    let path = archive (filename 24) in
+    write_text path "older state";
+    path) names fresh in
+  let first = scan () in
+  check "other archive namespace gives first-sync direction"
+    (Json.member "found_archives" first = Some (Json.Bool false) &&
+     match Json.member "items" first with
+     | Some (Json.Array [item]) -> Json.member "direction" item = Some (Json.String "left_to_right")
+     | _ -> false);
+  check "older archive namespace untouched" (List.for_all (fun p -> read_text p = "older state") legacy);
+  check "first scan leaves replicas untouched"
+    (read_text (file left) = "marker" && not (Sys.file_exists (file right)))
 
 let () =
   Random.self_init ();

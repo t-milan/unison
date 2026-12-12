@@ -25,6 +25,14 @@ The first-principles code review identified three durability and concurrency def
    - The OS releases the lock when the owning handle closes. Keep the file in place so another process cannot lock a different inode during handover. Check lock behavior independently on network and removable filesystems.
    - Hold archive locks across scan, reconciliation, user review and propagation. Intermediate checkpoints retain locks. Final commit, empty scan or session cleanup releases them. Each context cleans up only its own locks.
 
+## Phase 4.4 recovery checks
+
+The current archive filename incorporates the format number and roots. Only a missing file can represent absent history. Validate the BLAKE3 trailer before reading the headers. Stop on a format or root mismatch at a current path. The existing explicit `ignorearchives` preference remains a separate choice.
+
+If both `tm*` files exist on restart, each engine reads and validates its own staged archive. The read-only `stagedArchiveSummary` root command returns the stored structural digest and commit marker. The client compares both results before issuing any install command. Missing support, a read failure or inconsistent results stop recovery with both sets of files available for investigation. A partial set still follows the existing cleanup rule.
+
+The extra read and command availability check apply only to recovery of a complete staged set. Normal commits already compare structural digests during preparation. Archive format 25 and desktop IPC remain unchanged. Use matching engines on both ends because an older client does not perform this check.
+
 ## Consequences
 
 - File flushes and staged replacement reduce the interval of uncertainty after an interruption. Directory flushes run on POSIX. The Windows directory flush stub is a no-op. These mechanisms do not guarantee persistence of every copied file after power loss.

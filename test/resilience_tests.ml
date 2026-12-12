@@ -99,6 +99,11 @@ let run_worker base mode phase =
   Session.open_roots ~prefs src dst;
   Fun.protect ~finally:Session.close_session (fun () ->
     let scan () = Session.scan ~displayWaitMessage:ignore () in
+    if phase = "mixed" then
+      match scan () with
+      | exception Util.Fatal reason when Util.findsubstring "different commits" reason <> None -> ()
+      | _ -> failwith "mixed staged generations were accepted"
+    else
     let result = scan () in
     let items = result.items in
     if phase = "seed" || phase = "clean" then begin
@@ -108,7 +113,10 @@ let run_worker base mode phase =
       require "expected one change with shared history"
         (result.found_archives && List.length items = 1);
       let summary = Session.summarize items in
-      if phase = "conflict" then
+      if phase = "deletion" then
+        require "expected deletion based on the recovered generation"
+          (summary.updates_to_do = 1 && Common.isDeletion (List.hd items))
+      else if phase = "conflict" then
         require "concurrent destination edit was not a conflict"
           (summary.skipped = 1 && summary.updates_to_do = 0)
       else begin
@@ -257,6 +265,38 @@ let delta_cases () =
   List.iter (fun mode -> List.iter (run_delta mode) ["resume"; "rebuild"])
     ["rsync-receive"; "rsync-send"]
 
+let remote_recovery () =
+  with_fixture "send" "recovery" (fun left right home worker ->
+    write (marker left) old;
+    write (marker right) old;
+    worker "seed";
+    let mains = files_with_prefix home "ar" in
+    require "expected archives on both peers" (List.length mains = 2);
+    let main name = path home name in
+    let staged name = path home ("tm" ^ String.sub name 2 (String.length name - 2)) in
+    let snapshot name_of = List.map (fun name -> read (name_of name)) mains in
+    let restore name_of data = List.iter2 (fun name bytes -> write (name_of name) bytes) mains data in
+    let before = snapshot main in
+    write (marker left) "new contents";
+    worker "retry";
+    let after = snapshot main in
+    restore main before;
+    let mixed = [List.hd before; List.nth after 1] in
+    restore staged mixed;
+    worker "mixed";
+    require "remote recovery replaced inconsistent archives"
+      (snapshot main = before && snapshot staged = mixed);
+    (* With the new generation this is a deletion. The old generation
+       would instead give a deletion versus modification conflict. *)
+    Unix.unlink (marker right);
+    restore staged after;
+    worker "deletion";
+    require "consistent staged pair was not installed"
+      (files_with_prefix home "tm" = []);
+    worker "deletion";
+    require "remote recovery changed replicas"
+      (read (marker left) = "new contents" && not (Sys.file_exists (marker right))))
+
 let run_case mode phase =
   with_fixture mode phase (fun left right home worker ->
     let source = marker left and destination = marker right in
@@ -299,7 +339,9 @@ let () =
   Context.init ();
   match Array.to_list Sys.argv with
   | [_; "--delta"] -> delta_cases ()
+  | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
+      remote_recovery ();
       delta_cases ();
       with_fixture "pairs" "retain" (fun _ _ _ worker -> worker "retain");
       List.iter (fun mode -> List.iter (run_case mode) ["crash"; "cancel"]) ["receive"; "send"];
