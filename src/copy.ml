@@ -153,6 +153,7 @@ let fingerprintPrefixRemotely =
     Umarshal.(prod3 Fspath.m Path.mlocal Uutil.Filesize.m id id)
     Umarshal.(list Fingerprint.m)
     (fun _ (fspath, path, len) ->
+       Fileinfo.checkWindowsParents fspath path;
        Lwt.return (fingerprintPrefix fspath path 0L len []))
 
 let appendThreshold = Uutil.Filesize.ofInt (1024 * 1024)
@@ -645,6 +646,7 @@ let tryCopyMovedFile connFrom fspathFrom pathFrom fspathTo pathTo realPathTo
              [true] is correct.  Otherwise, we don't expect to point
              to a symlink, and therefore we still get the correct
              result. *)
+          Fileinfo.checkWindowsParents candidateFspath candidatePath;
           let info = Fileinfo.getBasic true candidateFspath candidatePath in
           if
             info.Fileinfo.typ <> `ABSENT &&
@@ -745,6 +747,7 @@ let compress conn
             (* We abort the file transfer on error if it has not
                already started *)
             if fileKind <> `RESS then Abort.check id;
+            Fileinfo.checkWindowsParents fspathFrom pathFrom;
             let infd = openFileIn fspathFrom pathFrom fileKind in
             lwt_protect
               (fun () ->

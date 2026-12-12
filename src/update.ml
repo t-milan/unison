@@ -1422,9 +1422,14 @@ let rec getPathInArchive archive here rest =
       in
       getPathInArchive child (Path.child here name') rest'
 
-let translatePathLocal fspath path =
+let archivePathLocal fspath path =
   let root = thisRootsGlobalName fspath in
   let (localPath, _) = getPathInArchive (getArchive root) Path.empty path in
+  localPath
+
+let translatePathLocal fspath path =
+  let localPath = archivePathLocal fspath path in
+  Fileinfo.checkWindowsParents fspath localPath;
   localPath
 
 let translatePath =
@@ -2164,7 +2169,12 @@ and buildUpdateRec archive currfspath path scanInfo =
 (* Compute the updates for the tree of paths [tree] against archive. *)
 let rec buildUpdatePathTree archive fspath here tree scanInfo =
   match tree, archive with
-    PathTreeNode children, ArchiveDir (archDesc, archChildren) ->
+    PathTreeNode children, ArchiveDir (archDesc, archChildren)
+      (* A watcher may name a descendant without reporting the change
+         to its parent. Fall back to normal inspection on a redirect. *)
+      when not Sys.win32 ||
+           (try Fileinfo.getType true fspath here = `DIRECTORY
+            with Util.Transient _ -> false) ->
       let curChildren =
         lazy (List.fold_left (fun m (nm, st) -> NameMap.add nm st m)
                 NameMap.empty (getChildren fspath here))
@@ -2294,7 +2304,7 @@ let rec buildUpdate archive fspath fullpath here path pathTree scanInfo =
                the replicas"
               (Path.toString fullpath) (Path.toString here)
         in
-        (archive, Error error, translatePathLocal fspath fullpath, [])
+        (archive, Error error, archivePathLocal fspath fullpath, [])
       else
       let (name', status) =
         if info.Fileinfo.typ = `ABSENT then
@@ -2313,14 +2323,14 @@ let rec buildUpdate archive fspath fullpath here path pathTree scanInfo =
               "The filename %s in path %s is not encoded in Unicode"
               (Name.toString name) (Path.toString fullpath)
           in
-          (archive, Error error, translatePathLocal fspath fullpath, [])
+          (archive, Error error, archivePathLocal fspath fullpath, [])
       | `BadName ->
           let error =
             Format.sprintf
               "The filename %s in path %s is not allowed under Windows"
               (Name.toString name) (Path.toString fullpath)
           in
-          (archive, Error error, translatePathLocal fspath fullpath, [])
+          (archive, Error error, archivePathLocal fspath fullpath, [])
       | `Dup ->
           let error =
             Format.sprintf
@@ -2331,7 +2341,7 @@ let rec buildUpdate archive fspath fullpath here path pathTree scanInfo =
                filesystem being treated as case-insensitive."
               (Path.toString fullpath) (Name.toString name)
           in
-          (archive, Error error, translatePathLocal fspath fullpath, [])
+          (archive, Error error, archivePathLocal fspath fullpath, [])
       | `Ok ->
           match archive with
             ArchiveDir (desc, children) ->
@@ -2681,7 +2691,7 @@ let t1 = Unix.gettimeofday () in
                in
                (arch', (localPath, ui, props) :: upd)
            | _ ->
-               (arch, (translatePathLocal fspath path, NoUpdates, []) :: upd))
+               (arch, (archivePathLocal fspath path, NoUpdates, []) :: upd))
         (archive, []) (List.rev paths))
   in
 (*
@@ -3202,6 +3212,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
   let archive = getArchive (thisRootsGlobalName fspath) in
   let (localPath, archive) =
     getPathInArchive archive Path.empty pathInArchive in
+  Fileinfo.checkWindowsParents fspath localPath;
   (* Update the original archive to reflect what we believe is the current
      state of the replica... *)
   let archive = updateArchiveRec ui archive in

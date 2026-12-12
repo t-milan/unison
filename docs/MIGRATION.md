@@ -40,6 +40,10 @@ An older version's files normally have different names and remain untouched. A d
 
 Pause scheduled runs and preserve both replicas and their state directories, including `ar*` and `tm*` files. Verify the selected roots, aliases, state directories and engine versions on both ends. Avoid deleting a single archive or enabling `ignorearchives` to clear the error. Starting from scratch can turn an earlier deletion into a proposed copy.
 
+## Windows junctions from earlier runs
+
+Earlier builds could treat a junction as an ordinary directory and record its target's files in synchronization history. The engine now reports the junction during Compare. Pause automatic runs and inspect both sides before changing the link. Removing the junction can look like a deletion of its entire archived tree. If you want to keep that subtree out of synchronization, exclude the path on both replicas and verify the next comparison.
+
 ## Profiles
 
 The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times and ignorearchives. GUI-specific comments store extra pairs, mode, size and date filters.

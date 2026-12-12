@@ -598,6 +598,20 @@ let rec normalizeProps propsFrom propsTo =
 
 let copyReg = Remote.lwtRegionWithConnCleanup 50
 
+(* Recursive copies use the directory tree saved at Compare. Validate the
+   local tree before creating a target. A failure inside copyRec can still
+   install a partial directory, even when every child was rejected. *)
+let rec checkSourceDirectories fspath path = function
+  | Update.ArchiveDir (_, children) ->
+      Abort.checkAll ();
+      if Fileinfo.getType true fspath path <> `DIRECTORY then
+        raise (Util.Transient ("Source directory changed: " ^ Path.toString path));
+      Update.NameMap.iter (fun name child ->
+        match child with
+        | Update.ArchiveDir _ -> checkSourceDirectories fspath (Path.child path name) child
+        | _ -> ()) children
+  | _ -> ()
+
 let copy
       update
       rootFrom pathFrom   (* copy from here... *)
@@ -619,6 +633,13 @@ let copy
       (root2string rootTo) (Path.toString pathTo));
   (* Calculate source path *)
   Update.translatePath rootFrom pathFrom >>= fun localPathFrom ->
+  let rootLocal = List.hd (Globals.rootsInCanonicalOrder ()) in
+  let localArch = Update.updateArchive (snd rootLocal) localPathFrom uiFrom in
+  begin match rootFrom with
+  | Common.Local, fspath when Sys.win32 ->
+      checkSourceDirectories fspath localPathFrom localArch
+  | _ -> ()
+  end;
   (* Calculate target paths *)
   normalizeProps propsFrom propsTo
   |> readParentsExtData rootFrom localPathFrom [] >>= fun parentProps ->
@@ -732,10 +753,6 @@ let copy
          | _ ->
              Lwt.fail e)
   in
-  (* Compute locally what we need to propagate *)
-  let rootLocal = List.hd (Globals.rootsInCanonicalOrder ()) in
-  let localArch =
-    Update.updateArchive (snd rootLocal) localPathFrom uiFrom in
   copyRec localPathFrom tempPathTo realPathTo localArch
     >>= fun (archTo, errPaths) ->
   if archTo = Update.NoArchive then

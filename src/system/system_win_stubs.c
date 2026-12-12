@@ -356,6 +356,7 @@ CAMLprim value win_stat(value path, value lstat)
   double mtime;
   double ctime;
   int syml = 0;
+  const char *unsafe_reparse = NULL;
 
   int res;
   int do_lstat = Bool_val(lstat);
@@ -423,11 +424,22 @@ CAMLprim value win_stat(value path, value lstat)
     char buffer[16384];
     DWORD read;
 
-    if (DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, sizeof(buffer), &read, NULL)) {
-      if (read >= offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer) &&
-          ((REPARSE_DATA_BUFFER*)buffer)->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+    /* A name surrogate may redirect the entire subtree. Never retry lstat
+       as a following stat for junctions, unknown redirects or unreadable
+       tags. Ordinary symlinks retain the engine's explicit follow policy. */
+    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, sizeof(buffer), &read, NULL)
+        || read < offsetof(REPARSE_DATA_BUFFER, GenericReparseBuffer.DataBuffer)) {
+      unsafe_reparse = "cannot inspect Windows reparse point";
+    } else {
+      const REPARSE_DATA_BUFFER *data = (const REPARSE_DATA_BUFFER *)buffer;
+      if (data->ReparseTag == IO_REPARSE_TAG_SYMLINK &&
+          read >= offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer)) {
         syml = 1;
-        size = ((REPARSE_DATA_BUFFER*)buffer)->SymbolicLinkReparseBuffer.SubstituteNameLength / 2;
+        size = data->SymbolicLinkReparseBuffer.SubstituteNameLength / 2;
+      } else if (data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+        unsafe_reparse = "refusing to follow Windows junction or volume mount point";
+      } else if (IsReparseTagNameSurrogate(data->ReparseTag)) {
+        unsafe_reparse = "refusing to follow unsupported Windows reparse point";
       }
     }
   }
@@ -441,6 +453,11 @@ CAMLprim value win_stat(value path, value lstat)
   }
 
   caml_acquire_runtime_system();
+
+  if (unsafe_reparse) {
+    caml_win32_maperr(ERROR_ACCESS_DENIED);
+    caml_uerror(unsafe_reparse, path);
+  }
 
   if (do_lstat && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) && !syml) {
     CAMLreturn(win_stat(path, Val_false));

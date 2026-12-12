@@ -37,6 +37,11 @@ jobs:
       - name: Run self-tests (local)
         run: opam exec -- dune runtest
 
+      - name: Verify Windows filesystem behavior through the production engine
+        if: startsWith(matrix.job.os, 'windows')
+        shell: pwsh
+        run: ./test/windows_filesystem_tests.ps1
+
       - name: Run self-tests over local socket RPC
         shell: bash
         run: |

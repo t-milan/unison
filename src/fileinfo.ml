@@ -157,6 +157,24 @@ let getAux ?stats fromRoot fspath path getProps =
 let getType fromRoot fspath path =
   (getAux fromRoot fspath path (fun _ _ _ _ -> Props.dummy)).typ
 
+(* Windows lstat opens only the last component without following reparse
+   points. A directory may have been replaced since Compare. Walk from
+   the root before staging a copy, and again before installing it. Missing
+   parents can legitimately be created for a restricted path. *)
+let checkWindowsParents fspath path =
+  let rec check here rest =
+    match Path.deconstruct rest with
+    | None -> ()
+    | Some (name, tail) ->
+        match getType true fspath here with
+        | `DIRECTORY -> check (Path.child here name) tail
+        | `ABSENT -> ()
+        | _ -> raise (Util.Transient (Printf.sprintf
+                 "Parent is no longer a directory: %s"
+                 (Fspath.toPrintString (Fspath.concat fspath here))))
+  in
+  if Sys.win32 then check Path.empty path
+
 let getBasic fromRoot fspath path =
   getAux fromRoot fspath path (fun _ _ st _ -> Props.get' st)
 

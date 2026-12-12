@@ -29,6 +29,12 @@ Update can overwrite files even when it preserves destination-only files. Check 
 - A text diff is available for a single folder pair. Resolve a conflict by choosing the version to propagate or skip it and reconcile manually.
 - After changing folders, mode or filters, compare again. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
 
+## Windows folders
+
+By default, `Report.pdf` and `report.pdf` identify the same file. Renaming only the capitalization of a file or folder leaves each side's spelling in place. Content edits still synchronize. If the spelling matters, adjust it on both sides and compare again.
+
+Compare reports Windows junctions and volume mount points as errors. If you [previously synchronized a junction](MIGRATION.md#windows-junctions-from-earlier-runs), review the folder on both sides before changing it. To synchronize the contents, select the actual target directory as a separate pair after checking for overlap. Otherwise exclude the link. Avoid replacing folders or reconnecting drives during a sync.
+
 ## When something goes wrong
 
 | Symptom | What to do |
@@ -36,6 +42,7 @@ Update can overwrite files even when it preserves destination-only files. Check 
 | Archive locked | Finish or close other comparisons for this pair. Idle `lk*` files are reusable. Never delete one to bypass an active lock. |
 | Comparison or transfer interrupted | Wait for cancellation to finish, check both folders, then compare again. Completed operations may persist. |
 | Destination changed since Compare | Review the newer file and compare again before selecting a direction. |
+| Cannot rename a file | Close applications using it, check write permissions and compare again. A failed replacement can leave a temporary file that the next sync can reuse. |
 | CLI-only profile | Run the original named profile with the CLI. See [profile compatibility](MIGRATION.md#profiles). |
 | Incompatible remote server | [Upgrade both ends](MIGRATION.md#upgrading-a-remote-pair) and check the SSH server command. Keep your archives. |
 | Archive mismatch, failed recovery or missing archive | Stop automatic runs, preserve both replicas and state directories, and check [archive recovery guidance](MIGRATION.md#when-an-archive-check-stops-comparison). |

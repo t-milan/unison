@@ -82,7 +82,8 @@ val foundArchives : unit -> bool
 (* Unlock the archives, if they are locked. *)
 val unlockArchives : unit -> unit Lwt.t
 
-(* Translate a global path into a local path using the archive *)
+(* Translate a global path for transfer using the archive. On Windows
+   recheck parent directories before accessing the path. *)
 val translatePath : Common.root -> Path.t -> Path.local Lwt.t
 val translatePathLocal : Fspath.t -> Path.t -> Path.local
 

@@ -93,18 +93,41 @@ opam exec -- dune exec test/resilience_tests.exe -- --cli _build/default/src/lin
 
 These checks exercise the synchronization protocol on one host. They do not run an upstream binary, establish an SSH session or simulate network loss.
 
+### Windows filesystem tests
+
+After building the engine, use PowerShell 7.3 or newer on Windows with a temporary directory that supports junctions. Windows CI runs this separately from Dune.
+
+```powershell
+./test/windows_filesystem_tests.ps1
+./test/windows_filesystem_tests.ps1 -Case 'junction*'
+```
+
+The [script](../test/windows_filesystem_tests.ps1) launches the production engine over IPC for each pair with its own temporary state. All junction targets are inside the test fixture and outside both replicas.
+
+- Change only the spelling of a directory and file. With default Windows matching, require no pending operations. Edit each side in turn and verify both local spellings and the new contents.
+- Copy, update and delete a Unicode filename under a path longer than 260 characters. Check the actual results and a clean scan after each operation.
+- Hold a read handle denying replacement after Compare. Require a failed item, retry guidance and the original bytes. Release the handle, retry and check contents and staging cleanup.
+- Reject a junction at Compare. Substitute a junction after Compare for a destination parent during a copy or deletion, or a nested source directory during a tree copy. Verify the target stays unchanged, no partial tree is installed and the original operation succeeds after restoring the directory.
+
+These tests cover changes between Compare and Sync. They do not rule out changes during a filesystem call sequence. A separate manual CLI probe with `ignorecase = false` on an ordinary case-insensitive Windows directory repeatedly failed to copy a case-only rename. Keep default matching on such volumes.
+
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a46d23c` plus the remote compatibility changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `b1d7e99` plus the Windows filesystem changes in this revision.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 18 resilience cases passed, including the two compatibility fixtures, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
+- All seven Windows filesystem cases passed against the production engine. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
 - A manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
 - Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
+
+Use the Windows fixture to seed matching replicas and keep copies of both archives. Rename a root out of the way before Compare, then separately after Compare with a pending copy or deletion. Repeat with a different folder at the same path. Check that the surviving replica and history stay intact. Restore the original root and verify recovery. Include an intentionally empty directory as a control. Test physical device removal separately.
+
+## Deferred SSH verification
 
 Use a disposable Windows and Linux pair over SSH with both engines built from the same revision. Isolate `UNISON` on each host and pin the remote executable with `servercmd`. Record both revisions and filesystems.
 

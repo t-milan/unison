@@ -18,6 +18,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Stabilization
 
+- Windows comparisons report junctions and volume mount points instead of walking into their targets. The engine rechecks directories before applying reviewed changes. Locked replacements now include guidance for retrying.
 - Compare stops if a current archive has a damaged header or belongs to different roots. After an interruption, the engine checks that both staged archives belong to the same commit before replacing either main archive. Use matching builds at both ends.
 - Windows remote transfers can resume from a verified partial file again. A damaged prefix is discarded before retrying.
 - Cancelling a copy during its final progress update now stops the engine before it replaces the destination.

@@ -209,7 +209,13 @@ let rename ?exdev fname sourcefspath sourcepath targetfspath targetpath =
       begin
         try
           Fs.rename source target
-        with Unix.Unix_error (Unix.EXDEV, _, _) as e ->
+        with
+        | Unix.Unix_error (((Unix.EACCES | Unix.EUNKNOWNERR (-32)) as err), _, _)
+          when Sys.win32 ->
+            raise (Util.Transient (Printf.sprintf
+              "Cannot rename %s to %s. Close any application using either path, check write permissions and retry.\n%s"
+              source' target' (Unix.error_message err)))
+        | Unix.Unix_error (Unix.EXDEV, _, _) as e ->
           (* We need to handle EXDEV when rename is the primary
              transport action. [Util.convertUnixErrorsToTransient]
              loses the original errno, so this is the workaround. *)
