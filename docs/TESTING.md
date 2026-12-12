@@ -31,6 +31,7 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Area | Entry point | Coverage |
 |---|---|---|
 | Engine primitives | [unit_tests.ml](../test/unit_tests.ml) | Serialization, Unicode, checksums, locks, properties, session and domain isolation |
+| Unicode 16 | [unicode_tests.ml](../test/unicode_tests.ml) | Every scalar, UTF-16LE, normalization, case folding and combining marks |
 | Synchronization semantics | [test.ml](../src/test.ml) | Propagation, backups, renames, conflicts, atomic directories |
 | Process boundary | [ipc_tests.ml](../test/ipc_tests.ml) | Production engine, temporary state, JSON, prompts, competing processes, recovery |
 | Interrupted operations | [resilience_tests.ml](../test/resilience_tests.ml) | Cancellation, abrupt exit, edits after comparison, retry and archive installation |
@@ -38,6 +39,12 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
 | Desktop | [GUI tests](../gui/tests/) | JSON, presenter, headless SDL view, live engine client |
 | Storage and performance | [Benchmarking](BENCHMARKING.md) | Workload setup, correctness checks, timing and raw measurements |
+
+### Unicode reference
+
+Dune runs [unicode_tests.ml](../test/unicode_tests.ml) over all 1,112,064 Unicode scalars, excluding surrogate code points. It checks round trips including all 11,172 Hangul syllables, comparisons and normalization stability. Each plane must also match a [reference digest](../test/unicode_reference.txt) covering NFD, NFC, folding, combining mark order and terminated UTF-16LE. U+0000 encodes the terminator and decodes to an empty string.
+
+The [reference generator](../tools/unicode_reference.py) uses Python's Unicode 16 database and the [table generator](../tools/gen_unicode_tables.py) folding policy. The Python reference tests the OCaml implementation of that policy. It does not independently validate the policy itself. To reproduce with Python 3.14 run `python -B tools/unicode_reference.py` and inspect `git diff -- test/unicode_reference.txt`. Normal tests need no Python installation.
 
 ### Recovery fixture
 
@@ -151,7 +158,7 @@ These tests cover changes between Compare and Sync. They do not rule out changes
 
 Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a787645` plus the Windows link changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 348 unit/property and 272 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 348 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 31 resilience cases passed, including two interrupted directory retries, eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
 - All 62 Windows filesystem cases passed against the production engine with case sensitivity and symbolic links required. This host created both file and directory symlinks. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
@@ -162,7 +169,7 @@ Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a787645` plus the Win
 
 ## Next regression
 
-Adapt the Unicode regression checks in `v2.54.0:unicode_utils/unicode_test.ml` for Unicode 16. Compare equivalent CLI actions against the stock release using independent temporary pairs and state directories.
+Compare equivalent CLI actions against the stock release using independent temporary pairs and state directories.
 
 ## Deferred SSH verification
 

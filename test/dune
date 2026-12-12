@@ -4,6 +4,13 @@
  (libraries unison_lib lwt lwt.unix re unix))
 
 (test
+ (name unicode_tests)
+ (modules unicode_tests)
+ (libraries unison_lib)
+ (deps unicode_reference.txt)
+ (action (run %{test} %{dep:unicode_reference.txt})))
+
+(test
  (name resilience_tests)
  (modules resilience_tests)
  (libraries unison_lib lwt lwt.unix re unix))
