@@ -616,6 +616,7 @@ let storeArchiveLocal fspath thisRoot archive hash magic properties =
    write_str (Umarshal.to_string mpayload (archive, hash, magic, properties));
    if not (PathMap.is_empty paths) then
      write_str (Umarshal.to_string mpaths paths);
+   Util.debug "archive-seal" (fun () -> Util.msg "Writing checksum for %s\n" fspath);
    Blake3.output c (Blake3.finalize st);
    System.fsync_out_channel c;
    close_out c;
@@ -688,7 +689,7 @@ let postCommitArchiveLocal (fspath,())
        begin try System.unlink ftmp with Unix.Unix_error (Unix.ENOENT, _, _) -> () end;
        begin try
          System.link ffrom ftmp
-       with Unix.Unix_error _ ->
+       with Unix.Unix_error (err, _, _) when not (Util.diskFull err) ->
          let outFd =
            System.open_out_gen
              [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 ftmp in
@@ -712,7 +713,15 @@ let postCommitArchiveLocal (fspath,())
              System.fsync_out_channel outFd;
              close_out outFd))
        end;
-       System.rename ftmp fto;
+       begin try
+         Util.debug "archive-replace" (fun () -> Util.msg "Installing %s\n" fto);
+         System.rename ftmp fto
+       with exn ->
+         (* Keep the complete NewArch pair for recovery. Only the install
+            copy (or additional hard link) is disposable. *)
+         (try System.unlink ftmp with Unix.Unix_error _ -> ());
+         raise exn
+       end;
        System.fsync_dir (Filename.dirname fto);
        Util.debug "archive-install" (fun () ->
          Util.msg "Installed archive %s\n" (System.fspathToDebugString fto));
@@ -842,8 +851,12 @@ let fileUnchanged oldInfo newInfo =
         not (System.hasInodeNumbers ()))
 
 let archiveUnchanged thisRoot newInfo =
+  (* A failed propagation or prepare can leave the in-memory tree ahead
+     of the main archive even if its stat data still matches exactly. *)
+  let st = State.current () in
+  Hashtbl.find_opt st.archiveDirty thisRoot = Some false &&
   try
-    fileUnchanged (Hashtbl.find (State.current ()).archiveInfoCache thisRoot) newInfo
+    fileUnchanged (Hashtbl.find st.archiveInfoCache thisRoot) newInfo
   with Not_found ->
     false
 
@@ -1250,23 +1263,27 @@ let lockArchives () =
   if st.locked then
     Lwt.return ()
   else
-  Globals.allRootsMap
-    (fun r -> lockArchiveOnRoot r ()) >>= (fun result ->
-  if List.exists (fun x -> x <> None) result
-  && not (Prefs.read ignorelocks) then begin
+  (* Wait for both attempts even if one lock file cannot be created. The
+     pair isn't marked locked yet, so unlockArchives would miss its peer. *)
+  Globals.allRootsMap (fun r ->
+    Lwt.catch (fun () -> lockArchiveOnRoot r () >>= fun v -> Lwt.return (Ok v))
+      (fun e -> Lwt.return (Result.Error e))) >>= (fun result ->
+  let failure = List.find_map (function Result.Error e -> Some e | Ok _ -> None) result in
+  let busy = List.filter_map (function Ok v -> v | Error _ -> None) result in
+  if Option.is_some failure || (busy <> [] && not (Prefs.read ignorelocks)) then begin
     Globals.allRootsIter2
       (fun r st ->
          match st with
-           None   -> unlockArchiveOnRoot r ()
-         | Some _ -> Lwt.return ())
+           Ok None -> unlockArchiveOnRoot r ()
+         | _ -> Lwt.return ())
       result >>= (fun () ->
-    let whatToDo = List.filter_map (fun st -> st) result in
+    Option.iter raise failure;
     raise
       (Util.Fatal
          (String.concat "\n"
             (["Warning: the archives are locked by another running instance of "
               ^ Uutil.myName ^ "."]
-             @ whatToDo @
+             @ busy @
               ["Finish or close the other comparison before retrying."]))))
     end else begin
       st.locked <- true;
@@ -2954,7 +2971,6 @@ let commitUpdates ?(keepLocks=false) () =
             Globals.allRootsIter
               (fun r -> removeArchiveOnRoot r NewArch)))
           end else begin
-            unlockArchives () >>= (fun () ->
             let warn =
               if (Unix.isatty Unix.stderr) then Util.msg "%s"
               else Trace.log in
@@ -2973,9 +2989,15 @@ let commitUpdates ?(keepLocks=false) () =
                ^ "     from both hosts (or just do a 'diff'\n"
                ^ "     on these files and tell us what the differences\n"
                ^ "     look like)\n" *)
-                   ))))
+                   )))
           end))
-       (fun _ -> unlockArchives ()) >>= (fun () ->
+       (fun _ ->
+          (* A peer may already have prepared a full scratch archive. Free
+             both scratch files under the locks. Never discard NewArch here. *)
+          Globals.allRootsIter (fun r ->
+            Lwt.catch (fun () -> removeArchiveOnRoot r ScratchArch)
+              (fun _ -> Lwt.return ())) >>= fun () ->
+          unlockArchives ()) >>= (fun () ->
      finish ()))
      end)
 

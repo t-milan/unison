@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [running out of disk space](TESTING.md#next-regression) during file copies and archive commits, then tackle filename collisions. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [reserved filenames and collisions](TESTING.md#next-regression) before tackling case-sensitive directories and symlinks. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -22,6 +22,8 @@ Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING
 
 Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2, then selected 4.3 experiments. A preview does not depend on shipping every optimization.
 
+This is a new application. Prioritize reliable synchronization and recovery with matching builds. Supporting upgrades from every development revision is a low priority. Keep incompatible peers and unreadable archives from silently changing user data.
+
 ## 4.4 · Correctness and resilience
 
 - [x] Reproduce and fix early unlock on first comparison and on equal-update checkpoints. Test a competing engine during review, including a parked scan.
@@ -38,9 +40,10 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Require matching [remote compatibility declarations](adr/0013-remote-compatibility.md) before any RPC. Verify client and server rejection, optional feature differences and a production CLI transfer [over pipes](TESTING.md#remote-compatibility).
 - [x] Exercise default Windows case matching, long Unicode paths and locked replacements. Block junction traversal during comparison and recheck reviewed paths before propagation. See [Windows filesystem tests](TESTING.md#windows-filesystem-tests).
 - [x] Detect missing and replaced Windows directory roots before and during Compare, after review and during staged recovery. Verify [restoration and retry](TESTING.md#windows-filesystem-tests) with disposable local directories and a peer over pipes.
-- [ ] Test exhausted disk space during copies and archive commits, reserved Windows names, Unicode collisions, case-sensitive directories and explicit symlink handling.
+- [x] Simulate [disk exhaustion](TESTING.md#disk-space-failures) during transfers and archive commits. Protect the original destination, stop pending deletions and verify the next comparison in the same engine and after restart.
+- [ ] Test reserved Windows names, Unicode collisions, case-sensitive directories and explicit symlink handling.
 - [ ] Check directory IDs and disconnects on removable drives and SMB. Exercise cloud file placeholders and volume mount points on real storage. Measure the cost of Windows parent and root checks.
-- [ ] Walk through migration using actual older builds on disposable replicas.
+- [ ] Verify real disk exhaustion on a size-limited disposable volume. Include filesystem-specific error reporting and failures during directory replacement.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile.
 - [ ] Before adding workers, verify POSIX owner/group mapping on Linux and address shared log channels and Lwt callback scheduling. See [Architecture](ARCHITECTURE.md#invariants-to-preserve).

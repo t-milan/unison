@@ -134,6 +134,25 @@ let warn message =
 exception Fatal of string
 exception Transient of string
 
+(* A transient failure can install a partial directory and continue to
+   deletions. Exhausted storage must stop the entire synchronization. *)
+let diskFull = function
+  | Unix.ENOSPC -> true
+  | Unix.EUNKNOWNERR (-39 | -112) -> Sys.win32 (* HANDLE_DISK_FULL, DISK_FULL *)
+  | _ -> false
+
+(* Buffered OCaml channels expose only a possibly path-prefixed message. *)
+let channelDiskFull message =
+  let matches text =
+    message = text || String.ends_with ~suffix:(": " ^ text) message in
+  matches (Unix.error_message Unix.ENOSPC) ||
+  (Sys.win32 && (matches "There is not enough space on the disk." ||
+                 matches "The disk is full."))
+
+let stopForSpace detail =
+  raise (Fatal (detail ^ "\nDisk full. Free space on the affected drive, keep \
+                the archives and compare again. Completed changes may remain."))
+
 let encodeException m kind e =
   let reraise s =
     match kind with
@@ -196,6 +215,7 @@ let convertUnixErrorsToExn m f n e =
       let s =   "Error in " ^ m ^ ":\n"
               ^ (Unix.error_message err)
               ^ " [" ^ fnname ^ "(" ^ param ^ ")]" in
+      if diskFull err then stopForSpace s;
       debug "exn"
         (fun() -> msg "Converting a Unix error to %s:\n%s\n" n s);
       raise (e s)
@@ -217,6 +237,7 @@ let convertUnixErrorsToExn m f n e =
         debug "exn" (fun() -> msg "Converting an End_of_file to %s:\n%s\n" n s);
         raise (e s)
   | Sys_error(s) ->
+      if channelDiskFull s then stopForSpace ("Error in " ^ m ^ ":\n" ^ s);
       let s = "Error in " ^ m ^ ":\n" ^ s in
       debug "exn" (fun() -> msg "Converting a Sys_error to %s:\n%s\n" n s);
       raise (e s)

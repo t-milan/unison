@@ -6,7 +6,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Compatibility
 
-- Remote synchronization now requires sync protocol 2. Windows directory archives gain a [directory identity](docs/MIGRATION.md#windows-directory-identity) on the next commit. Earlier builds refuse these archives. Back up the state directory before upgrading.
+- Remote synchronization now requires sync protocol 3 so both ends stop on a full disk. Windows directory archives gain a [directory identity](docs/MIGRATION.md#windows-directory-identity) on the next commit. Earlier builds refuse these archives. Back up the state directory before upgrading.
 - Remote sync now requires a matching veloUnison handshake before comparison. [Upgrade both ends together](docs/MIGRATION.md#upgrading-a-remote-pair), including earlier builds of this fork. Existing format 25 archives remain usable.
 - Archive format 25 incorporates BLAKE3 and Unicode 16. Older archives do not provide a common synchronization history for this format. Read [Migration](docs/MIGRATION.md) before switching.
 - The Windows desktop app replaces the GTK and macOS frontends. The engine requires OCaml 5.2+ and Dune. Linux remains a CLI and server target.
@@ -19,6 +19,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Stabilization
 
+- A full disk during copying now stops synchronization before a partial directory can replace the destination or pending deletions can run. A new comparison after a failed archive write uses committed history, even in the same process.
 - Windows Compare and Sync stop if a tracked replica folder disappears or another folder takes its place. Restore the original folder and compare again. Emptying the original folder still produces deletions for review.
 - Windows comparisons report junctions and volume mount points instead of walking into their targets. The engine rechecks directories before applying reviewed changes. Locked replacements now include guidance for retrying.
 - Compare stops if a current archive has a damaged header or belongs to different roots. After an interruption, the engine checks that both staged archives belong to the same commit before replacing either main archive. Use matching builds at both ends.

@@ -44,7 +44,7 @@ Pause scheduled runs and preserve both replicas and their state directories, inc
 
 Back up the state directories before upgrading. The new engine can load earlier format 25 archives. It requires an archived Windows directory to exist, but older archives cannot distinguish a replacement already in place. Check both paths and drives before the first comparison. A first copy to a new, absent destination is still supported.
 
-The next archive commit records the volume serial and directory file index in the Windows archive. Compare alone can commit this change. Earlier builds refuse archives marked `Windows directory identity`. Upgrade remote peers together to sync protocol 2.
+The next archive commit records the volume serial and directory file index in the Windows archive. Compare alone can commit this change. Earlier builds refuse archives marked `Windows directory identity`. Upgrade remote peers together to sync protocol 3, which also requires both sides to stop on disk exhaustion.
 
 If the check fails, pause automatic runs. Restore the original folder at its original path, reconnect the drive if needed and compare again. A new folder containing the same files can have a different ID. If the replacement is intentional, preserve both replicas and their state, then follow the separate-state trial above. Review every proposed direction before using the replacement. Without the old history a deleted file can return as a copy. Enabling `ignorearchives` also discards that history for the comparison and bypasses the saved ID.
 

@@ -1104,6 +1104,29 @@ let test_set_times_perm () =
     end else
       check "set_times_perm falls back on this platform" (r = None))
 
+let test_full_disk_errors () =
+  let convert exn () =
+    Util.convertUnixErrorsToTransient "staging a file" (fun () -> raise exn)
+  in
+  let stops = function
+    | Util.Fatal s -> Util.findsubstring "Free space" s <> None
+    | _ -> false
+  in
+  let per_file = function Util.Transient _ -> true | _ -> false in
+  check_raises "disk full stops the sync" stops
+    (convert (Unix.Unix_error (Unix.ENOSPC, "write", "file")));
+  check_raises "buffered channel reports disk full with a filename" stops
+    (convert (Sys_error ("file: " ^ Unix.error_message Unix.ENOSPC)));
+  check_raises "permission error remains local to the file" per_file
+    (convert (Unix.Unix_error (Unix.EACCES, "open", "file")));
+  check_raises "disk error text in a filename is harmless" per_file
+    (convert (Sys_error (Unix.error_message Unix.ENOSPC ^ ": permission denied")));
+  if Sys.win32 then
+    List.iter (fun n ->
+      check_raises ("Windows disk full " ^ string_of_int n) stops
+        (convert (Unix.Unix_error (Unix.EUNKNOWNERR n, "write", "file"))))
+      [-39; -112]
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -1114,5 +1137,6 @@ let () =
   test_json ();
   test_context_and_domains ();
   test_set_times_perm ();
+  test_full_disk_errors ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

@@ -44,6 +44,7 @@ Compare reports Windows junctions and volume mount points as errors. If you [pre
 | Symptom | What to do |
 |---|---|
 | Archive locked | Finish or close other comparisons for this pair. Idle `lk*` files are reusable. Never delete one to bypass an active lock. |
+| Disk full | Free space on the destination drive and check the drive containing the Unison state directory. Leave the archives and temporary sync files in place. Choose **Compare** again and review the directions. Earlier copies may already have finished. |
 | Comparison or transfer interrupted | Wait for cancellation to finish, check both folders, then compare again. Completed operations may persist. |
 | Destination changed since Compare | Review the newer file and compare again before selecting a direction. |
 | Cannot rename a file | Close applications using it, check write permissions and compare again. A failed replacement can leave a temporary file that the next sync can reuse. |

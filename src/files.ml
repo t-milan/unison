@@ -41,15 +41,23 @@ let writeCommitLog commitLogName source target tempname =
        let c =
          System.open_out_gen [Open_wronly; Open_creat; Open_trunc; Open_excl]
            0o600 commitLogName in
-       Printf.fprintf c "Warning: the last run of %s terminated abnormally "
-         Uutil.myName;
-       Printf.fprintf c "while moving\n   %s\nto\n   %s\nvia\n   %s\n\n"
-         sourcename targetname tempname;
-       Printf.fprintf c "Please check the state of these files immediately\n";
-       Printf.fprintf c "(and delete this notice when you've done so).\n";
-       System.fsync_out_channel c;
-       close_out c;
-       System.fsync_dir (Filename.dirname commitLogName))
+       (* Only the exclusive creator can reach this point. No rename has
+          started yet, so a failed log write must not block the next run. *)
+       try
+         Printf.fprintf c "Warning: the last run of %s terminated abnormally "
+           Uutil.myName;
+         Printf.fprintf c "while moving\n   %s\nto\n   %s\nvia\n   %s\n\n"
+           sourcename targetname tempname;
+         Printf.fprintf c "Please check the state of these files immediately\n";
+         Printf.fprintf c "(and delete this notice when you've done so).\n";
+         Util.debug "commit-log-flush" (fun () -> Util.msg "Flushing %s\n" commitLogName);
+         System.fsync_out_channel c;
+         close_out c;
+         System.fsync_dir (Filename.dirname commitLogName)
+       with exn ->
+         close_out_noerr c;
+         (try System.unlink commitLogName with Unix.Unix_error _ -> ());
+         raise exn)
 
 let clearCommitLog commitLogName tmpName =
   debug (fun() -> (Util.msg "Deleting commit log\n"));

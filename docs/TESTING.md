@@ -59,13 +59,29 @@ Run `opam exec -- dune exec test/resilience_tests.exe -- --recovery` for live lo
 
 ### Live interruptions
 
-Run `opam exec -- dune exec test/resilience_tests.exe`. Every case uses disposable replicas, a private `UNISON` directory and a new engine process for each scan or retry.
+Run `opam exec -- dune exec test/resilience_tests.exe`. Each fixture uses disposable replicas and a private `UNISON` directory. Most retries start a new engine. The disk tests also exercise retries in the same process.
 
 - Start from a shared file and replace it on the left. Interrupt the client after at least 1 MiB of progress by requesting cancellation or exiting without cleanup. Check the previous destination, inspect the staging file after abrupt exit, retry, compare bytes and scan again. A local filesystem clone may stage the entire file in one operation.
 - Run those cases locally and in both directions through the shell transport. The test executable supplies the peer over pipes with rsync disabled for whole-file transfers. A server lock lets the parent wait for the peer to exit before retrying. Real SSH and network faults need separate coverage.
 - Cancel at the final local progress callback. Separately edit the source or destination after scanning. A stale transfer must fail, with a conflict on restart if both replicas have changed.
 - Exit at the first `archive-install` trace after rename and directory flush. Require both staged archives and exactly one updated main. Restart twice, checking recovery, cleanup and file contents. Only the test worker overrides the trace sink.
 - Park a comparison with one RPC peer. Compare, sync and close another pair using a different `xferbycopying` value and a peer missing a test-only feature. Resume the first pair, check its feature and preference and verify both destinations.
+
+### Disk space failures
+
+Run `opam exec -- dune exec test/resilience_tests.exe -- --disk` for eight cases. The [test worker](../test/resilience_tests.ml) raises `ENOSPC` or its buffered-channel equivalent from progress and trace callbacks. The files, transfers, archive operations and restarts are real. The fixture never fills the host drive.
+
+| Failure point | Required outcome |
+|---|---|
+| Second archive lock cannot open | Use a directory at the lock path to force an open error. Release the first lock and successfully rescan in the same process. |
+| Local copy or download over pipes | Stop with recovery guidance. Preserve the previous file and defer an unrelated deletion until retry. |
+| Child copy while replacing a file with a directory | Keep the file in place. A partial tree must never replace it on disk exhaustion. |
+| Recovery log flush before a directory replacement | Remove the incomplete log created by this operation. Keep the destination intact and allow restart. |
+| Second scratch archive before checksum | Preserve both main archives and completed file changes. Clean up scratch files and reconcile on restart. |
+| Failed prepare followed by a live retry | Restore the destination's previous bytes. The next scan must copy the edited source to the destination. Reusing unsaved history reverses this direction. |
+| Second main archive replacement | Keep both staged archives and one installed main. Recover the complete pair and clean up the install files. |
+
+After retry, check final bytes, staging cleanup and another clean comparison with history. Actual volume exhaustion, delayed device errors and filesystem quotas still need separate testing.
 
 ### Rsync retries
 
@@ -119,20 +135,20 @@ These tests cover changes between Compare and Sync. They do not rule out changes
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `d9f33b2` plus the replica identity changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `d4eade5` plus the disk space changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 272 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 307 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All 21 resilience cases passed, including three Windows root checks, two compatibility fixtures, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
+- All 29 resilience cases passed, including eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
 - All 22 Windows filesystem cases passed against the production engine. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
-- A manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
-- A manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
+- During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
+- An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
 - Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Simulate a full disk in an isolated test worker or on a disposable, size-limited volume. Keep the host drive clear. Exercise a staged copy, scratch archive write and main archive installation separately. Check the original destination before installation, preserve a recoverable archive pair and verify error reporting. Restore space and retry twice. Check final bytes, cleanup and a clean comparison with history.
+Start with the Windows filename checks in [Update](../src/update.ml) and [Name](../src/name.ml). Test reserved device names with extensions, trailing dots and spaces, and pairs of distinct source names that normalize or fold to the same Windows name. Use synthetic names in unit tests where native creation would access a device. For live tests use disposable folders. Verify that Compare identifies the offending path, Sync cannot silently overwrite one entry with another, and renaming the offending file allows a clean retry.
 
 ## Deferred SSH verification
 

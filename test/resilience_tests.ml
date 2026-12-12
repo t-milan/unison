@@ -46,14 +46,14 @@ let fixture_feature () = Features.register "test-retained-peer" None
 
 (* Pin the wire contract independently of the implementation. The peers
    below have no test commands and never need a network listener. *)
-let greeting ?(rpc=1) ?(sync=2) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
+let greeting ?(rpc=1) ?(sync=3) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
   Printf.sprintf "veloUnison %s rpc=%d sync=%d archive=%d fingerprint=%s unicode=%d\n"
     role rpc sync archive hash unicode
 
 let incompatible = [
   "upstream", (function "server" -> "Unison RPC\nVERSIONS 1\n" | _ -> "VERSION 1\n");
   "rpc", (fun role -> greeting ~rpc:2 role);
-  "sync", (fun role -> greeting ~sync:1 role);
+  "sync", (fun role -> greeting ~sync:2 role);
   "archive", (fun role -> greeting ~archive:24 role);
   "fingerprint", (fun role -> greeting ~hash:"MD5" role);
   "unicode", (fun role -> greeting ~unicode:15 role);
@@ -196,6 +196,91 @@ let change_root base phase scan =
   | exception Util.Fatal reason when !changed && Util.findsubstring "replica root" reason <> None -> ()
   | _ -> failwith ("expected a root failure: " ^ phase)
 
+let files_with_prefix dir prefix =
+  Sys.readdir dir |> Array.to_list |> List.filter (fun name -> Util.startswith name prefix)
+
+let mains home =
+  files_with_prefix home "ar" |> List.sort compare
+  |> List.map (fun name -> read (path home name))
+
+let spare dir = path dir "deferred.txt"
+let tree_case = function "full-tree" | "full-log" -> true | _ -> false
+
+(* Use a directory where the second lock file should be. A failed open,
+   including ENOSPC, has to release the first lock before a live retry. *)
+let failed_lock scan =
+  let lock (_, root) = Util.fileInUnisonDir ("lk" ^ Update.archiveHash root) in
+  let first, second = match Globals.rootsInCanonicalOrder () with
+    | [a; b] -> lock a, lock b
+    | _ -> assert false
+  in
+  Unix.mkdir second 0o700;
+  (match scan () with
+   | exception (Util.Fatal _ | Util.Transient _) -> ()
+   | _ -> failwith "unexpected success opening lock directory");
+  require "failed acquisition leaked the first lock"
+    (Sys.file_exists first && not (Lock.is_held_by_self first));
+  Unix.rmdir second;
+  require "retry after lock failure failed" ((scan ()).Session.items = [])
+
+(* Raise the errors returned by descriptor and buffered channel writes at
+   real transfer and commit boundaries. Only the worker replaces the sink. *)
+let disk_worker base phase scan =
+  let left, right = roots base and home = path base "state" in
+  let before = mains home in
+  let items = (scan ()).Session.items in
+  let count = if tree_case phase || phase = "full-copy" then 2 else 1 in
+  require "unexpected disk fixture plan" ((Session.summarize items).updates_to_do = count);
+  let injected = ref false and calls = ref 0 in
+  let fail op =
+    injected := true;
+    if phase = "full-scratch" then raise (Sys_error (Unix.error_message Unix.ENOSPC))
+    else raise (Unix.Unix_error (Unix.ENOSPC, op, ""))
+  in
+  let trace tag message =
+    let target = match phase with
+      | "full-install" -> "archive-replace"
+      | "full-scratch" | "full-retry" -> "archive-seal"
+      | "full-log" -> "commit-log-flush"
+      | _ -> ""
+    in
+    if target <> "" && tag = target && not !injected then begin
+      incr calls;
+      if !calls = (if phase = "full-log" then 1 else 2) then fail tag
+    end;
+    Trace.debug tag message
+  in
+  let on_progress (ev : Session.progress_event) =
+    if (phase = "full-copy" || phase = "full-tree") && not !injected &&
+       ev.total_items_transferred = 0 && ev.item_bytes_transferred > Uutil.Filesize.zero
+    then fail "write"
+  in
+  let original = !Util.debugPrinter in
+  let error = Fun.protect ~finally:(fun () -> Util.debugPrinter := original) (fun () ->
+    Util.debugPrinter := Some trace;
+    try
+      let r = Session.with_archive_locks (fun () -> Session.propagate ~on_progress items) in
+      Printf.sprintf "continued with %d transfers, %d errors" r.transferred (List.length r.failed_paths)
+    with Util.Fatal s -> s)
+  in
+  require ("fault missed: " ^ phase) !injected;
+  if count = 2 then begin
+    require "lost original before install" (not (Sys.is_directory (marker right)) && read (marker right) = old);
+    require "continued to deletions after disk full" (read (spare right) = old)
+  end;
+  if phase = "full-retry" then begin
+    (* Restore the old destination before comparing again in this process.
+       Using uncommitted cached history would reverse the direction. *)
+    require "failed prepare changed mains" (mains home = before);
+    write (marker right) old;
+    let retry = (scan ()).Session.items in
+    require "retry used uncommitted history" ((Session.summarize retry).bytes_to_root2 > Uutil.Filesize.zero);
+    require "same-session retry failed" ((Session.propagate retry).transferred = 1);
+    require "same-session retry overwrote source" (read (marker left) = read (marker right))
+  end;
+  require ("missing recovery advice: " ^ error)
+    (Util.findsubstring "Free space" error <> None && Util.findsubstring "compare again" error <> None)
+
 let run_worker base mode phase =
   let left, right = roots base in
   let delta = String.starts_with ~prefix:"rsync-" mode in
@@ -213,7 +298,13 @@ let run_worker base mode phase =
   Session.open_roots ~prefs src dst;
   Fun.protect ~finally:Session.close_session (fun () ->
     let scan () = Session.scan ~displayWaitMessage:ignore () in
-    if List.mem phase ["missing-during-scan"; "replaced-during-scan"; "replaced-peer"] then
+    if phase = "failed-lock" then failed_lock scan
+    else if String.starts_with ~prefix:"full-" phase then disk_worker base phase scan
+    else if phase = "retry-both" then begin
+      let items = (scan ()).items in
+      let r = Session.propagate items in
+      require "disk retry failed" (r.transferred = 2 && r.failed_paths = [])
+    end else if List.mem phase ["missing-during-scan"; "replaced-during-scan"; "replaced-peer"] then
       change_root base phase scan
     else if phase = "mixed" then
       match scan () with
@@ -307,9 +398,6 @@ let rec remove_fixture dir =
     else Unix.unlink p) (Sys.readdir dir);
   Unix.rmdir dir
 
-let files_with_prefix dir prefix =
-  Sys.readdir dir |> Array.to_list |> List.filter (fun name -> Util.startswith name prefix)
-
 let check_interrupted_install home =
   let staged = files_with_prefix home "tm" in
   require "both new archives should still be staged" (List.length staged = 2);
@@ -340,6 +428,51 @@ let with_fixture mode phase test =
     test left right home worker;
     Printf.printf "PASS %s/%s\n%!" mode phase)
 
+let disk_case mode phase =
+  with_fixture mode phase (fun left right home worker ->
+    let copying = tree_case phase || phase = "full-copy" in
+    List.iter (fun dir ->
+      write (marker dir) old;
+      if copying then write (spare dir) old) [left; right];
+    worker "seed";
+    let before = mains home in
+    require "missing disk fixture archives" (List.length before = 2);
+    let payload dir = if tree_case phase then marker (marker dir) else marker dir in
+    if copying then Unix.unlink (spare left);
+    if tree_case phase then begin Unix.unlink (marker left); Unix.mkdir (marker left) 0o700 end;
+    let bytes = if copying then replacement () else "updated before archive failure" in
+    write (payload left) bytes;
+    worker phase;
+    let check_cleanup () =
+      require "leftover scratch, install or commit log"
+        (Array.for_all (fun name ->
+           not (Util.startswith "sc" name || Util.startswith "DANGER." name ||
+                String.ends_with ~suffix:".install" name)) (Sys.readdir home))
+    in
+    check_cleanup ();
+    if phase = "full-install" then check_interrupted_install home
+    else if phase <> "full-retry" then require "main archives changed" (mains home = before);
+    if copying then begin
+      require "destination changed before retry" (read (marker right) = old);
+      worker "retry-both";
+      require "deletion missing after retry" (not (Sys.file_exists (spare right)))
+    end else begin
+      require "completed file lost" (read (marker right) = bytes);
+      worker "clean"
+    end;
+    worker "clean";
+    require "disk retry lost bytes" (read (payload left) = bytes && read (payload right) = bytes);
+    require "staging files left after retry"
+      (files_with_prefix home "tm" = [] && Sys.readdir right = [|"marker.bin"|]);
+    check_cleanup ())
+
+let disk_cases () =
+  with_fixture "local" "failed-lock" (fun _ _ _ worker ->
+    worker "failed-lock"; worker "clean");
+  List.iter (disk_case "local")
+    ["full-copy"; "full-tree"; "full-log"; "full-scratch"; "full-install"; "full-retry"];
+  disk_case "receive" "full-copy"
+
 let root_cases () =
   if Sys.win32 then
     List.iter (fun (mode, phase) ->
@@ -348,15 +481,11 @@ let root_cases () =
           write (marker dir) old;
           write (path dir "keep") "keep") [left; right];
         worker "seed";
-        let snapshot () =
-          files_with_prefix home "ar" |> List.sort compare
-          |> List.map (fun name -> read (path home name))
-        in
-        let before = snapshot () in
+        let before = mains home in
         require "expected two main archives" (List.length before = 2);
         if phase = "replaced-peer" then Unix.unlink (marker left);
         worker phase;
-        require "root failure changed archives" (snapshot () = before);
+        require "root failure changed archives" (mains home = before);
         let base = Filename.dirname right in
         if phase = "missing-during-scan" then
           require "recreated missing directory" (not (Sys.file_exists right))
@@ -535,8 +664,10 @@ let () =
   | [_; "--compatibility"] -> compatibility_cases ()
   | [_; "--delta"] -> delta_cases ()
   | [_; "--roots"] -> root_cases ()
+  | [_; "--disk"] -> disk_cases ()
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
+      disk_cases ();
       root_cases ();
       remote_recovery ();
       delta_cases ();

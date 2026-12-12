@@ -33,6 +33,14 @@ If both `tm*` files exist on restart, each engine reads and validates its own st
 
 The extra read and command availability check apply only to recovery of a complete staged set. Normal commits already compare structural digests during preparation. Archive format 25 and desktop IPC remain unchanged. Use matching engines on both ends because an older client does not perform this check.
 
+### Disk exhaustion
+
+Treat a recognized full disk as fatal to the current sync. The transfer layer otherwise permits partial directory installation and subsequent deletions. Earlier completed operations may remain on disk.
+
+Wait for both lock acquisition results. If opening one fails, release the lock acquired on the other root. Remove an incomplete recovery log only when this operation created it exclusively and no rename has started.
+
+On a failed archive commit, attempt scratch cleanup under the locks. A failed main replacement can discard its `.install` file. Preserve the staged `tm*` generation for recovery. Never trust a dirty in-memory tree on a new comparison just because the file metadata still matches. The tree may include changes that never reached the main archives. See [failure and retry tests](../TESTING.md#disk-space-failures).
+
 ## Consequences
 
 - File flushes and staged replacement reduce the interval of uncertainty after an interruption. Directory flushes run on POSIX. The Windows directory flush stub is a no-op. These mechanisms do not guarantee persistence of every copied file after power loss.
