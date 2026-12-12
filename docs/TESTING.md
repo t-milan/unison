@@ -11,7 +11,7 @@ opam exec -- dune build @all
 opam exec -- dune runtest --force
 ```
 
-Use `opam exec -- dune runtest test --force` for the unit, watcher, resilience and IPC suites without the internal engine self-test. Dune can cache successful tests unless forced.
+Use `opam exec -- dune runtest test --force` for the unit, Unicode, watcher, resilience and IPC suites without the internal engine self-test. Dune can cache successful tests unless forced.
 
 On Windows, build the GUI in the same checkout after the engine. Use a new value for `$build` if this checkout moved.
 
@@ -33,12 +33,34 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Engine primitives | [unit_tests.ml](../test/unit_tests.ml) | Serialization, Unicode, checksums, locks, properties, session and domain isolation |
 | Unicode 16 | [unicode_tests.ml](../test/unicode_tests.ml) | Every scalar, UTF-16LE, normalization, case folding and combining marks |
 | Synchronization semantics | [test.ml](../src/test.ml) | Propagation, backups, renames, conflicts, atomic directories |
+| Upstream comparison | [differential.py](../test/differential.py) | Separate CLI pairs, exit codes and exact trees against stock 2.54.0 |
 | Process boundary | [ipc_tests.ml](../test/ipc_tests.ml) | Production engine, temporary state, JSON, prompts, competing processes, recovery |
 | Interrupted operations | [resilience_tests.ml](../test/resilience_tests.ml) | Cancellation, abrupt exit, edits after comparison, retry and archive installation |
 | Remote compatibility | [resilience_tests.ml](../test/resilience_tests.ml) | Client and server greetings, rejection before RPC, production CLI over pipes |
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
 | Desktop | [GUI tests](../gui/tests/) | JSON, presenter, headless SDL view, live engine client |
 | Storage and performance | [Benchmarking](BENCHMARKING.md) | Workload setup, correctness checks, timing and raw measurements |
+
+### Inherited self-tests
+
+The upstream [self-tests](../src/test.ml) run locally under `dune runtest`. For just these tests run `opam exec -- dune runtest src --force`. After `dune build @all`, run `python test/socket_tests.py` to exercise the inherited suite over a local socket. The [runner](../test/socket_tests.py) isolates both peers' state, test roots and backup directories, limits runtime and checks both exits. It uses the dedicated `linktest.exe` at both ends. Never expose that test server on a network or use real replicas.
+
+### Comparing with stock Unison
+
+[CI](../.github/workflows/CI.yml) builds the CLI at the commit tagged `v2.54.0` (`b1a49141e7eb5334e31efcf4d08073c192d6c1ae`). To reproduce on Windows after `dune build @all`, use a fresh ignored build directory and PowerShell 7 with the local tag and MinGW make available.
+
+```powershell
+$dir = '_build/upstream-254'
+New-Item -ItemType Directory -Path $dir -ErrorAction Stop
+git archive --format=zip -o "$dir/stock.zip" v2.54.0
+Expand-Archive -LiteralPath "$dir/stock.zip" -DestinationPath $dir
+opam exec -- mingw32-make -C "$dir/src" tui
+python test/differential.py --require-symlinks
+```
+
+For existing binaries use `python test/differential.py --stock PATH --fork PATH`. Use Python 3.10 or newer. [The harness](../test/differential.py) checks version strings, runs each step in a fresh CLI process with `fastcheck = false` and isolates replicas, home, state and backups per engine. It compares both exit codes and complete trees against explicit expectations, including file bytes and empty directories. It does not compare archive bytes, metadata, performance or UI output.
+
+The 11 common steps cover two-way propagation, restarts, an equal-length binary edit, rename, deletion, file and directory replacements, two kinds of conflicts, manual resolution, restricted paths and ignored files. The separate Windows case requires a specific difference. Stock copies a dangling directory link as a file link. The fork must preserve both text and kind through restart. Without `--require-symlinks` this case can skip when the Windows account lacks creation privileges.
 
 ### Unicode reference
 
@@ -133,7 +155,7 @@ opam exec -- dune exec test/resilience_tests.exe -- --roots
 
 The [script](../test/windows_filesystem_tests.ps1) launches the production engine over IPC for each pair with its own temporary state. All junction targets are inside the test fixture and outside both replicas.
 
-The symbolic link fixtures probe creation in the temporary directory. They report a skip if unavailable unless `-RequireSymlinks` is set. All external targets stay inside the fixture. The inherited [engine self-tests](../src/test.ml) skip their two link scenarios whenever either host runs Windows.
+The symbolic link fixtures probe creation in the temporary directory. They report a skip if unavailable unless `-RequireSymlinks` is set. All external targets stay inside the fixture. The [inherited self-tests](#inherited-self-tests) check link creation support on both hosts before running the backup and dangling-link scenarios.
 
 The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. If enabling the [directory flag](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity) fails, these fixtures report a skip unless `-RequireCaseSensitivity` is set. Ordinary Windows cases run without this capability. The remote case uses the `resilience_tests.exe` shell shim from `dune build @all` to run the production server on pipes.
 
@@ -156,20 +178,22 @@ These tests cover changes between Compare and Sync. They do not rule out changes
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a787645` plus the Windows link changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested engine `ce7b6e5`, Unicode checks `c96e704` and the comparison harness in this revision.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 348 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
+- Both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.
+- Built stock Unison from the local `v2.54.0` tag. Both CLIs passed the 11 shared checks. Verified the expected dangling directory link difference with symlinks required. The updated hosted workflow and Linux runs remain unverified locally.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 31 resilience cases passed, including two interrupted directory retries, eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
 - All 62 Windows filesystem cases passed against the production engine with case sensitivity and symbolic links required. This host created both file and directory symlinks. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
-- Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
+- Outstanding verification includes Linux owner/group mapping, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Compare equivalent CLI actions against the stock release using independent temporary pairs and state directories.
+Start with disposable directories on removable storage and an SMB share. Establish a baseline and record the directory IDs. Disconnect after Compare, attempt a copy and a deletion, check the surviving replica and archive hashes, then reconnect and retry. Repeat with an unrelated folder at the same path and with a normal remount. Keep user folders out of the fixture. Record whether IDs survive a remount before changing identity policy.
 
 ## Deferred SSH verification
 

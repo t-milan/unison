@@ -43,15 +43,21 @@ jobs:
         run: ./test/windows_filesystem_tests.ps1
 
       - name: Run self-tests over local socket RPC
-        shell: bash
-        run: |
-          mkdir -p _test_socket
-          chmod 700 _test_socket
-          UNISONBACKUPDIR=./_test_socket/testbak ./_build/default/src/linktest.exe -socket ./_test_socket/test.sock &
-          SERVER_PID=$!
-          sleep 1
-          ./_build/default/src/linktest.exe -ui text -selftest ./_test_socket/testr1 socket://{./_test_socket/test.sock}/./_test_socket/testr2 -killserver
-          wait $SERVER_PID || true
+        run: python test/socket_tests.py
+
+      - name: Check out stock Unison 2.54.0
+        uses: actions/checkout@v6
+        with:
+          repository: bcpierce00/unison
+          ref: b1a49141e7eb5334e31efcf4d08073c192d6c1ae
+          path: _build/upstream-254
+          persist-credentials: false
+
+      - name: Build stock CLI
+        run: opam exec -- make -C _build/upstream-254/src tui
+
+      - name: Compare independent stock and fork replica pairs
+        run: python test/differential.py
 
       - name: Verify production binary excludes test RPCs
         shell: bash

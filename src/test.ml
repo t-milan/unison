@@ -144,7 +144,7 @@ let readfs p =
     let s = Fs.lstat p in
     match s.Unix.LargeFile.st_kind with
       | Unix.S_REG -> File (Bytes.to_string (read p))
-      | Unix.S_LNK -> Link (Fs.readlink p)
+      | Unix.S_LNK -> Link (Os.readLink p Path.empty).target
       | Unix.S_DIR -> Dir (List.map (fun x -> (x, loop (extend p x))) (read_dir p))
       | _ -> assert false
   in try Some(loop p) with
@@ -159,7 +159,7 @@ let writefs p fs =
         verbose (fun() -> Util.msg "Writing %s with contents %s\n"
                    (Fspath.toDebugString p) s);
         write p s
-    | Link s -> Fs.symlink s p
+    | Link s -> Fs.symlink ~to_dir:false s p
     | Dir files ->
         Fs.mkdir p default_perm;
         List.iter (fun (x,cont) -> loop (extend p x) cont) files
@@ -172,6 +172,10 @@ let writefs p fs =
   | _ ->
       remove_file_or_dir p;
       loop p fs
+
+let canCreateLinks =
+  Remote.registerRootCmd "testCanCreateLinks" Umarshal.unit Umarshal.bool
+    (fun (_, ()) -> Lwt.return (Fs.hasSymlink ()))
 
 let checkRootEmpty : Common.root -> unit -> unit Lwt.t =
   Remote.registerRootCmd
@@ -558,7 +562,10 @@ let test() =
     check "1" R1 (Dir [("x", File "foo"); ("back", Dir [("0-x.backup", File "foo")])]);
   );
 
-  if not (Prefs.read Globals.someHostIsRunningWindows) then begin
+  let links = Lwt_main.run (Globals.allRootsMap (fun r -> canCreateLinks r ())) in
+  if not (List.for_all Fun.id links) then
+    Util.msg "Skipping link tests (creation unavailable on at least one host)\n"
+  else begin
     runtest "links 1 (directories and links)" ["backup = Name *"; "backupcurrent = Name *"; "maxbackups = 7"] (fun() ->
       put R1 (Dir []); put R2 (Dir []); sync();
       put R1 (Dir ["x", Dir ["a", File "foo"; "l", Link "./foo"]]); sync();
