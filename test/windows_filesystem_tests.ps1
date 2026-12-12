@@ -1,7 +1,8 @@
 #Requires -Version 7.3
 # Real Win32 sharing and reparse behavior, using the desktop's production IPC.
 param([string] $Engine = "$PSScriptRoot/../_build/default/src/linktext.exe", [string] $Case = '*',
-      [switch] $RequireCaseSensitivity, [switch] $RequireSymlinks)
+      [switch] $RequireCaseSensitivity, [switch] $RequireSymlinks,
+      [switch] $DriveTests, [switch] $LoopbackSmb)
 $ErrorActionPreference = 'Stop'
 $script:executed = 0
 if (-not $IsWindows) { throw 'Run these tests on Windows' }
@@ -438,12 +439,12 @@ function Get-ArchiveSnapshot {
     ($archives | ForEach-Object { $_.Name + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ','
 }
 
-function Assert-RootFailure([string] $Method, [string] $Root) {
+function Assert-RootFailure([string] $Method, [string] $Root, [string] $Reason = '') {
     try {
         $result = Invoke-Engine $Method
     } catch {
         $message = $_.Exception.Message
-        if ($message -notmatch 'replica root' -or $message -notmatch 'restore' -or
+        if ($message -notmatch 'replica root' -or $message -notmatch 'restore' -or $message -notmatch $Reason -or
             -not $message.Replace('\', '/').Contains($Root.Replace('\', '/'))) { throw }
         return
     }
@@ -897,5 +898,7 @@ Test-ReplicaPair 'symlink-deletion-source' -Symlinks {
     [IO.File]::Delete("$left/item")
     Sync-Change left_to_right
 }
+
+if ($DriveTests -or $LoopbackSmb) { . "$PSScriptRoot/windows_storage.ps1" }
 
 if ($script:executed -eq 0) { throw "No tests matched $Case" }

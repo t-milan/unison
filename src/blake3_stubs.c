@@ -29,6 +29,7 @@
 #include <caml/unixsupport.h>
 
 #include "blake3_c.h"
+#include "win_storage.h"
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 #define UNISON_B3_X86_SIMD 1
@@ -821,8 +822,7 @@ CAMLprim value unison_blake3_fd(value v_fd, value v_len) {
 
     if (io_err != 0) {
 #ifdef _WIN32
-        caml_win32_maperr(io_err);
-        caml_uerror("blake3_fd", Nothing);
+        win_storage_error(io_err, "blake3_fd", Nothing);
 #else
         caml_unix_error(io_err, "blake3_fd", Nothing);
 #endif

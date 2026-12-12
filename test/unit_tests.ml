@@ -1130,7 +1130,7 @@ let test_set_times_perm () =
     end else
       check "set_times_perm falls back on this platform" (r = None))
 
-let test_full_disk_errors () =
+let test_storage_errors () =
   let convert exn () =
     Util.convertUnixErrorsToTransient "staging a file" (fun () -> raise exn)
   in
@@ -1147,11 +1147,33 @@ let test_full_disk_errors () =
     (convert (Unix.Unix_error (Unix.EACCES, "open", "file")));
   check_raises "disk error text in a filename is harmless" per_file
     (convert (Sys_error (Unix.error_message Unix.ENOSPC ^ ": permission denied")));
-  if Sys.win32 then
+  let disconnected = function
+    | Util.Fatal s -> Util.findsubstring "Reconnect" s <> None
+    | _ -> false
+  in
+  List.iter (fun err ->
+    check_raises ("fatal storage error " ^ Unix.error_message err) disconnected
+      (convert (Unix.Unix_error (err, "read", "file"))))
+    Unix.[EIO; ENODEV; ENETDOWN; ENETUNREACH; ECONNRESET; ETIMEDOUT];
+  check_raises "ordinary missing file remains local" per_file
+    (convert (Unix.Unix_error (Unix.ENOENT, "open", "file")));
+  check_raises "connection error in a filename is harmless" per_file
+    (convert (Sys_error (Unix.error_message Unix.EIO ^ ": permission denied")));
+  if Sys.win32 then begin
+    List.iter (fun code ->
+      let err = Unix.EUNKNOWNERR (-code) in
+      check_raises ("Windows storage error " ^ string_of_int code) disconnected
+        (convert (Unix.Unix_error (err, "lstat", "file")));
+      check_raises ("Windows buffered error " ^ string_of_int code) disconnected
+        (convert (Sys_error ("file: " ^ String.trim (Unix.error_message err)))))
+      [15; 20; 21; 23; 29; 30; 53; 64; 67; 1110; 1111; 1112; 1117; 1167; 1231];
+    check_raises "Windows sharing violation remains local" per_file
+      (convert (Unix.Unix_error (Unix.EUNKNOWNERR (-32), "open", "file")));
     List.iter (fun n ->
       check_raises ("Windows disk full " ^ string_of_int n) stops
         (convert (Unix.Unix_error (Unix.EUNKNOWNERR n, "write", "file"))))
       [-39; -112]
+  end
 
 let () =
   test_umarshal ();
@@ -1163,6 +1185,6 @@ let () =
   test_json ();
   test_context_and_domains ();
   test_set_times_perm ();
-  test_full_disk_errors ();
+  test_storage_errors ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

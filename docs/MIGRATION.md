@@ -13,7 +13,7 @@
 
 Install the same veloUnison revision on both machines. The displayed `2.54.0-fork` version covers incompatible builds. Restart any long-running servers. For SSH, verify which executable the remote account starts. Set `servercmd` to the full remote path if upstream Unison is also installed.
 
-Sync protocol 6 adds Windows symlink checks to the existing safeguards. It requires the [Windows directory case checks](#windows-case-sensitivity), the [filename checks](USER_GUIDE.md#windows-folders) and protection of the normalized destination during installation. Both ends must also stop on disk exhaustion.
+Sync protocol 7 adds drive and share failure handling and rechecks Windows root identity between operations. It retains the Windows symlink checks from protocol 6. It requires the [Windows directory case checks](#windows-case-sensitivity), the [filename checks](USER_GUIDE.md#windows-folders) and protection of the normalized destination during installation. Both ends must also stop on disk exhaustion.
 
 For a named CLI profile, run `unison -ui text work -testserver` with your own profile name in place of `work`. This tests the connection without scanning or propagating. If you see `Incompatible remote server`, check both builds and the remote command. A login script printing to standard output can also spoil the greeting. Keep the existing archives. This upgrade retains format 25. Newly written archives require the `Windows symlink kind` feature, even for pairs with no links. Older builds will refuse them. On Windows pairs, review any links with previously unknown kinds. A difference in kind alone can now produce a conflict.
 

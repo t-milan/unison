@@ -6,13 +6,14 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Compatibility
 
-- Remote synchronization now requires sync protocol 6. Both ends must support Windows link kinds and recheck reviewed paths. New archives carry a symlink feature marker that older builds refuse. Windows directory archives gain a [directory identity](docs/MIGRATION.md#windows-directory-identity) on the next commit. Earlier builds refuse these archives. Back up the state directory before upgrading.
+- Remote synchronization now requires sync protocol 7 for drive and share failure handling. Both ends must support Windows link kinds and recheck reviewed paths. New archives carry a symlink feature marker that older builds refuse. Windows directory archives gain a [directory identity](docs/MIGRATION.md#windows-directory-identity) on the next commit. Earlier builds refuse these archives. Back up the state directory before upgrading.
 - Remote sync now requires a matching veloUnison handshake before comparison. [Upgrade both ends together](docs/MIGRATION.md#upgrading-a-remote-pair), including earlier builds of this fork. Existing format 25 archives remain usable.
 - Archive format 25 incorporates BLAKE3 and Unicode 16. Older archives do not provide a common synchronization history for this format. Read [Migration](docs/MIGRATION.md) before switching.
 - The Windows desktop app replaces the GTK and macOS frontends. The engine requires OCaml 5.2+ and Dune. Linux remains a CLI and server target.
 
 ### Desktop and engine
 
+- Sync rechecks Windows replica identity between operations. A drive letter reassigned during Sync could previously redirect a deletion into an unrelated folder. Recognized device and network I/O failures stop pending work. Reconnect the original storage and compare again.
 - Windows pairs preserve file and directory symlinks even with missing targets. Sync rejects substituted links and changed destinations under explicit `follow` rules.
 - Review two-way, mirror and update operations in a dual-pane desktop view. Compare up to eight folder pairs and reuse their scans during synchronization.
 - Filter by path, size and time, inspect changes, override directions and cancel operations.

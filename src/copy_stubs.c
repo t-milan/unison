@@ -289,6 +289,7 @@ CAMLprim value unison_copy_file(value vin_fd, value vout_fd, value vin_offs, val
 
 #include <windows.h>
 #include <winioctl.h>
+#include "win_storage.h"
 
 #if defined(__MINGW32__)
 
@@ -333,8 +334,7 @@ typedef struct _DUPLICATE_EXTENTS_DATA {
 
 void unsn_copy_file_error(void)
 {
-  caml_win32_maperr(GetLastError());
-  caml_uerror("copy_file", Nothing);
+  win_storage_error(GetLastError(), "copy_file", Nothing);
 }
 
 BOOL unsn_copy_file_supports_cloning(HANDLE h)
@@ -616,8 +616,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 
   if (io_err != 0) {
 #ifdef _WIN32
-    caml_win32_maperr(io_err);
-    caml_uerror("copy_and_hash_chunk", Nothing);
+    win_storage_error(io_err, "copy_and_hash_chunk", Nothing);
 #else
     caml_unix_error(io_err, "copy_and_hash_chunk", Nothing);
 #endif

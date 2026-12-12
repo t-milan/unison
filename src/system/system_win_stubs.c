@@ -21,6 +21,7 @@
 #define CAML_INTERNALS /* was needed from OCaml 4.06 to 4.12 */
 #endif
 #include <caml/osdeps.h>
+#include "../win_storage.h"
 
 #if OCAML_VERSION_MAJOR < 5
 #define caml_uerror uerror
@@ -373,8 +374,7 @@ CAMLprim value win_directory_id(value path)
   caml_stat_free(wpath);
   caml_acquire_runtime_system();
   if (err != ERROR_SUCCESS) {
-    caml_win32_maperr(err);
-    caml_uerror("reading replica directory ID", path);
+    win_storage_error(err, "reading replica directory ID", path);
   }
   snprintf(id, sizeof id, "%08lx-%08lx%08lx", info.dwVolumeSerialNumber,
            info.nFileIndexHigh, info.nFileIndexLow);
@@ -407,8 +407,7 @@ CAMLprim value win_case_sensitive(value path)
   }
   caml_acquire_runtime_system();
   if (err != ERROR_SUCCESS) {
-    caml_win32_maperr(err);
-    caml_uerror("reading directory case sensitivity", path);
+    win_storage_error(err, "reading directory case sensitivity", path);
   }
   CAMLreturn(Val_bool(flags & 1));
 }
@@ -425,8 +424,8 @@ CAMLprim value win_link_is_directory(value path)
   caml_stat_free(wpath);
   caml_acquire_runtime_system();
   if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-    caml_win32_maperr(attrs == INVALID_FILE_ATTRIBUTES ? err : ERROR_INVALID_DATA);
-    caml_uerror("reading symbolic link kind", path);
+    win_storage_error(attrs == INVALID_FILE_ATTRIBUTES ? err : ERROR_INVALID_DATA,
+                      "reading symbolic link kind", path);
   }
   CAMLreturn(Val_bool((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0));
 }
@@ -473,8 +472,7 @@ CAMLprim value win_stat(value path, value lstat)
   if (h == INVALID_HANDLE_VALUE) {
     err = GetLastError();
     caml_acquire_runtime_system();
-    caml_win32_maperr(err);
-    caml_uerror(fname, path);
+    win_storage_error(err, fname, path);
   }
 
   if (nt_api_available) {
@@ -486,8 +484,7 @@ CAMLprim value win_stat(value path, value lstat)
       err = pRtlNtStatusToDosError(nt_status);
       (void) CloseHandle(h);
       caml_acquire_runtime_system();
-      caml_win32_maperr(err);
-      caml_uerror(fname, path);
+      win_storage_error(err, fname, path);
     }
     attrs = file_info.BasicInformation.FileAttributes;
     dev = 0;
@@ -497,8 +494,7 @@ CAMLprim value win_stat(value path, value lstat)
       err = GetLastError();
       (void) CloseHandle (h);
       caml_acquire_runtime_system();
-      caml_win32_maperr(err);
-      caml_uerror(fname, path);
+      win_storage_error(err, fname, path);
     }
     attrs = info.dwFileAttributes;
     dev = info.dwVolumeSerialNumber;
@@ -535,8 +531,7 @@ CAMLprim value win_stat(value path, value lstat)
   if (res == 0) {
     err = GetLastError();
     caml_acquire_runtime_system();
-    caml_win32_maperr(err);
-    caml_uerror(fname, path);
+    win_storage_error(err, fname, path);
   }
 
   caml_acquire_runtime_system();

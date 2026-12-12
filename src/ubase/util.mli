@@ -9,7 +9,7 @@
 exception Fatal of string
 exception Transient of string
 
-val diskFull : Unix.error -> bool
+val fatalStorageError : Unix.error -> bool
 
 val encodeException : string -> [`Transient | `Fatal] -> exn -> 'a
 val convertUnixErrorsToTransient : string -> (unit -> 'a) -> 'a

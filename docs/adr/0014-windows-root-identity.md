@@ -16,6 +16,12 @@ An archived ID takes precedence over the directory seen when opening a profile. 
 
 Both hosts check their own roots before and after update detection, before propagation and before the deletion pass. Prepare and staged recovery also verify the local directory. The required `checkReplicaRoot` command advances the [sync protocol](0013-remote-compatibility.md) to 2. Desktop IPC keeps its existing fatal error response.
 
+## Reconnection during propagation
+
+The pass boundaries alone left a gap. After the first of two deletions, substituting a replica with matching file bytes let the second deletion run on the replacement. [Protocol 7](0013-remote-compatibility.md) checks the local root in `translatePathLocal` for transfer paths and again in `checkNoUpdates` before installation or removal. The source of a deletion also has to remain absent on the reviewed root. These checks cost additional metadata queries.
+
+The [drive and share tests](../TESTING.md#drive-and-share-disconnects) kept the same volume and directory ID across local and loopback SMB drive-letter reattachment. A different directory on the same volume had a different ID. Keep the strict ID policy until independent storage tests show how real devices and servers behave.
+
 ## Limits
 
 These checks detect changes at the specified boundaries. A directory can still change between checks and filesystem calls. Completed operations are not rolled back. IDs can be reused or change on some filesystems. Cloned volumes can duplicate identifiers. Verify removable drives and SMB separately. [Migration](../MIGRATION.md#windows-directory-identity) covers intentional replacement and older archives.

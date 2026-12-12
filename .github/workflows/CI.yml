@@ -40,7 +40,7 @@ jobs:
       - name: Verify Windows filesystem behavior through the production engine
         if: startsWith(matrix.job.os, 'windows')
         shell: pwsh
-        run: ./test/windows_filesystem_tests.ps1
+        run: ./test/windows_filesystem_tests.ps1 -DriveTests
 
       - name: Run self-tests over local socket RPC
         run: python test/socket_tests.py

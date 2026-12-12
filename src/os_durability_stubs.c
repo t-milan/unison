@@ -22,6 +22,7 @@
 #define CAML_INTERNALS
 #endif
 #include <caml/osdeps.h>
+#include "win_storage.h"
 
 #if OCAML_VERSION_MAJOR < 5
 #define caml_uerror uerror
@@ -42,8 +43,7 @@ CAMLprim value unison_fsync_fd(value fd_val)
   caml_acquire_runtime_system();
 
   if (!ok && err != ERROR_INVALID_FUNCTION && err != ERROR_ACCESS_DENIED) {
-    caml_win32_maperr(err);
-    caml_uerror("FlushFileBuffers", Nothing);
+    win_storage_error(err, "FlushFileBuffers", Nothing);
   }
 #else
   int fd = Int_val(fd_val);

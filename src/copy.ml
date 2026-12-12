@@ -451,7 +451,7 @@ let copyFileRange ~cacheKey src dst src_offs len fallback notify =
   try
     copyFileAux src dst src_offs len copied
   with
-  | Unix.Unix_error (err, _, _) as exn when Util.diskFull err ->
+  | Unix.Unix_error (err, _, _) as exn when Util.fatalStorageError err ->
       raise exn
   | Unix.Unix_error (ENOSYS as err, _, _) ->
       if !bytesCopied = Uutil.Filesize.zero then

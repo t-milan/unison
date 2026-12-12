@@ -141,10 +141,37 @@ let diskFull = function
   | Unix.EUNKNOWNERR (-39 | -112) -> Sys.win32 (* HANDLE_DISK_FULL, DISK_FULL *)
   | _ -> false
 
+(* Missing media, I/O errors and lost shares can invalidate a whole
+   comparison. Do not treat ENOENT, EACCES or ordinary sharing violations
+   as evidence of a disconnect. Negative codes are unmapped Win32 errors. *)
+let storageErrors =
+  let portable = Unix.[EIO; ENODEV; ENXIO; ENETDOWN; ENETUNREACH; ENETRESET;
+                       ECONNABORTED; ECONNRESET; ENOTCONN; EHOSTDOWN; EHOSTUNREACH; ETIMEDOUT] in
+  if not Sys.win32 then portable else
+  let windows = [
+    15; 20; 21; 23; 29; 30; (* unavailable drive or hardware read/write failure *)
+    53; 67; (* unavailable network path or share *)
+    1110; 1111; 1112; (* media change, bus reset or empty drive *)
+    55; 59; 64; 88; 121; (* network resource lost, write fault or timeout *)
+    1117; 1167; (* I/O device error or disconnected device *)
+    1201; 1222; 1229; 1231; 1232; 1236; 2250 (* network connection lost *)
+  ] in
+  portable @ List.map (fun n -> Unix.EUNKNOWNERR (-n)) windows
+
+let fatalStorageError err = diskFull err || List.mem err storageErrors
+
+let stopForStorage detail =
+  raise (Fatal (detail ^ "\nStorage or connection failure. Reconnect the original \
+                drive or share, check both replicas and compare again. \
+                Completed changes may remain."))
+
 (* Buffered OCaml channels expose only a possibly path-prefixed message. *)
+let channelMatches message text =
+  let text = String.trim text in
+  text <> "" && (message = text || String.ends_with ~suffix:(": " ^ text) message)
+
 let channelDiskFull message =
-  let matches text =
-    message = text || String.ends_with ~suffix:(": " ^ text) message in
+  let matches = channelMatches message in
   matches (Unix.error_message Unix.ENOSPC) ||
   (Sys.win32 && (matches "There is not enough space on the disk." ||
                  matches "The disk is full."))
@@ -216,6 +243,7 @@ let convertUnixErrorsToExn m f n e =
               ^ (Unix.error_message err)
               ^ " [" ^ fnname ^ "(" ^ param ^ ")]" in
       if diskFull err then stopForSpace s;
+      if List.mem err storageErrors then stopForStorage s;
       debug "exn"
         (fun() -> msg "Converting a Unix error to %s:\n%s\n" n s);
       raise (e s)
@@ -237,8 +265,11 @@ let convertUnixErrorsToExn m f n e =
         debug "exn" (fun() -> msg "Converting an End_of_file to %s:\n%s\n" n s);
         raise (e s)
   | Sys_error(s) ->
-      if channelDiskFull s then stopForSpace ("Error in " ^ m ^ ":\n" ^ s);
+      let message = String.trim s in
       let s = "Error in " ^ m ^ ":\n" ^ s in
+      if channelDiskFull message then stopForSpace s;
+      if List.exists (fun err -> channelMatches message (Unix.error_message err)) storageErrors
+      then stopForStorage s;
       debug "exn" (fun() -> msg "Converting a Sys_error to %s:\n%s\n" n s);
       raise (e s)
   | Sys_blocked_io ->

@@ -691,7 +691,7 @@ let postCommitArchiveLocal (fspath,())
        begin try System.unlink ftmp with Unix.Unix_error (Unix.ENOENT, _, _) -> () end;
        begin try
          System.link ffrom ftmp
-       with Unix.Unix_error (err, _, _) when not (Util.diskFull err) ->
+       with Unix.Unix_error (err, _, _) when not (Util.fatalStorageError err) ->
          let outFd =
            System.open_out_gen
              [Open_wronly; Open_creat; Open_trunc; Open_binary] 0o600 ftmp in
@@ -1529,6 +1529,9 @@ let archivePathLocal fspath path =
   localPath
 
 let translatePathLocal fspath path =
+  (* The drive can be remapped between actions in a single pass. Matching
+     contents at the next path do not prove this is still the same tree. *)
+  checkReplicaRoot fspath;
   let localPath = archivePathLocal fspath path in
   Fileinfo.checkWindowsParents fspath localPath;
   localPath
@@ -3277,6 +3280,8 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
   let archive = getArchive (thisRootsGlobalName fspath) in
   let (localPath, archive) =
     getPathInArchive archive Path.empty pathInArchive in
+  (* Staging may have taken a long time since path translation. *)
+  checkReplicaRoot fspath;
   Fileinfo.checkWindowsParents fspath localPath;
   (* Update the original archive to reflect what we believe is the current
      state of the replica... *)

@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, check [removable storage and SMB reconnects](TESTING.md#next-regression). The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, [measure the cost of Windows root and parent checks](TESTING.md#next-regression) on existing files. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -47,7 +47,9 @@ This is a new application. Prioritize reliable synchronization and recovery with
 - [x] Test Windows symbolic links with default, disabled, preserved and explicitly followed links. Recheck reviewed paths locally and on a peer over pipes.
 - [x] Run [Unicode 16 regression checks](TESTING.md#unicode-reference) across every scalar value, adapting the upstream table tests.
 - [x] Compare [independent CLI pairs against stock Unison 2.54.0](TESTING.md#comparing-with-stock-unison) and pin intentional differences. Run inherited link tests when both hosts support creation.
-- [ ] Check directory IDs and disconnects on removable drives and SMB. Exercise cloud file placeholders and volume mount points on real storage. Measure the cost of Windows parent and root checks.
+- [x] Verify [drive-letter reattachment and localhost SMB](TESTING.md#drive-and-share-disconnects). Refuse a changed root between operations and stop on recognized device or network failures before pending deletions.
+- [ ] Measure the cost of Windows parent and root checks for individual file updates on local storage and SMB.
+- [ ] Verify directory IDs across physical remounts and independent SMB server disconnects. Exercise cloud file placeholders and volume mount points on real storage.
 - [ ] Verify real disk exhaustion on a size-limited disposable volume. Include filesystem-specific error reporting and failures during directory replacement.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile.
