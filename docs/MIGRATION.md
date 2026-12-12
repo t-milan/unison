@@ -5,9 +5,17 @@
 | Component | Current behavior |
 |---|---|
 | Archive | Format 25, BLAKE3 fingerprints and Unicode 16. The format number participates in the filename. Older archives do not establish history for this build. |
-| CLI and remote server | Use the same fork revision on both ends. Upstream and mixed-revision interoperability is unsupported. A successful handshake alone does not establish compatibility. |
+| CLI and remote server | Upgrade both ends together. The engine refuses upstream Unison, earlier builds without the fork handshake and peers declaring different synchronization rules. |
 | Desktop and engine | Keep the bundled executables together. IPC version 1 includes extensions such as retained scans and GUI profile eligibility. |
 | Transport | Prefer SSH. Raw `-socket` traffic lacks authentication and encryption. Loopback is the default bind address. |
+
+## Upgrading a remote pair
+
+Install the same veloUnison revision on both machines. The displayed `2.54.0-fork` version covers incompatible builds. Restart any long-running servers. For SSH, verify which executable the remote account starts. Set `servercmd` to the full remote path if upstream Unison is also installed.
+
+For a named CLI profile, run `unison -ui text work -testserver` with your own profile name in place of `work`. This tests the connection without scanning or propagating. If you see `Incompatible remote server`, check both builds and the remote command. A login script printing to standard output can also spoil the greeting. Keep the existing archives. This upgrade retains format 25.
+
+The [handshake](adr/0013-remote-compatibility.md) compares declared rules. It does not identify an exact Git revision or authenticate the peer. Continue using SSH and matching builds.
 
 ## First run alongside upstream
 

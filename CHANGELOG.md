@@ -6,6 +6,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Compatibility
 
+- Remote sync now requires a matching veloUnison handshake before comparison. [Upgrade both ends together](docs/MIGRATION.md#upgrading-a-remote-pair), including earlier builds of this fork. Existing format 25 archives remain usable.
 - Archive format 25 incorporates BLAKE3 and Unicode 16. Older archives do not provide a common synchronization history for this format. Read [Migration](docs/MIGRATION.md) before switching.
 - The Windows desktop app replaces the GTK and macOS frontends. The engine requires OCaml 5.2+ and Dune. Linux remains a CLI and server target.
 

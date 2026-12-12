@@ -37,13 +37,7 @@ let ignoreArchives =
 (*                             ARCHIVE DATATYPE                              *)
 (*****************************************************************************)
 
-(* Remember to increment archiveFormat each time the representation of the
-   archive changes: old archives will then automatically be discarded.  (We
-   do not use the unison version number for this because usually the archive
-   representation does not change between unison versions.) *)
-(*FIX: consider changing the way case-sensitivity mode is stored in
-  the archive *)
-let archiveFormat = 25
+let archiveFormat = Sync_format.archive
 
 module NameMap = struct
   include Map.Make (Name)
@@ -424,7 +418,7 @@ let (archiveNameOnRoot
 (* [formatString] and [verboseArchiveName thisRoot] are the verbose forms of
    archiveFormat and root names.  They appear in the header of the archive
    files *)
-let formatString = Printf.sprintf "Unison archive format %d (BLAKE3, Unicode 16)" archiveFormat
+let formatString = Sync_format.archiveHeader
 
 let verboseArchiveName thisRoot =
   Printf.sprintf "Archive for root %s synchronizing roots %s"

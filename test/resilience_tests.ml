@@ -44,6 +44,92 @@ let quiet () =
 
 let fixture_feature () = Features.register "test-retained-peer" None
 
+(* Pin the wire contract independently of the implementation. The peers
+   below have no test commands and never need a network listener. *)
+let greeting ?(rpc=1) ?(sync=1) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
+  Printf.sprintf "veloUnison %s rpc=%d sync=%d archive=%d fingerprint=%s unicode=%d\n"
+    role rpc sync archive hash unicode
+
+let incompatible = [
+  "upstream", (function "server" -> "Unison RPC\nVERSIONS 1\n" | _ -> "VERSION 1\n");
+  "rpc", (fun role -> greeting ~rpc:2 role);
+  "sync", (fun role -> greeting ~sync:2 role);
+  "archive", (fun role -> greeting ~archive:24 role);
+  "fingerprint", (fun role -> greeting ~hash:"MD5" role);
+  "unicode", (fun role -> greeting ~unicode:15 role);
+  "overlong", (fun _ -> String.make 257 '\r');
+]
+
+let bound_probe () =
+  (* An incorrect peer may wait indefinitely for the other side to close. *)
+  ignore (Thread.create (fun () -> Thread.delay 10.; Unix._exit 74) ())
+
+let simulate_server base host =
+  bound_probe ();
+  set_binary_mode_in stdin true;
+  set_binary_mode_out stdout true;
+  let hello =
+    if host = "denied" then greeting "server" ^ "NOK incompatible client\n"
+    else List.assoc host incompatible "server"
+  in
+  output_string stdout hello;
+  flush stdout;
+  write (path base (host ^ ".reply")) (In_channel.input_all stdin)
+
+let check_client base host =
+  let left, right = roots base in
+  let prefs = ["sshcmd = " ^ self; "batch = true"; "log = false"] in
+  let remote = "ssh://" ^ host ^ "/" ^ right in
+  Fun.protect ~finally:Session.close_session (fun () ->
+    match Session.open_roots ~prefs left remote with
+    | exception Util.Fatal reason ->
+        require (host ^ ": missing upgrade advice: " ^ reason)
+          (Util.findsubstring "same veloUnison build" reason <> None)
+    | () -> failwith (host ^ ": client accepted incompatible server"));
+  let expected = if host = "denied" then greeting "client" else "" in
+  require (host ^ ": client sent unexpected data before handshake")
+    (read (path base (host ^ ".reply")) = expected)
+
+let check_server host hello =
+  let ic, oc = Unix.open_process_args self [|self; "probe-server"|] in
+  set_binary_mode_in ic true;
+  set_binary_mode_out oc true;
+  let response =
+    Fun.protect ~finally:(fun () ->
+      require (host ^ ": server did not exit cleanly")
+        (Unix.close_process (ic, oc) = Unix.WEXITED 0)) (fun () ->
+      require "unexpected server greeting" (input_line ic ^ "\n" = greeting "server");
+      output_string oc (hello "client");
+      flush oc;
+      (* Keep stdin open. Rejection must end the session without even a
+         binary flow-control token, including for an unterminated line. *)
+      In_channel.input_all ic)
+  in
+  require (host ^ ": expected only NOK and upgrade advice, got " ^ String.escaped response)
+    (String.starts_with ~prefix:"NOK " response &&
+     Util.findsubstring "same veloUnison build" response <> None &&
+     String.index_opt response '\n' = Some (String.length response - 1))
+
+let check_compatibility base =
+  quiet ();
+  let left, right = roots base in
+  let snapshot dir =
+    Sys.readdir dir |> Array.to_list |> List.sort String.compare
+    |> List.map (fun name -> name, read (path dir name))
+  in
+  let state () = List.map snapshot [left; right; path base "state"] in
+  let before = state () in
+  let unchanged host =
+    require (host ^ ": rejection changed replicas or state") (state () = before)
+  in
+  List.iter (fun (host, hello) ->
+    check_client base host;
+    unchanged host;
+    check_server host hello;
+    unchanged host) incompatible;
+  check_client base "denied";
+  unchanged "denied"
+
 (* Park a scan while another pair negotiates a different feature set.
    Only the first peer registers the test feature. *)
 let run_pairs base =
@@ -265,6 +351,54 @@ let delta_cases () =
   List.iter (fun mode -> List.iter (run_delta mode) ["resume"; "rebuild"])
     ["rsync-receive"; "rsync-send"]
 
+let compatibility_cases () =
+  with_fixture "send" "compatibility" (fun left right home worker ->
+    write (marker left) old;
+    write (marker right) old;
+    worker "seed";
+    require "missing compatibility fixture archives" (List.length (files_with_prefix home "ar") = 2);
+    write (marker left) "pending change";
+    worker "compatibility";
+    worker "retry";
+    require "matching peers failed after rejection" (read (marker right) = "pending change");
+    worker "clean");
+  with_fixture "pairs" "retain" (fun _ _ _ worker -> worker "retain")
+
+(* The CLI registers preferences that the engine-only workers don't have.
+   Run the production executable at both ends of a real transfer as well. *)
+let cli_compatibility engine =
+  let engine = Unix.realpath engine in
+  with_fixture "cli" "compatibility" (fun left right home _ ->
+    Unix.putenv "VELO_TEST_ENGINE" engine;
+    let profile = "log = false\n" in
+    write (path home "default.prf") profile;
+    write (marker left) "from production";
+    let run host =
+      let args = [|engine; "-ui"; "text"; "-batch";
+                   "-sshcmd"; self; left; "ssh://" ^ host ^ "/" ^ right|] in
+      (* The server inherits stderr. Wait for its EOF as well as the CLI
+         exit before inspecting state or removing the fixture. *)
+      let input, output = Unix.pipe ~cloexec:true () in
+      let ic = Unix.in_channel_of_descr input in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+        let pid = Fun.protect ~finally:(fun () -> Unix.close output) (fun () ->
+          Unix.create_process engine args Unix.stdin output output)
+        in
+        let log = In_channel.input_all ic in
+        snd (Unix.waitpid [] pid), log)
+    in
+    let status, output = run "upstream" in
+    require ("CLI failed to diagnose incompatible server: " ^ output)
+      (status = Unix.WEXITED Uicommon.fatalExit &&
+       Util.findsubstring "same veloUnison build" output <> None);
+    require "rejected CLI run changed replicas or state"
+      (Sys.readdir home = [|"default.prf"|] && read (path home "default.prf") = profile &&
+       Sys.readdir left = [|"marker.bin"|] && read (marker left) = "from production" &&
+       Sys.readdir right = [||]);
+    let status, output = run "production" in
+    require ("matching CLI transfer failed: " ^ output)
+      (status = Unix.WEXITED 0 && read (marker right) = "from production"))
+
 let remote_recovery () =
   with_fixture "send" "recovery" (fun left right home worker ->
     write (marker left) old;
@@ -338,16 +472,21 @@ let () =
   Printexc.record_backtrace true;
   Context.init ();
   match Array.to_list Sys.argv with
+  | [_; "--cli"; engine] -> cli_compatibility engine
+  | [_; "--compatibility"] -> compatibility_cases ()
   | [_; "--delta"] -> delta_cases ()
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
       remote_recovery ();
       delta_cases ();
-      with_fixture "pairs" "retain" (fun _ _ _ worker -> worker "retain");
+      compatibility_cases ();
       List.iter (fun mode -> List.iter (run_case mode) ["crash"; "cancel"]) ["receive"; "send"];
       List.iter (run_case "local")
         ["install"; "crash"; "cancel"; "source-edit"; "destination-edit"; "cancel-last"]
   | [_; "worker"; "pairs"; "retain"] -> run_pairs (Sys.getenv "VELO_TEST_FIXTURE")
+  | [_; "worker"; "send"; "compatibility"] ->
+      check_compatibility (Sys.getenv "VELO_TEST_FIXTURE")
+  | [_; "probe-server"] -> bound_probe (); Remote.beAServer ()
   | [_; "worker"; mode; phase] ->
       run_worker (Sys.getenv "VELO_TEST_FIXTURE") mode phase
   | [_; "-e"; "none"; "--"; (("fixture" | "first" | "second") as host); _] ->
@@ -355,4 +494,11 @@ let () =
       require "overlapping test servers"
         (Lock.acquire (server_lock (Sys.getenv "VELO_TEST_FIXTURE") host));
       Remote.beAServer ()
+  | [_; "-e"; "none"; "--"; "production"; cmd] ->
+      require "unexpected remote command" (String.ends_with ~suffix:" -server" cmd);
+      let engine = Sys.getenv "VELO_TEST_ENGINE" in
+      let pid = Unix.create_process engine [|engine; "-server"|] Unix.stdin Unix.stdout Unix.stderr in
+      require "production server failed" (snd (Unix.waitpid [] pid) = Unix.WEXITED 0)
+  | [_; "-e"; "none"; "--"; host; _] ->
+      simulate_server (Sys.getenv "VELO_TEST_FIXTURE") host
   | _ -> failwith "unexpected resilience test invocation"

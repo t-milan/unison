@@ -18,3 +18,4 @@ For the current implementation and remaining work, see [Architecture](../ARCHITE
 | [0010](0010-explicit-session-context.md) | Explicit Session `Context.t` and `Prefs.Config.t` via OCaml 5 `Domain.DLS` | Accepted |
 | [0011](0011-desktop-profile-compatibility.md) | Desktop profile compatibility and safe replacement | Accepted |
 | [0012](0012-copy-verification.md) | File transfer verification and inline hashing | Accepted |
+| [0013](0013-remote-compatibility.md) | Remote synchronization compatibility | Accepted |

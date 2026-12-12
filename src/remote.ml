@@ -105,7 +105,7 @@ type outputQueue =
     flush : outputQueue -> unit Lwt.t }
 
 type connection =
-  { mutable version : int;
+  { version : int;
     inputBuffer : ioBuffer;
     outputBuffer : ioBuffer;
     outputQueue : outputQueue }
@@ -293,16 +293,6 @@ let grab conn s len =
   assert (Bytearray.length s <= len);
   grabRec conn s 0 len
 
-let peekWithoutBlocking conn =
-  Bytes.sub conn.buffer conn.pos conn.length
-
-let peekWithBlocking conn =
-  (if conn.length = 0 then begin
-    fillInputBuffer conn
-  end else
-    Lwt.return ()) >>= fun () ->
-  Lwt.return (peekWithoutBlocking conn)
-
 (****)
 
 (* Low-level outputs *)
@@ -414,9 +404,7 @@ let disableFlowControl q =
 
 let outputQueueIsEmpty q = q.available
 
-(* Setup IO with flow control initially disabled, to do the RPC version
-   handshake. Flow control is part of RPC protocol and must be enabled
-   only after RPC version handshake is complete. *)
+(* Both greetings and the acknowledgement precede binary flow control. *)
 let makeOutputQueue isServer flush =
   { available = true; canWrite = true; flowControl = false;
     writes = Queue.create (); urgentWrites = Queue.create ();
@@ -425,32 +413,8 @@ let makeOutputQueue isServer flush =
 
 (****)
 
-(* IMPORTANT: the RPC version must be increased when the RPC mechanism itself
-   changes in a breaking way. Changes on the API level (functions and data
-   types) normally do not cause a breaking change at the RPC level. *)
-(* Version 0 is special in that it must not be listed as a supported version.
-   It was used for 2.51-compatibility mode and is never negotiated. *)
-(* Supported RPC versions should be ordered from newest to oldest. *)
-let rpcSupportedVersions = [1]
-let rpcDefaultVersion = List.hd rpcSupportedVersions
-
-let rpcSupportedVersionStr =
-  String.concat ", "
-    (List.map (fun v -> "\"" ^ string_of_int v ^ "\"")
-       rpcSupportedVersions)
-
-let rpcSupportedVersionStrHdr =
-  String.concat " "
-    (List.map (fun v -> string_of_int v)
-       rpcSupportedVersions)
-
-(* FIXME: [2026-03] This is used for interop with 2.52 - 2.53.8 servers that
-   would be started in 2.51-compatibility mode. This only works with SSH and
-   is relevant for keeping interop once the magic string exchange below is
-   finally removed. Having this is harmless and can remain in the code for
-   a long time (or indefinitely) but could also be removed some time after
-   the magic string exchange code is removed. *)
-let rpcServerCmdlineOverride = "__new-rpc-mode"
+(* Only the v1 RPC framing and marshaller are implemented. *)
+let rpcVersion = 1
 
 (****)
 
@@ -487,7 +451,7 @@ let maybeFlush pendingFlush q buf =
 let makeConnection isServer inCh outCh =
   let pendingFlush = ref false in
   let outputBuffer = makeBuffer outCh in
-  { version = rpcDefaultVersion;
+  { version = rpcVersion;
     inputBuffer = makeBuffer inCh;
     outputBuffer = outputBuffer;
     outputQueue =
@@ -501,9 +465,6 @@ let closeConnection conn =
 
 let connectionIO conn =
   (conn.inputBuffer.channel, conn.outputBuffer.channel)
-
-let setConnectionVersion conn ver =
-  conn.version <- ver
 
 let connectionVersion conn = conn.version
 
@@ -1341,336 +1302,60 @@ let commandAvailable =
                      BUILDING CONNECTIONS TO THE SERVER
  ****************************************************************************)
 
-let maxHandshakeLineLength = 8192
+(* Both roles must declare the same RPC framing and sync semantics before
+   flow control or command dispatch. Do not fall back to upstream RPC or
+   infer compatibility from the optional feature intersection. See ADR-0013. *)
+let greeting role =
+  Printf.sprintf "veloUnison %s rpc=%d %s" role rpcVersion Sync_format.compatibility
 
-let receiveUntilSep ?(space=false) ?(nl=true) ?(includesep=false) conn =
-  assert (space || nl);
-  let inp = Buffer.create 32
-  and buf = Bytearray.create 1 in
-  let add () = Buffer.add_char inp buf.{0} in
-  let rec aux () =
-    if Buffer.length inp >= maxHandshakeLineLength then
-      Lwt.fail (Util.Fatal "Protocol error: handshake line too long")
-    else
-    grab conn.inputBuffer buf 1 >>= fun () ->
-    match buf.{0} with
-    | ' ' | '\t' when space ->
-        if includesep then add (); Lwt.return (Buffer.contents inp)
-    | '\n' when nl ->
-        if includesep then add (); Lwt.return (Buffer.contents inp)
-    | '\r' ->
-        aux () (* ignore *)
-    | _ ->
-        add (); aux ()
-  in aux ()
+let serverGreeting = greeting "server"
+let clientGreeting = greeting "client"
+let upgradeAdvice =
+  "Install the same veloUnison build on both ends and check the remote servercmd."
 
-(* Get input until newline (excluded), blocking *)
-let receiveUntilNewline conn =
-  receiveUntilSep ~nl:true conn
+(* Send synchronously so a rejection reaches the peer before we close. *)
+let sendHandshakeLine conn line =
+  let s = Bytearray.of_string (line ^ "\n") in
+  dumpUrgent conn [s, 0, Bytearray.length s]
 
-(* Get input until space or newline, separator included by default; blocking *)
-let receiveUntilSpaceOrNl ?(includesep=true) conn =
-  receiveUntilSep ~space:true ~nl:true ~includesep conn
-
-(* Get input of fixed length, blocking *)
-let receiveString conn len =
-  let buf = Bytearray.create len in
-  grab conn.inputBuffer buf len >>= fun () ->
-  Lwt.return (Bytearray.to_string buf)
-
-(* Get input until newline (excluded), non-blocking *)
-let receiveUntilNewlineNb conn =
-  let e = Bytes.to_string (peekWithoutBlocking conn.inputBuffer) in
-  let len = try String.index e '\n' with Not_found -> String.length e in
-  receiveString conn len
-
-let sendStrings conn slist =
-  dump conn
-    (List.map (fun s -> (Bytearray.of_string s, 0, String.length s)) slist)
-
-let sendString conn s = sendStrings conn [s]
-
-(****)
-
-let rpcOk = "OK\n"
-
-let rpcNokTag = "NOK "
-let rpcErr err = rpcNokTag ^ err ^ "\n"
-
-type handshakeMsg = Ok | Error of string | Unknown of string
-
-let receiveHandshakeMsg conn =
-  receiveUntilSpaceOrNl conn >>= fun msg ->
-  if msg = rpcOk then Lwt.return Ok
-  else if msg = rpcNokTag then begin
-    receiveUntilNewlineNb conn >>= fun msg -> Lwt.return (Error msg)
-  end else
-    Lwt.return (Unknown msg)
-
-type handshakeData = Data of string | Error of string | Unknown of string
-
-let receiveHandshakeData conn keyw =
-  receiveUntilSpaceOrNl conn >>= fun msg ->
-  if msg = keyw then
-    receiveUntilNewline conn >>= fun data -> Lwt.return (Data data)
-  else if msg = rpcNokTag then
-    receiveUntilNewlineNb conn >>= fun err -> Lwt.return (Error err)
-  else
-    Lwt.return (Unknown msg)
-
-let sendHandshakeMsg conn = function
-  | Ok -> sendString conn rpcOk
-  | Error err -> sendString conn (rpcErr err)
-  | Unknown _ -> assert false
-
-let sendHandshakeErr conn err =
-  sendHandshakeMsg conn (Error err)
-
-let sendHandshakeData conn keyw data =
-  let len = String.length keyw in
-  let keyw = if len > 0 && keyw.[len - 1] <> ' ' then keyw ^ " " else keyw in
-  sendString conn (keyw ^ data ^ "\n")
-
-(* RPC version negotiation process:
-   1. Server sends connectionHeader and supported RPC versions.
-
-   2. Client receives and verifies connectionHeader.
-      * If OK then proceeds.
-      * If NOK then closes connection.
-
-   3. Client receives and verifies RPC versions.
-      * If not correct version tag or can't parse then closes connection.
-
-   4. Client selects a version (typically the most recent one) from the
-      intersection of its supported RPC versions and server's RPC versions.
-      * If intersection is empty then closes connection.
-
-   5. Client sends selected RPC version to the server.
-
-   6. Server receives and verifies proposed version.
-      * If OK then proceeds.
-      * If not correct version tag, can't parse or proposed version is
-        not supported then server sends "NOK".
-      ** Client receives "NOK" and closes connection.
-
-   7. Server selects proposed version and sends "OK".
-
-   8. Client receives "OK". Version negotiation is complete.
-*)
-
-let connectionHeader = "Unison RPC\n"
-
-(* FIXME: [2026-03] Compat headers only used for interop with 2.52 - 2.53.8
-   servers that started in 2.51-compatibility mode. Remove after a few years. *)
-let compatConnectionHeader = "Unison 2.51 with OCaml >= 4.01.2\n"
-(* Every supported version released prior to the RPC version negotiation
-   mechanism uses this connection header string. *)
-let compat248ConnectionHeader = "Unison 2.48\n"
-(* Additionally, even 2.48 can be supported, even though that support is
-   not official. *)
-
-let rpcVersionsTag = "VERSIONS "
-let rpcVersionsStr = rpcVersionsTag ^ rpcSupportedVersionStrHdr ^ "\n"
-
-let rpcVersionTag = "VERSION "
-let rpcVersionStr ver = rpcVersionTag ^ string_of_int ver ^ "\n"
-
-let verIsSupported ver =
-  List.exists (fun v -> v = ver) rpcSupportedVersions
-
-let handshakeFail err =
-  Lwt.fail (Util.Fatal err)
-
-let handshakeError msg =
-  handshakeFail ("Received error from the server: \"" ^ msg ^ "\".")
-
-let handshakeUnknown msg =
-  handshakeFail ("Received unexpected header from the server: \""
-                 ^ String.escaped msg ^ "\".")
-
-let parseVersion side s =
-  let error e =
-    raise (Util.Transient
-            ("Unknown " ^ side ^ " RPC version: " ^ e
-             ^ ". Version received from " ^ side ^ ": \"" ^ String.escaped s
-             ^ "\". Supported RPC versions: " ^ rpcSupportedVersionStr))
+(* Leave any following binary flow-control token in the input buffer.
+   Bound every byte, including CR, and reject an overlong line without
+   waiting for a newline or letting the peer enter the command loop. *)
+let receiveHandshakeLine conn =
+  let line = Buffer.create 80 and byte = Bytearray.create 1 in
+  let rec read () =
+    grab conn.inputBuffer byte 1 >>= fun () ->
+    match byte.{0} with
+    | '\n' -> Lwt.return_some (Buffer.contents line)
+    | _ when Buffer.length line >= 256 -> Lwt.return_none
+    | c -> Buffer.add_char line c; read ()
   in
-  if s = "" then
-    error "invalid format"
-  else
-    match int_of_string s with
-    | ver -> Some ver
-    | exception Failure _ -> error "parse error"
+  read ()
 
-let parseServerVersions inp =
-  let supported l = function
-    | "" -> l
-    | v -> match parseVersion "server" v with
-           | Some vi -> if verIsSupported vi then vi :: l else l
-           | None -> l
+let checkServer conn =
+  let expect expected =
+    receiveHandshakeLine conn >>= function
+    | Some line when line = expected -> Lwt.return_unit
+    | received ->
+        let got = match received with
+          | None -> "an overlong line"
+          | Some line -> Printf.sprintf "%S" line
+        in
+        Lwt.fail (Util.Fatal (Printf.sprintf
+          "Incompatible remote server. Expected %S, received %s. %s Check for remote shell startup output."
+          expected got upgradeAdvice))
   in
-  try
-    let vs = String.split_on_char ' ' inp in
-    if vs = [""] then ignore (parseVersion "server" ""); (* Trigger the error *)
-    let intersect = List.fold_left supported [] vs in
-    Lwt.return (List.rev (List.sort compare intersect))
-  with
-  | Util.Transient e -> handshakeFail e
+  expect serverGreeting >>= fun () ->
+  sendHandshakeLine conn clientGreeting >>= fun () ->
+  expect "OK"
 
-let selectServerVersion conn =
-  let getTheRest () = Bytes.to_string (peekWithoutBlocking conn.inputBuffer) in
-  receiveHandshakeData conn rpcVersionsTag >>= function
-  | Error msg -> handshakeError msg
-  | Unknown fromServ -> handshakeUnknown (fromServ ^ getTheRest ())
-  | Data versions ->
-      parseServerVersions versions >>= function
-      | [] ->
-          handshakeFail ("None of server's RPC versions are supported. "
-                         ^ "The server may be too old or too recent. "
-                         ^ "Versions received from server: \""
-                         ^ String.escaped versions ^ "\". "
-                         ^ "Supported RPC versions: " ^ rpcSupportedVersionStr)
-      | ver :: _ ->
-          setConnectionVersion conn ver;
-          debug (fun () -> Util.msg "Selected RPC version: %i\n" ver);
-          sendHandshakeData conn rpcVersionTag (string_of_int ver) >>= fun () ->
-          receiveHandshakeMsg conn >>= function
-          | Ok -> Lwt.return ()
-          | Error reply -> handshakeError reply
-          | Unknown reply -> handshakeUnknown (reply ^ getTheRest ())
-
-let checkServerVersion conn header =
-  if header = compatConnectionHeader || header = compat248ConnectionHeader then begin
-    Lwt.fail
-      (Util.Fatal
-        ("The server runs an old and unsupported Unison version.\n\
-          Version received from server: " ^ header ^ "\n\
-          Please see the documentation about upgrading."))
-  end else
-    selectServerVersion conn
-
-let rec checkHeaderRec conn buffer pos len connectionHeader =
-  if pos = len then
-    Lwt.return connectionHeader
-  else begin
-    (grab conn.inputBuffer buffer 1 >>= (fun () ->
-    let chOk =
-      try buffer.{0} = connectionHeader.[pos] with Invalid_argument _ -> false
-    and compatChOk =
-      try buffer.{0} = compatConnectionHeader.[pos] with Invalid_argument _ -> false
-    and compat248ChOk =
-      try buffer.{0} = compat248ConnectionHeader.[pos] with Invalid_argument _ -> false
-    in
-    if not chOk && not compatChOk && not compat248ChOk then
-      let prefix =
-        String.sub connectionHeader 0 pos ^ Bytearray.to_string buffer in
-      let rest = peekWithoutBlocking conn.inputBuffer in
-      Lwt.fail
-        (Util.Fatal
-           ("Received unexpected header from the server:\n \
-             expected \""
-           ^ String.escaped (* (String.sub connectionHeader 0 (pos + 1)) *)
-               connectionHeader
-           ^ "\" but received \"" ^ String.escaped (prefix ^ Bytes.to_string rest) ^ "\", \n"
-           ^ "which differs at \"" ^ String.escaped prefix ^ "\".\n"
-           ^ "This can happen because you have different versions of Unison\n"
-           ^ "installed on the client and server machines, or because\n"
-           ^ "your connection is failing and somebody is printing an error\n"
-           ^ "message, or because your remote login shell is printing\n"
-           ^ "something itself before starting Unison."))
-    else
-    if not chOk && compatChOk then
-      (* We make use of the fact that that the new header is almost a prefix
-         of the old header. It is not an exact comparison here but good
-         enough for this purpose. *)
-      checkHeaderRec conn buffer (pos + 1)
-        (String.length compatConnectionHeader) compatConnectionHeader
-    else if not chOk && compat248ChOk then
-      checkHeaderRec conn buffer (pos + 1)
-        (String.length compat248ConnectionHeader) compat248ConnectionHeader
-    else
-      checkHeaderRec conn buffer (pos + 1) len connectionHeader))
-  end
-
-let checkHeader conn =
-  checkHeaderRec conn (Bytearray.create 1) 0
-    (String.length connectionHeader) connectionHeader
-
-(****)
-
-(* FIXME: [2026-03] Only used for interop with 2.52 - 2.53.8 servers that
-   started in 2.51-compatibility mode. Remove after a few years. *)
-(* Magic string exchange is used within the old protocol to detect if both
-   the server and the client support the new RPC version negotiation mechanism.
-
-   It works like this:
-    1. Directly after connection header, the server sends the magic string and
-       otherwise continues using the old RPC protocol.
-    2. An old client will process the magic string as a valid RPC message that
-       is effectively a no-op and continues using old RPC protocol as normal.
-    3. A new client will notice the magic string and send the same magic string
-       in response. It will stop the old RPC protocol and restart from header
-       checking and what is now hopefully an RPC version negotiation.
-    4. The server will notice client's magic string, stop the old RPC protocol
-       and restart from connection header, this time with the new RPC version
-       negotiation mechanism.
-
-   The magic string is defined as follows:
-    1. encoded int 1 followed by
-    2. encoded int > 0 (packet size) followed by
-    3. a valid 2.51 protocol packet, the contents of which we don't care about,
-       but it must be a no-op for 2.51 client (in this case a StreamAbort).
-
-   Int 1 is a valid 2.51 protocol message ID but it is never used with normal
-   messages, hence its safe usage as a magic string. A StreamAbort to a client,
-   especially with id 1, is a safe no-op. *)
-
-let magicId = 1
-(* Although this magic packet is inherently dependent on OCaml version,
-   it is unlikely to change and has been verified to be the same with
-   OCaml versions 4.05 to 4.12. It is hard coded here to avoid any future
-   changes (the idea being that old clients will not be compiled with
-   any newer OCaml compilers). *)
-let magicPacket = "rsp\132\149\166\190\000\000\000\001\000\000\000\000\000\000\000\000\000\000\000\000A"
-let magic = encodeInt magicId :: encodeInt (String.length magicPacket) ::
-              [Bytearray.of_string magicPacket, 0, String.length magicPacket]
-
-let checkForMagicString conn =
-  (* Fill the buffer and then peek at the contents without consuming *)
-  peekWithBlocking conn.inputBuffer >>= fun b ->
-  if Bytes.length b < intSize then
-    Lwt.return false
-  else begin
-    let id = Bytearray.create intSize in
-    let () = Bytearray.blit_from_bytes b 0 id 0 intSize in
-    if decodeInt id 0 <> magicId then
-      Lwt.return false
-    else begin
-      debug (fun () -> Util.msg "Received RPC version upgrade notice\n");
-      (* Consume magic id from buffer *)
-      grab conn.inputBuffer id intSize >>= fun () ->
-      (* Consume magic packet from buffer *)
-      receivePacket conn >>= fun _ -> Lwt.return true
-      (* We rely solely on the magic id and don't check the contents of the
-         packet. Should it become necessary for some reason then it is
-         possible to verify the magic packet byte by byte here. *)
-    end
-  end
-
-let checkServerUpgrade conn header =
-  if header <> compatConnectionHeader && header <> compat248ConnectionHeader then
-    Lwt.return header
-  else
-    checkForMagicString conn >>= function
-    | false -> Lwt.return header
-    | true ->
-        (* Consume write token from buffer *)
-        let id = Bytearray.create intSize in
-        grab conn.inputBuffer id intSize >>= fun () ->
-        (* Send the magic string *)
-        dumpUrgent conn magic >>= fun () ->
-        debug (fun () -> Util.msg "Going to attempt RPC version upgrade\n");
-        checkHeader conn
+let checkClient conn =
+  sendHandshakeLine conn serverGreeting >>= fun () ->
+  receiveHandshakeLine conn >>= function
+  | Some line when line = clientGreeting -> sendHandshakeLine conn "OK"
+  | _ ->
+      sendHandshakeLine conn ("NOK Incompatible client. " ^ upgradeAdvice) >>= fun () ->
+      lostConnection conn.inputBuffer.channel
 
 (****)
 
@@ -1719,19 +1404,15 @@ let initConnection ?(connReady=fun () -> ()) ?cleanup in_ch out_ch =
     Lwt.catch (fun () -> t) (fun e -> closeConnection conn; Lwt.fail e)
   in
   let with_timeout t =
-    Lwt.choose [t;
+    Lwt.pick [t;
       Lwt_unix.sleep 120. >>= fun () ->
       Lwt.fail (Util.Fatal "Timed out negotiating connection with the server")]
   in
   close_on_fail (with_timeout (
-    peekWithBlocking conn.inputBuffer >>= fun _ ->
-    connReady (); Lwt.return () >>= fun () -> (* Connection working, notify *)
-    checkHeader conn >>=
-    checkServerUpgrade conn >>= (* FIXME: [2026-03] Remove after a few years *)
-    checkServerVersion conn)) >>= fun () ->
+    fillInputBuffer conn.inputBuffer >>= fun () ->
+    connReady ();
+    checkServer conn)) >>= fun () ->
   registerConnCleanup conn cleanup;
-  (* From this moment forward, the RPC version has been selected. All
-     communication must now adhere to that version's specification. *)
   enableFlowControl conn false >>= (fun () ->
   Lwt.dont_wait
     (fun () ->
@@ -1914,7 +1595,7 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
     (if Prefs.read serverCmd="" then Uutil.myName
      else Prefs.read serverCmd)
     ^ (if Prefs.read addversionno then "-" ^ Uutil.myMajorVersion else "")
-    ^ " -server " ^ rpcServerCmdlineOverride in
+    ^ " -server" in
   let userArgs =
     match userOpt with
       None -> []
@@ -1953,6 +1634,7 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
      dies, the other side receives an EOF or a SIGPIPE. *)
   debug (fun ()-> Util.msg "Shell connection: %s (%s)\n"
            shellCmd (String.concat ", " args));
+  let shellReaped = ref false in
   let (term, termPid) =
     Util.convertUnixErrorsToFatal "starting shell connection" (fun () ->
     match termInteract with
@@ -2003,7 +1685,9 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
               kill_noerr Sys.sigterm; Unix.sleepf 0.01; kill_noerr Sys.sigkill
           | _ | exception Unix.Unix_error _ -> ()
         in
-        let () = at_exit end_ssh in
+        (* On Windows the pid is a process handle. Once reaped by cleanup
+           it is invalid and may have been reused by another connection. *)
+        let () = at_exit (fun () -> if not !shellReaped then end_ssh ()) in
         (None, pid)
     | Some callBack ->
         Terminal.create_session shellCmd argsarray i1 o2 Unix.stderr)
@@ -2060,9 +1744,11 @@ let buildShellConnection shell host userOpt portOpt rootName termInteract =
            if s <> "" then Util.msg "Received from remote shell process:\n%s\n" s);
          Lwt.return_unit)
       (fun _ -> ());
-    if term = None then
-      try ignore (Terminal.safe_waitpid termPid) with Unix.Unix_error _ -> ()
-    else
+    if term = None then begin
+      if not !shellReaped then
+        try ignore (Terminal.safe_waitpid termPid); shellReaped := true
+        with Unix.Unix_error _ -> ()
+    end else
       try Terminal.close_session termPid with Unix.Unix_error _ -> ()
   in
   (* With [connReady], we know that shell connection was established (even if
@@ -2141,36 +1827,6 @@ let canonizeRoot rootName clroot termInteract =
 (*                     SERVER-MODE COMMAND PROCESSING LOOP                  *)
 (****************************************************************************)
 
-let checkClientVersion conn () =
-  let reply msg = sendHandshakeMsg conn msg in
-  (* FIX: In future when gaining the ability to close connections from server
-     side, make errors close the connection, not just send to client. *)
-  let error = sendHandshakeErr conn in
-  receiveHandshakeData conn rpcVersionTag >>= function
-  | Error msg ->
-      error ("Could not negotiate RPC version. "
-             ^ "Received unexpected error from the client: \"" ^ msg ^ "\"")
-  | Unknown fromClient ->
-      error ("Could not negotiate RPC version. "
-             ^ "Received unexpected header from the client: \""
-             ^ String.escaped (fromClient
-             ^ Bytes.to_string (peekWithoutBlocking conn.inputBuffer)) ^ "\"")
-  | Data buf ->
-      match parseVersion "client" buf with
-      | Some clientVer ->
-          if verIsSupported clientVer then begin
-            setConnectionVersion conn clientVer;
-            reply Ok
-          end else
-            error ("Client RPC version not supported. "
-                   ^ "Version received from client: \""
-                   ^ string_of_int clientVer ^ "\". "
-                   ^ "Supported RPC versions: " ^ rpcSupportedVersionStr)
-      | None -> Lwt.return ()
-      | exception Util.Transient e -> error e
-
-(****)
-
 let showWarningOnClient =
     (registerServerCmd
        "showWarningOnClient" Umarshal.string Umarshal.unit
@@ -2198,19 +1854,14 @@ let commandLoop in_ch out_ch =
   Lwt.catch
     (fun () ->
        let handshake =
-         sendStrings conn [connectionHeader; rpcVersionsStr] >>=
-         checkClientVersion conn >>= fun () ->
-         (* From this moment forward, the RPC version has been selected. All
-            communication must now adhere to that version's specification. *)
-         (* Flow control was disabled for RPC version handshake. Enable it
-            for flow control negotiation. *)
+         checkClient conn >>= fun () ->
          enableFlowControl conn true
        in
        let handshake_timeout =
          Lwt_unix.sleep 120. >>= fun () ->
-         Lwt.fail (Util.Fatal "Lost connection with the server")
+         lostConnection conn.inputBuffer.channel
        in
-       Lwt.choose [handshake; handshake_timeout] >>= (fun () ->
+       Lwt.pick [handshake; handshake_timeout] >>= (fun () ->
        (* Set the local warning printer to make an RPC to the client and
           show the warning there; ditto for the message printer *)
        Util.setWarningForwarder (fun str ->

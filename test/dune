@@ -8,6 +8,11 @@
  (modules resilience_tests)
  (libraries unison_lib lwt lwt.unix re unix))
 
+(rule
+ (alias runtest)
+ (deps (:test resilience_tests.exe) (:unison ../src/linktext.exe))
+ (action (run %{test} --cli %{unison})))
+
 (executable
  (name fsmonitor_tests)
  (modules fsmonitor_tests)

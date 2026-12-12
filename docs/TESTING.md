@@ -34,6 +34,7 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Synchronization semantics | [test.ml](../src/test.ml) | Propagation, backups, renames, conflicts, atomic directories |
 | Process boundary | [ipc_tests.ml](../test/ipc_tests.ml) | Production engine, temporary state, JSON, prompts, competing processes, recovery |
 | Interrupted operations | [resilience_tests.ml](../test/resilience_tests.ml) | Cancellation, abrupt exit, edits after comparison, retry and archive installation |
+| Remote compatibility | [resilience_tests.ml](../test/resilience_tests.ml) | Client and server greetings, rejection before RPC, production CLI over pipes |
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
 | Desktop | [GUI tests](../gui/tests/) | JSON, presenter, headless SDL view, live engine client |
 | Storage and performance | [Benchmarking](BENCHMARKING.md) | Workload setup, correctness checks, timing and raw measurements |
@@ -77,16 +78,36 @@ Run `opam exec -- dune exec test/resilience_tests.exe -- --delta` for four cases
 
 The direct range tests in [unit_tests.ml](../test/unit_tests.ml) check zero and nonzero offsets, exact EOF and truncated input. A final byte comparison alone would miss a retry that silently discarded a valid prefix.
 
+### Remote compatibility
+
+After building the engine, run both focused checks from the repository root. Dune also runs both under `runtest`.
+
+```sh
+opam exec -- dune exec test/resilience_tests.exe -- --compatibility
+opam exec -- dune exec test/resilience_tests.exe -- --cli _build/default/src/linktext.exe
+```
+
+- Seed real archives, edit one replica and exercise both roles against simulated upstream RPC v1, mismatched RPC, sync, archive, fingerprint and Unicode fields, and an overlong line without LF. The test pins the [expected wire format](adr/0013-remote-compatibility.md) independently of the engine.
+- Require upgrade advice, byte-for-byte preservation of files and state, no client requests and a server rejection followed by EOF while the input pipe stays open. Also reject a server that advertises a matching contract but denies the client. Retry with matching engines and verify a clean rescan. The retained-pair case checks different optional feature sets.
+- Run the production CLI against a simulated upstream peer. Expect exit code 3 and unchanged folders and profile with logging disabled. Then transfer the pending file between two production processes. The test executable substitutes for `sshcmd` and passes pipes to the server. The normal CLI can create its default profile and write logs at startup.
+
+These checks exercise the synchronization protocol on one host. They do not run an upstream binary, establish an SSH session or simulate network loss.
+
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `0ef2369` plus the archive validation changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a46d23c` plus the remote compatibility changes in this revision.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 301 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All 16 resilience cases passed, including the four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
+- All 18 resilience cases passed, including the two compatibility fixtures, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
+- A manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
 - Outstanding verification includes Linux owner/group mapping, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Use the pipe fixture to exercise remote compatibility before any archive or replica writes. Cover a matching pair, a peer that only speaks upstream RPC and a fork peer with incompatible fingerprint or archive semantics. Check both client and server rejection, an actionable error and unchanged replicas and state. Keep optional feature differences working as in the two-peer retention case.
+Use a disposable Windows and Linux pair over SSH with both engines built from the same revision. Isolate `UNISON` on each host and pin the remote executable with `servercmd`. Record both revisions and filesystems.
+
+1. Check the profile with `-testserver`, transfer in both directions and verify contents and a clean second comparison.
+2. Interrupt only the test SSH connection mid-transfer. Confirm the previous destination remains intact and a fresh process can reconnect and complete the copy. Repeat in the opposite direction.
+3. Verify a destination edit before retry produces a conflict. Preserve the test profiles, sanitized output and before/after file hashes with the results.

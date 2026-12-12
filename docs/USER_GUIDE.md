@@ -37,6 +37,7 @@ Update can overwrite files even when it preserves destination-only files. Check 
 | Comparison or transfer interrupted | Wait for cancellation to finish, check both folders, then compare again. Completed operations may persist. |
 | Destination changed since Compare | Review the newer file and compare again before selecting a direction. |
 | CLI-only profile | Run the original named profile with the CLI. See [profile compatibility](MIGRATION.md#profiles). |
+| Incompatible remote server | [Upgrade both ends](MIGRATION.md#upgrading-a-remote-pair) and check the SSH server command. Keep your archives. |
 | Archive mismatch, failed recovery or missing archive | Stop automatic runs, preserve both replicas and state directories, and check [archive recovery guidance](MIGRATION.md#when-an-archive-check-stops-comparison). |
 
 Report a reproducible issue with the Git revision, mode, filesystem, platform, actions and redacted error text. Use invented filenames and data.

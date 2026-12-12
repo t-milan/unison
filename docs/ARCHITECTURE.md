@@ -26,6 +26,7 @@ VeloSyncView ↔ SyncPresenter                  uitext.ml
 
 ## Invariants to preserve
 
+- [Remote](../src/remote.ml) checks both peers' RPC and synchronization versions, archive format, fingerprint and Unicode rules before dispatching commands. [Sync_format](../src/sync_format.ml) supplies the shared format constants. Keep optional feature negotiation separate. See [ADR-0013](adr/0013-remote-compatibility.md) for version changes.
 - Keep archive locks from scan through review and propagation. Use `Update.commitUpdates ~keepLocks:true` only for intermediate checkpoints. Reuse the stable advisory lock file, since unlinking it after release can race a new owner.
 - Recovery installs a complete set of staged `tm*` archives only after validating each archive and comparing its structural digest and commit marker with the other replica's. With only a partial set, keep the coherent `ar*` generation. A damaged header at a current archive path stops the scan. [ADR-0004](adr/0004-durability-and-advisory-locking.md) covers the protocol.
 - Inline hashing verifies bytes passed through the copy loop. It cannot independently detect all changes to the destination after writing. Clones, kernel range copies, resumed and rsync transfers retain destination verification. Archive integrity and durable storage of copied file data are separate concerns.
