@@ -37,24 +37,34 @@ module KVStore (V : sig val initSize : int end) = struct
    of performance. Hashtbl has been chosen as it may have a slight scaling
    advantage. In practice, there probably are no tangile differences
    between these simple implementations in most scenarios. *)
-let mainStore = Hashtbl.create V.initSize
-let newStore = Hashtbl.create V.initSize
-let keepStore = Hashtbl.create V.initSize
+type store = (string, string) Hashtbl.t
+type stores = { main : store; fresh : store; kept : store }
+
+module State = Session_state.Make (struct
+  type t = stores
+  let create () =
+    let table () = Hashtbl.create V.initSize in
+    { main = table (); fresh = table (); kept = table () }
+  let reset st =
+    Hashtbl.reset st.main;
+    Hashtbl.reset st.fresh;
+    Hashtbl.reset st.kept
+end)
 
 let getStore = function
-  | `All -> mainStore
-  | `New -> newStore
-  | `Kept -> keepStore
+  | `All -> (State.current ()).main
+  | `New -> (State.current ()).fresh
+  | `Kept -> (State.current ()).kept
 
-let exists key = Hashtbl.mem mainStore key
+let exists key = Hashtbl.mem (getStore `All) key
 
-let find_opt key = Hashtbl.find_opt mainStore key
+let find_opt key = Hashtbl.find_opt (getStore `All) key
 
-let associate key value = Hashtbl.add mainStore key value
+let associate key value = Hashtbl.add (getStore `All) key value
 
 let associateNew key value =
   associate key value;
-  Hashtbl.add newStore key value
+  Hashtbl.add (getStore `New) key value
 
 let add key value =
   if not (exists key) then associateNew key value
@@ -68,8 +78,8 @@ let get kind =
   Hashtbl.fold (fun key value acc -> (key, value) :: acc) (getStore kind) []
 
 let set d =
-  Hashtbl.clear mainStore;
-  Hashtbl.clear newStore;
+  Hashtbl.clear (getStore `All);
+  Hashtbl.clear (getStore `New);
   List.iter (fun (key, value) -> associate key value) d
 
 let associate_cmp key value =
@@ -88,8 +98,8 @@ let clear kind =
   Hashtbl.clear (getStore kind)
 
 let keep key =
-  if Hashtbl.mem keepStore key then ()
-  else Hashtbl.add keepStore key (find key)
+  let kept = getStore `Kept in
+  if not (Hashtbl.mem kept key) then Hashtbl.add kept key (find key)
 
 end (* module KVStore *)
 
@@ -101,7 +111,7 @@ end (* module KVStore *)
 module Xattr = struct
   include KVStore (struct let initSize = 200 end)
 
-  let length () = Hashtbl.length mainStore
+  let length () = Hashtbl.length (getStore `All)
 end
 
 

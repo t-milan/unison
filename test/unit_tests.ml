@@ -811,10 +811,26 @@ let test_context_and_domains () =
   let ctx1 = Context.create () in
   let ctx2 = Context.create () in
   let test_pred = Pred.create "ctx_isolation_pred" ~category:(`Internal `Other) "" in
+  let temp_name () = Path.toString (Os.tempPath ~fresh:false fsp (Path.fromString "f1.txt")) in
+  let default_name = Context.with_context ctx1 temp_name in
+  let check_fresh label =
+    check (label ^ " has no negotiated features")
+      (Features.getEnabled () = [] && not (Moves.enabled ()));
+    check (label ^ " has no xattrs")
+      (Propsdata.Xattr.length () = 0 && Propsdata.Xattr.get `New = []);
+    check (label ^ " has no ACLs")
+      (Propsdata.ACL.get `All = [] && Propsdata.ACL.get `New = [] && Propsdata.ACL.get `Kept = []);
+    check (label ^ " uses the default staging name") (temp_name () = default_name)
+  in
 
   Context.with_context ctx1 (fun () ->
     Prefs.set Globals.batch true;
     Case.init false true;
+    Features.setEnabled (Features.all ());
+    Propsdata.Xattr.add "attr" "first";
+    Propsdata.ACL.add "acl" "first";
+    Propsdata.ACL.keep "acl";
+    Os.includeInTempNames "first";
     Pred.intern test_pred ["Name *.ml"];
     Xferhint.insertEntry fsp (Path.fromString "a.ml") fp1;
     Abort.all ();
@@ -824,6 +840,12 @@ let test_context_and_domains () =
     check "ctx1 pred matches a.ml" (Pred.test test_pred "a.ml"));
 
   Context.with_context ctx2 (fun () ->
+    check_fresh "ctx2";
+    Features.resetEnabled ();
+    Propsdata.Xattr.set ["attr", "second"];
+    Propsdata.ACL.set ["acl", "second"];
+    Propsdata.ACL.clear `Kept;
+    Os.includeInTempNames "second";
     check "ctx2 isolated from ctx1 batch" (not (Prefs.read Globals.batch));
     check "ctx2 isolated from ctx1 xferhint" (Xferhint.lookup fp1 = None);
     check "ctx2 isolated from ctx1 abort" (not (Abort.isAll ()));
@@ -839,6 +861,45 @@ let test_context_and_domains () =
     (fun () ->
        Context.with_context ctx1 (fun () -> raise Exit));
   check "outer context unaffected by ctx1 abort" (not (Abort.isAll ()));
+  Context.with_context ctx1 (fun () ->
+    check "ctx1 restores negotiated features"
+      (Moves.enabled () && Features.changingArchiveFormat () <> [] && not (Features.enabled Features.dummy));
+    check "ctx1 restores xattrs"
+      (Propsdata.Xattr.find_opt "attr" = Some "first" && Propsdata.Xattr.get `New = ["attr", "first"]);
+    check "ctx1 restores ACLs"
+      (Propsdata.ACL.find "acl" = "first" && Propsdata.ACL.get `Kept = ["acl", "first"]);
+    check "ctx1 restores its staging suffix" (Util.endswith (temp_name ()) ".first.unison.tmp"));
+  Context.reset ctx1;
+  Context.with_context ctx1 (fun () -> check_fresh "reset ctx1");
+  Context.with_context ctx2 (fun () ->
+    check "resetting ctx1 preserves ctx2"
+      (Propsdata.Xattr.find_opt "attr" = Some "second" &&
+       Propsdata.ACL.find "acl" = "second" && Util.endswith (temp_name ()) ".second.unison.tmp"));
+
+  (* Resource trackers are defined once, then used by multiple pairs. *)
+  let closed = ref [] in
+  let close id = closed := id :: !closed in
+  let tracked = Remote.resourceWithConnCleanup close close in
+  let disconnect () = Remote.clientCloseRootConnection (Common.Local, fsp) in
+  let region = Remote.lwtRegionWithConnCleanup 1 in
+  let first = Context.with_context ctx1 region in
+  Context.with_context ctx1 (fun () -> ignore (tracked.register 1));
+  Context.with_context ctx2 (fun () ->
+    let second = region () in
+    check "each session owns a transfer region" (first != second);
+    ignore (tracked.register 2);
+    disconnect ();
+    check "disconnect resets the active transfer region" (second != region ());
+    check "disconnect closes only the active pair's resources" (!closed = [2]));
+  Context.with_context ctx1 (fun () ->
+    check "disconnect preserves another pair's transfer region" (first == region ());
+    tracked.release 1;
+    disconnect ();
+    check "normal release prevents duplicate cleanup" (!closed = [1; 2]));
+  Context.with_context ctx1 (fun () -> ignore (tracked.register 3));
+  Context.reset ctx1;
+  Context.reset ctx1;
+  check "reset closes outstanding resources once" (!closed = [3; 1; 2]);
 
   (* 9b. True OCaml 5 multicore Domain isolation *)
   let d1 =

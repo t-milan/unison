@@ -33,12 +33,20 @@ Encapsulate all per-session mutable state into first-class `Prefs.Config.t`, sub
    - Introduce `State.{t, create, current, with_state, reset}` backed by `Domain.DLS` in `Abort` (using `bool Atomic.t` for `abortAll` and `Mutex.t` for per-file error counts so cross-Domain cancellation is race-free), `Xferhint`, `Fpcache`, `Globals`, `Remote`, `Update` (replacing `foundArchives : bool ref` with `foundArchives : unit -> bool`), `Recon`, `Moves`, and `Copy`.
 
 4. **Aggregate `Context.t` (`src/context.ml/.mli`)**:
-   - Bundle `config : Prefs.Config.t` and all 9 subsystem `State.t` records into `Context.t` with `Context.{create, current, with_context, reset, init}`.
+   - Bundle `config : Prefs.Config.t` and subsystem state into `Context.t` with `Context.{create, current, with_context, reset, init}`.
    - **`Uiipc` (`src/uiipc.ml`)**: Each `open_profile` / `open_roots` allocates a fresh `Context.t`, runs all session RPCs inside `Context.with_context ctx`, and resets/discards it on `close_profile` or `quit`.
    - **`Remote` server (`src/remote.ml` + `src/main.ml`)**: `Context.init ()` registers a server-session wrapper so every incoming `-socket` or `-server` client connection executes inside a fresh, isolated `Context.t` (reset on disconnect).
+
+## Phase 4.4 follow-up
+
+Alternating contexts exposed shared negotiation results, property data and temporary filename suffixes. Closing one pair also ran cleanup on another pair's registered resources.
+
+- Keep feature definitions and their slot numbers process-wide. Each context stores the enabled flags resulting from negotiation. The existing feature names and archive encoding are unchanged.
+- Use [Session_state.Make](../../src/session_state.ml) to scope these flags, both property stores including pending and retained entries, and the archive-derived suffix used for staging and cleanup.
+- Store each resource tracker's table or Lwt region in `Remote.State` on first use. Disconnect purges only the active session's queues and closes outstanding handles. Reset provides the same cleanup for resources left over when a context is discarded.
 
 ## Consequences
 
 - IPC can park up to eight pending comparisons and restore one at a time. Scan filters live with the retained items. Archive lock cleanup uses the owning context.
-- Concurrent unit tests exercise selected preferences, predicates, case handling, transfer hints and cancellation. Full parallel synchronization remains unverified. Negotiated features, property data and temporary filename state need further review before adding workers.
+- Concurrent unit tests exercise selected preferences, predicates, case handling, transfer hints and cancellation. Alternating contexts exercise negotiation, property data, staging names and connection cleanup. Lwt callbacks on one domain still share its current context. Full parallel synchronization remains unverified.
 - Domain-local access keeps preference slot lookup constant-time. Measure changes on representative workloads using [Benchmarking](../BENCHMARKING.md).

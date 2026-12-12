@@ -116,7 +116,9 @@ type client_conn =
     conn : connection }
 
 module State = struct
+  type resource = ..
   type t = {
+    mutable resources : (resource * (unit -> unit)) list;
     mutable ioCleanups : ((Lwt_unix.file_descr * Lwt_unix.file_descr) * (unit -> unit)) list;
     mutable receivedBytes : float;
     mutable emittedBytes : float;
@@ -131,6 +133,7 @@ module State = struct
   }
 
   let create () = {
+    resources = [];
     ioCleanups = [];
     receivedBytes = 0.;
     emittedBytes = 0.;
@@ -152,7 +155,13 @@ module State = struct
     Domain.DLS.set key st;
     Fun.protect ~finally:(fun () -> Domain.DLS.set key prev) f
 
+  let cleanup st =
+    let resources = st.resources in
+    st.resources <- [];
+    List.iter (fun (_, close) -> close ()) resources
+
   let reset st =
+    cleanup st;
     st.ioCleanups <- [];
     st.receivedBytes <- 0.;
     st.emittedBytes <- 0.;
@@ -710,32 +719,40 @@ let clientCloseRootConnection = function
 
 (****)
 
+(* Each tracker gets a private, typed constructor. A session allocates
+   its table or region on first use. Only the few tracker definitions
+   are searched here, regardless of how many files are open. *)
+let sessionResource (type a) (create : unit -> a) (close : a -> unit) =
+  let module Key = struct type State.resource += Value of a end in
+  fun () ->
+    let st = State.current () in
+    let rec find = function
+      | (Key.Value value, _) :: _ -> value
+      | _ :: rest -> find rest
+      | [] ->
+          let value = create () in
+          st.resources <- (Key.Value value, (fun () -> close value)) :: st.resources;
+          value
+    in
+    find st.resources
+
+let () = at_conn_close (fun () -> State.cleanup (State.current ()))
+
 (* Implemented as a record to avoid polluting [Remote] namespace. If
    the number and complexity of functions grows in future then it's
    probably a good idea to extract this code into a separate module. *)
 type ('a, 'b, 'c) resourceC =
   { register : 'a -> 'a; release : 'a -> 'b; release_noerr : 'a -> 'c }
 let resourceWithConnCleanup close close_noerr =
-  let h = Hashtbl.create 17 in
-  let closeAll () =
-    Hashtbl.iter (fun x _ -> ignore (close_noerr x)) h;
-    Hashtbl.clear h
-  in
-  at_conn_close closeAll;
-  let register x = Hashtbl.add h x true; x in
-  let release x = Hashtbl.remove h x; close x in
-  let release_noerr x = Hashtbl.remove h x; close_noerr x in
+  let table = sessionResource (fun () -> Hashtbl.create 17)
+    (Hashtbl.iter (fun x () -> ignore (close_noerr x))) in
+  let register x = Hashtbl.add (table ()) x (); x in
+  let release x = Hashtbl.remove (table ()) x; close x in
+  let release_noerr x = Hashtbl.remove (table ()) x; close_noerr x in
   { register; release; release_noerr }
 
 let lwtRegionWithConnCleanup sz =
-  let reg = ref (Lwt_util.make_region sz) in
-  let resetReg () =
-    Lwt_util.purge_region !reg;
-    (* The remaining threads should be collected by GC *)
-    reg := Lwt_util.make_region sz
-  in
-  at_conn_close resetReg;
-  reg
+  sessionResource (fun () -> Lwt_util.make_region sz) Lwt_util.purge_region
 
 (****)
 
@@ -1304,7 +1321,7 @@ let registerStreamCmd
       let id = newMsgId () in (* Message ID *)
       Lwt.try_bind
         (fun () ->
-           Lwt_util.run_in_region !streamReg 1
+           Lwt_util.run_in_region (streamReg ()) 1
              (fun () -> sender (fun v -> client conn id v)))
         (fun v -> ping conn id >>= fun () -> Lwt.return v)
         (fun e ->

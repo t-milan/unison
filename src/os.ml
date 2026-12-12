@@ -42,12 +42,17 @@ let myCanonicalHostName () =
 
 let tempFilePrefix = ".unison."
 let tempFileSuffixFixed = ".unison.tmp"
-let tempFileSuffix = ref tempFileSuffixFixed
+module Temp = Session_state.Make (struct
+  type t = string ref
+  let create () = ref tempFileSuffixFixed
+  let reset suffix = suffix := tempFileSuffixFixed
+end)
+
 let includeInTempNames s =
   (* BCP: Added this in Jan 08.  If (as I believe) it never fails, then this tricky
      stuff can be deleted. *)
   assert (s<>"");
-  tempFileSuffix :=
+  Temp.current () :=
     if s = "" then tempFileSuffixFixed
     else "." ^ s ^ tempFileSuffixFixed
 
@@ -135,7 +140,7 @@ let rec childrenOf fspath path =
 (*             false *)
 (*           end  *)
        else if isTempFile file then begin
-         if Util.endswith file !tempFileSuffix then begin
+         if Util.endswith file !(Temp.current ()) then begin
            let p = Path.child path filename in
            let i = Fileinfo.getBasic false fspath p in
            let secondsinthirtydays = 2592000.0 in
@@ -386,4 +391,4 @@ let genTempPath fresh fspath path prefix suffix =
   in f 0
 
 let tempPath ?(fresh=true) fspath path =
-  genTempPath fresh fspath path tempFilePrefix !tempFileSuffix
+  genTempPath fresh fspath path tempFilePrefix !(Temp.current ())

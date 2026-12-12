@@ -21,6 +21,8 @@ type t
 type id = string
 (** The type of feature's identifier. Features are identified by their name. *)
 
+module State : Session_state.S
+
 val enabled : t -> bool
 (** Test whether a feature is currently enabled (included in the current
     set of enabled features).

@@ -122,3 +122,4 @@ Benchmarks run on SSD, SATA HDD and USB HDD with warm and cold caches; see [BENC
 - Added regression coverage for competing processes, retained sessions, profile protection, desktop behavior and five interrupted archive commit states. See [Testing](TESTING.md).
 - Reproduced cancellation during the last copy progress callback installing a replacement and reporting success. Added an abort check in [Copy.file](../src/copy.ml) before handing off the staged file.
 - Added [subprocess tests](../test/resilience_tests.ml) for interrupted transfers, stale comparisons and termination between the two main archive replacements. The test executable can act as both ends of an RPC transfer over pipes.
+- Moved negotiated feature flags, xattr and ACL data, staging suffixes, resource trackers and transfer queues into session state after alternating contexts exposed cross-pair interference. See [ADR-0010](adr/0010-explicit-session-context.md#phase-44-follow-up).

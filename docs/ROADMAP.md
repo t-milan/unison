@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, isolate state across retained comparisons** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. We are stabilizing synchronization and finishing measured Phase 4.2 improvements. **Next, interrupt an rsync delta transfer and retry with a damaged partial file** using the [regression plan](TESTING.md#next-regression). Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -31,8 +31,9 @@ Phase numbers preserve earlier references. Execution order is 4.4 alongside 4.2,
 - [x] Document [desktop profile compatibility](adr/0011-desktop-profile-compatibility.md) and [the limits of inline verification](adr/0012-copy-verification.md).
 - [x] Interrupt local and pipe-based RPC copies in both directions. Check cancellation, partial files, edits after comparison, conflict detection and retry in [live tests](TESTING.md#live-interruptions).
 - [x] Terminate a live process between main archive installations and verify recovery twice. Fault injection stays in the [test executable](../test/resilience_tests.ml).
-- [ ] Repeat transfer interruption over real SSH and with rsync deltas. Test network loss and retries with mismatched partial data.
-- [ ] Audit negotiated features, xattr and ACL stores, `Os.tempFileSuffix`, connection cleanup and remaining process-wide caches. Exercise alternating sessions with different options and remote capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
+- [x] Isolate negotiated features, xattr and ACL stores, staging names, tracked handles and Lwt transfer queues. Alternate two live RPC pairs with different options and capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
+- [ ] Repeat transfer interruption with rsync deltas, mismatched partial data and real SSH network loss.
+- [ ] Review UID/GID lookup caches in `Props`, callback ownership in `Trace` and `Uutil`, and synchronization of the process-wide lock table in `Lock` before adding workers. Preserve exclusion between pairs that share an archive.
 - [ ] Decide whether to retire network `-socket` or require authentication, encryption and server root restrictions. Use SSH with matching builds meanwhile. Add explicit incompatible-peer rejection before sync and a Windows-to-Linux SSH test.
 - [ ] Test archive version transitions and Windows edge cases including case-only renames, junctions, long paths, locked files, removable drives and SMB.
 

@@ -80,7 +80,7 @@ let run dispenseTask =
      as the contents of only one file is transferred in one direction
      at any time, little resource is consumed this way. *)
   let limit = maxThreads () in
-  Lwt_util.resize_region !Files.copyReg limit;
+  Lwt_util.resize_region (Files.copyReg ()) limit;
   runConcurrent limit dispenseTask
 
 (* Logging for a thread: write a message before and a message after the

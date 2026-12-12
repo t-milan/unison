@@ -2,6 +2,10 @@
 
 type t = {
   config   : Prefs.Config.t;
+  features : Features.State.t;
+  xattrs   : Propsdata.Xattr.State.t;
+  acls     : Propsdata.ACL.State.t;
+  temp     : Os.Temp.t;
   globals  : Globals.State.t;
   update   : Update.State.t;
   xferhint : Xferhint.State.t;
@@ -21,6 +25,10 @@ let create ?config () =
   in
   {
     config;
+    features = Features.State.create ();
+    xattrs = Propsdata.Xattr.State.create ();
+    acls = Propsdata.ACL.State.create ();
+    temp = Os.Temp.create ();
     globals = Globals.State.create ();
     update = Update.State.create ();
     xferhint = Xferhint.State.create ();
@@ -34,6 +42,10 @@ let create ?config () =
 
 let current () = {
   config = Prefs.Config.current ();
+  features = Features.State.current ();
+  xattrs = Propsdata.Xattr.State.current ();
+  acls = Propsdata.ACL.State.current ();
+  temp = Os.Temp.current ();
   globals = Globals.State.current ();
   update = Update.State.current ();
   xferhint = Xferhint.State.current ();
@@ -46,18 +58,27 @@ let current () = {
 }
 
 let with_context ctx f =
-  Prefs.Config.with_config ctx.config (fun () ->
-  Globals.State.with_state ctx.globals (fun () ->
-  Update.State.with_state ctx.update (fun () ->
-  Xferhint.State.with_state ctx.xferhint (fun () ->
-  Fpcache.State.with_state ctx.fpcache (fun () ->
-  Remote.State.with_state ctx.remote (fun () ->
-  Abort.State.with_state ctx.abort (fun () ->
-  Recon.State.with_state ctx.recon (fun () ->
-  Moves.State.with_state ctx.moves (fun () ->
-  Copy.State.with_state ctx.copy f)))))))))
+  let ( let* ) scope body = scope body in
+  let* () = Prefs.Config.with_config ctx.config in
+  let* () = Features.State.with_state ctx.features in
+  let* () = Propsdata.Xattr.State.with_state ctx.xattrs in
+  let* () = Propsdata.ACL.State.with_state ctx.acls in
+  let* () = Os.Temp.with_state ctx.temp in
+  let* () = Globals.State.with_state ctx.globals in
+  let* () = Update.State.with_state ctx.update in
+  let* () = Xferhint.State.with_state ctx.xferhint in
+  let* () = Fpcache.State.with_state ctx.fpcache in
+  let* () = Remote.State.with_state ctx.remote in
+  let* () = Abort.State.with_state ctx.abort in
+  let* () = Recon.State.with_state ctx.recon in
+  let* () = Moves.State.with_state ctx.moves in
+  Copy.State.with_state ctx.copy f
 
 let reset ctx =
+  Features.State.reset ctx.features;
+  Propsdata.Xattr.State.reset ctx.xattrs;
+  Propsdata.ACL.State.reset ctx.acls;
+  Os.Temp.reset ctx.temp;
   Update.State.reset ctx.update;
   Xferhint.State.reset ctx.xferhint;
   Fpcache.State.reset ctx.fpcache;

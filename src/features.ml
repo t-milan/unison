@@ -17,7 +17,7 @@
 
 type id = string
 
-type t = { mutable enabled : bool;
+type t = { slot : int;
            arcFormatChange : bool;
            validator : (id list -> bool -> string option) option }
 
@@ -30,22 +30,35 @@ let mem = List.mem
 
 let empty = []
 
+(* Registration is shared. Only the result of negotiation varies by
+   session. Keep the per-file feature checks constant time. *)
+module State = Session_state.Make (struct
+  type t = bool array ref
+  let create () = ref [||]
+  let reset flags = flags := [||]
+end)
+
+let enabled feature =
+  let flags = !(State.current ()) in
+  feature.slot >= 0 && feature.slot < Array.length flags && flags.(feature.slot)
+
 let changingArchiveFormat () =
   let enabledArch name t accu =
-    if t.enabled && t.arcFormatChange then name :: accu else accu
+    if enabled t && t.arcFormatChange then name :: accu else accu
   in
   Hashtbl.fold enabledArch allFeatures []
 
 let inter a b = List.filter (fun name -> mem name a) b
 
 let getEnabled () =
-  let enabled name t accu = if t.enabled then name :: accu else accu in
-  Hashtbl.fold enabled allFeatures []
+  Hashtbl.fold (fun name t accu -> if enabled t then name :: accu else accu) allFeatures []
 
 let setEnabled features =
-  Hashtbl.iter (fun name t -> t.enabled <- mem name features) allFeatures
+  let flags = Array.make (Hashtbl.length allFeatures) false in
+  Hashtbl.iter (fun name t -> flags.(t.slot) <- mem name features) allFeatures;
+  State.current () := flags
 
-let resetEnabled () = setEnabled empty
+let resetEnabled () = State.reset (State.current ())
 
 (***************)
 
@@ -71,14 +84,12 @@ let validateEnabled () = validate (getEnabled ())
 
 (***************)
 
-let enabled feature = feature.enabled
-
-let dummy = { enabled = false; arcFormatChange = false; validator = None }
+let dummy = { slot = -1; arcFormatChange = false; validator = None }
 
 let register name ?(arcFormatChange = false) validatefn =
   if Hashtbl.mem allFeatures name then
     raise (Util.Fatal ("Feature " ^ name ^ " registered twice"));
-  let v = { enabled = false; arcFormatChange; validator = validatefn } in
+  let v = { slot = Hashtbl.length allFeatures; arcFormatChange; validator = validatefn } in
   Hashtbl.add allFeatures name v;
   allNames := name :: !allNames;
   v

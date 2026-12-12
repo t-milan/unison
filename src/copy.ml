@@ -838,7 +838,7 @@ let rsyncReg = Remote.lwtRegionWithConnCleanup (40 * 1024)
 let rsyncThrottle useRsync srcFileSize destFileSize f =
   if not useRsync then f () else
   let l = Transfer.Rsync.memoryFootprint srcFileSize destFileSize in
-  Lwt_util.run_in_region !rsyncReg l f
+  Lwt_util.run_in_region (rsyncReg ()) l f
 
 let transferFileContents
       connFrom fspathFrom pathFrom fspathTo pathTo realPathTo update
@@ -1196,10 +1196,11 @@ let transferFileUsingExternalCopyprog
       (formatConnectionInfo rootTo)
     ^ (Fspath.toString (Fspath.concat fspathTo pathTo)) in
   Trace.log (progWithArgs ^ " " ^ fromSpec ^ " " ^ toSpec ^ "\n");
-  Lwt_util.resize_region !copyprogReg (Prefs.read copymax);
+  let region = copyprogReg () in
+  Lwt_util.resize_region region (Prefs.read copymax);
   let args = Str.split (Str.regexp "[ \t]+") progWithArgs in
   let prog = match args with [] -> assert false | h :: _ -> h in
-  Lwt_util.run_in_region !copyprogReg 1
+  Lwt_util.run_in_region region 1
     (fun () -> External.runExternalProgramArgs prog
                  (Array.of_list (args @ [fromSpec; toSpec]))) >>= fun (_, log) ->
   debug (fun() ->
@@ -1313,7 +1314,7 @@ let transferFile
     f ()
   else
     let bufSz = bufferSize (max (Props.length desc) (Osx.ressLength ress)) in
-    Lwt_util.run_in_region !transferFileReg bufSz f
+    Lwt_util.run_in_region (transferFileReg ()) bufSz f
 
 (****)
 

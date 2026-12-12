@@ -60,17 +60,18 @@ Run `opam exec -- dune exec test/resilience_tests.exe`. Every case uses disposab
 - Run those cases locally and in both directions through the shell transport. The test executable supplies the peer over pipes with rsync disabled. A server lock lets the parent wait for the peer to exit before retrying. This exercises RPC and disconnection handling. Real SSH, network faults and rsync resume need separate coverage.
 - Cancel at the final local progress callback. Separately edit the source or destination after scanning. A stale transfer must fail, with a conflict on restart if both replicas have changed.
 - Exit at the first `archive-install` trace after rename and directory flush. Require both staged archives and exactly one updated main. Restart twice, checking recovery, cleanup and file contents. Only the test worker overrides the trace sink.
+- Park a comparison with one RPC peer. Compare, sync and close another pair using a different `xferbycopying` value and a peer missing a test-only feature. Resume the first pair, check its feature and preference and verify both destinations.
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Working tree based on `e532db4` including the Windows metadata and benchmark changes plus stabilization work. This identifies a local snapshot, not a release tag.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `b52f5b5` plus the Phase 4.4 session isolation changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 266 unit/property and 211 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 285 unit/property and 211 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- One reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). This is a smoke test only.
-- All ten live interruption and retry cases passed after the cancellation fix.
+- All ten live interruption and retry cases and the two-peer retention case passed. The added retention case was run separately with the resilience executable after the full suite.
+- Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
 - Outstanding verification includes Linux, socket self-tests, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Alternate two contexts on one domain. Give each different negotiated features, extended attributes, ACLs and archive-derived staging names. Resume the first, then reset it and verify the second still has its own state. Extend this to connection cleanup and peers with different capabilities.
+Extend the pipe fixture to seed a large shared file, change a subset of blocks and enable rsync. Confirm that the delta path actually ran. Interrupt after partial progress, change a byte in the staging file without changing its length, then retry in a fresh process. Require an intact old destination until installation, byte equality afterwards, no stale staging file and a clean second scan. Run in both directions.

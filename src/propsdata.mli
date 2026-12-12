@@ -10,6 +10,7 @@ end
 
 module Xattr : sig
   include S
+  module State : Session_state.S
 
   val add : string -> string -> unit
   val find_opt : string -> string option
@@ -18,6 +19,7 @@ end
 
 module ACL : sig
   include S
+  module State : Session_state.S
 
   val add : string -> string -> unit
   val find : string -> string

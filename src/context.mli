@@ -1,12 +1,13 @@
 (* Unison file synchronizer: src/context.mli *)
-(* Explicit per-session execution context encapsulating all mutable engine
-   state (preferences, roots, archive caches, locks, transfer hints,
-   fingerprint cache, RPC connections, abort flags, reconciliation & copy
-   state). Backed by OCaml 5 Domain-Local Storage (Domain.DLS) for zero-
-   contention multicore isolation. *)
+(* Domain-local session state for sequentially retained comparisons.
+   Concurrent Lwt jobs on one domain share the installed context. *)
 
 type t = {
   config   : Prefs.Config.t;
+  features : Features.State.t;
+  xattrs   : Propsdata.Xattr.State.t;
+  acls     : Propsdata.ACL.State.t;
+  temp     : Os.Temp.t;
   globals  : Globals.State.t;
   update   : Update.State.t;
   xferhint : Xferhint.State.t;
@@ -18,7 +19,7 @@ type t = {
   copy     : Copy.State.t;
 }
 
-(** Create a fresh, completely isolated session context with default
+(** Create a fresh session context with default
     preferences (or the provided [config]) and empty runtime caches. *)
 val create : ?config:Prefs.Config.t -> unit -> t
 

@@ -17,16 +17,61 @@ let replacement () =
   String.init (12 * 1024 * 1024 + 17) (fun i -> Char.chr ((i + (i lsr 16)) land 255))
 
 let roots base = path base "left", path base "right"
-let server_lock base = path base "server.lock"
+let server_lock base host = path base (host ^ ".lock")
 
 (* An orphaned peer can still be unwinding after the client exits. Wait
    for the OS to release its lock before inspecting files or retrying. *)
-let await_server_exit base =
+let await_server_exit base host =
   let deadline = Unix.gettimeofday () +. 15. in
-  while Lock.is_locked (server_lock base) do
+  while Lock.is_locked (server_lock base host) do
     require "server did not exit after client disconnect" (Unix.gettimeofday () < deadline);
     Unix.sleepf 0.02
   done
+
+let quiet () =
+  Trace.messageDisplayer := ignore;
+  Trace.sendLogMsgsToStderr := false;
+  Util.warnPrinter := Some ignore
+
+let fixture_feature () = Features.register "test-retained-peer" None
+
+(* Park a scan while another pair negotiates a different feature set.
+   Only the first peer registers the test feature. *)
+let run_pairs base =
+  quiet ();
+  let feature = fixture_feature () in
+  let with_pair host supports f =
+    let ctx = Context.create () in
+    let within thunk = Context.with_context ctx thunk in
+    let close () = within Session.close_session; Context.reset ctx in
+    Fun.protect ~finally:close (fun () ->
+      let left, right = path base (host ^ "-src"), path base (host ^ "-dst") in
+      List.iter (fun p -> Unix.mkdir p 0o700) [left; right];
+      write (marker left) host;
+      let check_session () =
+        require (host ^ " negotiated features changed") (Features.enabled feature = supports);
+        require (host ^ " preferences changed") (Prefs.read Xferhint.xferbycopying = supports)
+      in
+      let items = within (fun () ->
+        let prefs = ["sshcmd = " ^ self; "batch = true"; "log = false";
+                     "xferbycopying = " ^ string_of_bool supports] in
+        Session.open_roots ~prefs left ("ssh://" ^ host ^ "/" ^ right);
+        let result = Session.scan ~displayWaitMessage:ignore () in
+        check_session ();
+        require "expected one change for retained pair" (List.length result.items = 1);
+        result.items)
+      in
+      let sync () = within (fun () ->
+        check_session ();
+        let r = Session.propagate items in
+        require (host ^ " propagation failed") (r.transferred = 1 && r.failed_paths = []);
+        require (host ^ " wrong destination contents") (read (marker right) = host))
+      in
+      f sync)
+  in
+  with_pair "first" true (fun sync_first ->
+    with_pair "second" false (fun sync_second -> sync_second ());
+    sync_first ())
 
 let run_worker base mode phase =
   let left, right = roots base in
@@ -40,9 +85,7 @@ let run_worker base mode phase =
     | _ -> invalid_arg mode
   in
   let prefs = ["batch = true"; "log = false"; "fastcheck = false"] @ prefs in
-  Trace.messageDisplayer := ignore;
-  Trace.sendLogMsgsToStderr := false;
-  Util.warnPrinter := Some ignore;
+  quiet ();
   Session.open_roots ~prefs src dst;
   Fun.protect ~finally:Session.close_session (fun () ->
     let scan () = Session.scan ~displayWaitMessage:ignore () in
@@ -116,15 +159,15 @@ let check_interrupted_install home =
   require "expected one old and one new main archive"
     (List.length (List.filter installed staged) = 1)
 
-let run_case mode phase =
+let with_fixture mode phase test =
   let base = Filename.temp_dir "velo-resilience-" "" |> Unix.realpath in
   let left, right = roots base and home = path base "state" in
-  let source = marker left and destination = marker right in
   let worker ?(expected=0) action =
     let argv = [|self; "worker"; mode; action|] in
     let pid = Unix.create_process self argv Unix.stdin Unix.stdout Unix.stderr in
     let status = snd (Unix.waitpid [] pid) in
-    if mode <> "local" then await_server_exit base;
+    if mode = "pairs" then List.iter (await_server_exit base) ["first"; "second"]
+    else if mode <> "local" then await_server_exit base "fixture";
     require (mode ^ "/" ^ phase ^ ": worker " ^ action ^ " failed")
       (status = Unix.WEXITED expected)
   in
@@ -133,6 +176,12 @@ let run_case mode phase =
     Unix.putenv "HOME" base;
     Unix.putenv "UNISON" home;
     Unix.putenv "VELO_TEST_FIXTURE" base;
+    test left right home worker;
+    Printf.printf "PASS %s/%s\n%!" mode phase)
+
+let run_case mode phase =
+  with_fixture mode phase (fun left right home worker ->
+    let source = marker left and destination = marker right in
     write source old;
     write destination old;
     worker "seed";
@@ -168,20 +217,23 @@ let run_case mode phase =
       require "retried file differs from source" (read destination = latest && read source = latest);
       require "staging file left after retry" (Sys.readdir right = [|"marker.bin"|]);
       worker "clean"
-    end;
-    Printf.printf "PASS %s/%s\n%!" mode phase)
+    end)
 
 let () =
   Printexc.record_backtrace true;
   Context.init ();
   match Array.to_list Sys.argv with
   | [_] ->
+      with_fixture "pairs" "retain" (fun _ _ _ worker -> worker "retain");
       List.iter (fun mode -> List.iter (run_case mode) ["crash"; "cancel"]) ["receive"; "send"];
       List.iter (run_case "local")
         ["install"; "crash"; "cancel"; "source-edit"; "destination-edit"; "cancel-last"]
+  | [_; "worker"; "pairs"; "retain"] -> run_pairs (Sys.getenv "VELO_TEST_FIXTURE")
   | [_; "worker"; mode; phase] ->
       run_worker (Sys.getenv "VELO_TEST_FIXTURE") mode phase
-  | [_; "-e"; "none"; "--"; "fixture"; _] ->
-      require "overlapping test servers" (Lock.acquire (server_lock (Sys.getenv "VELO_TEST_FIXTURE")));
+  | [_; "-e"; "none"; "--"; (("fixture" | "first" | "second") as host); _] ->
+      if host = "first" then ignore (fixture_feature ());
+      require "overlapping test servers"
+        (Lock.acquire (server_lock (Sys.getenv "VELO_TEST_FIXTURE") host));
       Remote.beAServer ()
   | _ -> failwith "unexpected resilience test invocation"

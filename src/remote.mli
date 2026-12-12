@@ -162,7 +162,7 @@ val resourceWithConnCleanup :
   -> ('a -> 'c) (* Function to close the resource, don't raise exceptions *)
   -> ('a, 'b, 'c) resourceC (* Functions to track resources for cleanup *)
 
-(* Make an [Lwt_util.region] which is automatically purged and reset when
+(* Return an accessor for the current session's region. It is purged when
    the connection between client and server closes. This cleanup is also
    run when "closing" a local sync when there is no actual connection. *)
-val lwtRegionWithConnCleanup : int -> Lwt_util.region ref
+val lwtRegionWithConnCleanup : int -> unit -> Lwt_util.region
