@@ -47,21 +47,21 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 
 **Methods**:
 - `ping` → `{protocol_version, unison_version, unison_dir, state}`
-- `list_profiles` → `{profiles: [{name, label, key, roots, pairs, ignore, confirm_big_deletes, confirm_merge, auto}]}`
+- `list_profiles` returns profile summaries, including `gui_compatible`. The desktop requires explicit true before reconstructing a profile as roots and preferences. A false or missing flag prevents selection. Named CLI profile loading remains available. See [Profiles](../MIGRATION.md#profiles).
 - `create_profile` `{name, root1, root2, label?}` → `{name, label, key, roots}`
-- `save_profile` `{name, pairs: [{left, right}], label?, ignore?, confirm_big_deletes?, confirm_merge?, auto?, overwrite?}` → saved profile metadata
+- `save_profile` accepts a name, one to eight pairs, label, ignore and ignorenot rules, confirmations, auto, sync_times, ignore_archives, sync_mode, size and time filters, and overwrite. Both write methods check existing files for unsupported directives even with overwrite enabled, then replace via a flushed temporary file.
 - `delete_profile` `{name}` → `{deleted: true}`
 - `open_profile` `{name}` or `{root1, root2}` → `{profile, root1, root2, root1_label, root2_label, is_remote}`
 - `open_profile` also accepts an integer `session` (0–7). The first open replaces all previous sessions. Pass `keep_sessions: true` on subsequent opens with unused slots to retain earlier scans and their archive locks.
 - `select_session` `{session}` activates a retained scan. Item indices, direction edits, and sync refer to that scan until another session is selected. Empty scans have no pending work.
 - `close_profile` closes all sessions → `{closed: true}` (unlocks archives and disconnects remote root if any)
-- `scan` `{paths?: string[]}` → locks archives, scans & reconciles; returns `{items, summary, any_equal_updates, dangerous_paths, found_archives}`
+- `scan` accepts optional `paths`, `min_size_bytes`, `max_size_bytes` and `min_mtime`. It returns differences, summary, equal items and totals, dangerous paths, archive and abort status. A pending scan retains its archive locks and filters. Empty scans unlock immediately.
 - `set_direction` `{indices: int[], direction: "left_to_right" | "right_to_left" | "merge" | "skip" | "revert" | "newer" | "older" | "changed" | "invert"}` → `{items, summary, changed}`
-- `ignore` `{index: int, mode: "path" | "name" | "ext"}` → `{pattern, items, summary}`
+- `ignore` accepts an item index or path and a mode (`path`, `name` or `ext`). It returns the pattern, persistence flag, remaining items, summary and equal items. Excluding the last difference releases the locks.
 - `diff` `{index: int}` → `{title, text}`
 - `sync` `{confirm_big_deletes?: bool}` → runs two-phase propagation, handles interactive `confirm_big_deletes` and `confirm_merge` via `prompt` events + `prompt_reply` requests, commits & unlocks archives; returns `{transferred, skipped, failed, partial, not_started, aborted, exit_code}`
 - `prompt_reply` `{prompt_id: int, accept: bool}` → answers an active `prompt` event
-- `abort` → requests cooperative cancellation (`Abort.all ()`); checked via non-blocking stdin poll (`PeekNamedPipe` on Windows, `select` on POSIX) during `sync`
+- `abort` requests cooperative cancellation during scan or sync by polling stdin.
 - `quit` → unlocks archives and exits cleanly
 
 **Events**:

@@ -22,10 +22,10 @@ The first-principles code review identified three durability and concurrency def
    - Write `Fpcache` to `<cache>.tmp`, `fsync`, and atomically `System.rename` over the cache file on `Fpcache.finish ()`.
 2. **Kernel-managed OS advisory locks (`LockFileEx` / `flock`)**:
    - Replace link/create lock files in `src/lock.ml` with non-blocking exclusive advisory locks (`LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` on Windows; `flock(LOCK_EX | LOCK_NB)` on POSIX) held on open file descriptors for the duration of the lock, writing `pid=<pid> host=<host>` for diagnostics.
-   - Because locks are kernel-managed per handle/open-file-description, they release automatically on process crash/`SIGKILL`, work on all filesystems (NTFS, ReFS, FAT/exFAT, SMB, ext4, ZFS, FUSE), and properly detect contention even across handles in the same process.
-   - Hold archive locks across the full `findUpdates` → reconcile → propagate → `commitUpdates` lifecycle, releasing cleanly via `commitUpdates` and `Fun.protect` in `uitext`.
+   - The OS releases the lock when the owning handle closes. Keep the file in place so another process cannot lock a different inode during handover. Check lock behavior independently on network and removable filesystems.
+   - Hold archive locks across scan, reconciliation, user review and propagation. Intermediate checkpoints retain locks. Final commit, empty scan or session cleanup releases them. Each context cleans up only its own locks.
 
 ## Consequences
 
-- **Positive**: Eliminates stale crash locks, eliminates concurrent-run temp-file/archive clobbering, ensures `MainArch` is never missing or zero-byte during commit, and preserves `Fpcache` across crashed scans.
-- **Negative**: `fsync` adds a few milliseconds per archive commit (negligible compared to scanning and file transfer).
+- File flushes and staged replacement reduce the interval of uncertainty after an interruption. Directory flushes run on POSIX. The Windows directory flush stub is a no-op. These mechanisms do not guarantee persistence of every copied file after power loss.
+- See [restart tests](../TESTING.md#recovery-fixture) for simulated archive states and remaining verification.

@@ -2,6 +2,8 @@
 
 This directory documents significant architectural decisions made for this Unison fork.
 
+For the current implementation and remaining work, see [Architecture](../ARCHITECTURE.md) and the [roadmap](../ROADMAP.md). Earlier records describe decisions at the time. For example, ADR-0007 advances the archive format from 24 to 25, and [unison.opam](../../unison.opam) specifies the current minimum compiler version.
+
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-fork-direction-and-scope.md) | Fork Direction, Upstream Divergence, and Platform Scope | Accepted |
@@ -14,3 +16,5 @@ This directory documents significant architectural decisions made for this Uniso
 | [0008](0008-retire-ubase-stdlib-forks.md) | Retire Obsolete `ubase` Stdlib Forks (`Safelist`, `MyMap`, `Rx`, `Uarg`) | Accepted |
 | [0009](0009-modern-lwt-and-poll-io.md) | Replace Vendored 2005 Lwt with Upstream `lwt` + `lwt.unix` and `poll(2)` Engine | Accepted |
 | [0010](0010-explicit-session-context.md) | Explicit Session `Context.t` and `Prefs.Config.t` via OCaml 5 `Domain.DLS` | Accepted |
+| [0011](0011-desktop-profile-compatibility.md) | Desktop profile compatibility and safe replacement | Accepted |
+| [0012](0012-copy-verification.md) | File transfer verification and inline hashing | Accepted |

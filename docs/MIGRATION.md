@@ -1,0 +1,35 @@
+# Moving to veloUnison
+
+## Compatibility boundaries
+
+| Component | Current behavior |
+|---|---|
+| Archive | Format 25, BLAKE3 fingerprints and Unicode 16. The format number participates in the filename. Older archives do not establish history for this build. |
+| CLI and remote server | Use the same fork revision on both ends. Upstream and mixed-revision interoperability is unsupported. A successful handshake alone does not establish compatibility. |
+| Desktop and engine | Keep the bundled executables together. IPC version 1 includes extensions such as retained scans and GUI profile eligibility. |
+| Transport | Prefer SSH. Raw `-socket` traffic lacks authentication and encryption. Loopback is the default bind address. |
+
+## First run alongside upstream
+
+1. Finish pending work with the old build. Pause scheduled runs and watchers. Back up both replicas, profiles and archive directories. Locate the actual state on each machine, including any `UNISON` override.
+2. Start in a separate state directory. For a local test, use a fresh PowerShell window at the repository root and run
+
+   ```powershell
+   $env:UNISON = Join-Path $env:LOCALAPPDATA 'veloUnison-preview'
+   New-Item -ItemType Directory -Force -Path $env:UNISON | Out-Null
+   .\gui\build\bin\unison-gui.exe
+   ```
+
+   The variable applies to processes launched from that window. Use the same directory on subsequent runs. Remote processes need their own configuration. A local override does not set a remote environment variable.
+3. Test copies of the folders with Two-way mode and manual review. Without shared history, a deletion can look like a new file on the remaining side. Resolve any intended deletions, case collisions or divergent files before proceeding.
+4. After synchronization, compare again and verify both copies. Enable unattended use only after reviewing the results and failure handling for your setup.
+
+To roll back, stop the fork, preserve its state and review any changes to both folders before resuming the old build. Restoring old archives alone cannot undo file operations.
+
+## Profiles
+
+The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times and ignorearchives. GUI-specific comments store extra pairs, mode, size and date filters.
+
+Profiles using directives such as `path`, `nodeletion`, `force`, `include` or `source` are CLI-only. The GUI refuses to compare these as unrestricted folders or overwrite them. An unreadable profile may be absent from the list. Run an existing named profile from the state directory containing it, for example `_build/default/src/linktext.exe -ui text work` for `work.prf`. Review its options first, especially unattended or forced synchronization settings.
+
+The CLI ignores the GUI-specific comments. A GUI mirror job or multi-pair configuration can therefore behave differently if launched as a CLI profile. Use the interface that created the job. Keep original hand-written profiles backed up. GUI saves regenerate supported settings and may discard formatting and ordinary comments. Reload configurations after external edits.

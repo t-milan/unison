@@ -39,6 +39,6 @@ Encapsulate all per-session mutable state into first-class `Prefs.Config.t`, sub
 
 ## Consequences
 
-- **Zero cross-session state leakage** in long-lived `unison -ui ipc` and `-socket` server processes.
-- **OCaml 5 multicore `Domain` safety verified** by concurrent unit tests hammering `Prefs`, `Pred`, `Case`, `Xferhint`, and cross-Domain `Atomic` `Abort` across parallel Domains with zero interference.
-- **Zero performance regression**: $O(1)$ DLS array access on hot paths (`Prefs.read`, `Abort.checkAll`, `Update.getArchive`), and no viral threading of a `ctx` parameter through 200+ existing internal function signatures.
+- IPC can park up to eight pending comparisons and restore one at a time. Scan filters live with the retained items. Archive lock cleanup uses the owning context.
+- Concurrent unit tests exercise selected preferences, predicates, case handling, transfer hints and cancellation. Full parallel synchronization remains unverified. Negotiated features, property data and temporary filename state need further review before adding workers.
+- Domain-local access keeps preference slot lookup constant-time. Measure changes on representative workloads using [Benchmarking](../BENCHMARKING.md).

@@ -1,0 +1,25 @@
+# veloUnison changelog
+
+## Unreleased
+
+Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fork` covers multiple development revisions. Record the Git revision when comparing builds.
+
+### Compatibility
+
+- Archive format 25 incorporates BLAKE3 and Unicode 16. Older archives do not provide a common synchronization history for this format. Read [Migration](docs/MIGRATION.md) before switching.
+- The Windows desktop app replaces the GTK and macOS frontends. The engine requires OCaml 5.2+ and Dune. Linux remains a CLI and server target.
+
+### Desktop and engine
+
+- Review two-way, mirror and update operations in a dual-pane desktop view. Compare up to eight folder pairs and reuse their scans during synchronization.
+- Filter by path, size and time, inspect changes, override directions and cancel operations.
+- Added integrity checks for saved archives and OS advisory locks. Buffered file transfers can hash data as it is copied.
+
+### Stabilization
+
+- First comparisons and scans with identical changes retain locks while other changes await review. An idle lock file may remain after the comparison closes.
+- Switching folder pairs preserves scan filters and lock ownership. Removing the last difference through an exclusion releases the comparison locks.
+- Profiles with unsupported directives are CLI-only. Desktop saves use a temporary file and atomic replacement. Errors saving an exclusion are visible.
+- The default Windows GUI build refreshes the bundled engine after engine-only changes.
+
+See [engineering history](docs/HISTORY.md) for implementation details and [the roadmap](docs/ROADMAP.md) for work in progress.

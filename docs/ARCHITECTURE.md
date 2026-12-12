@@ -1,0 +1,35 @@
+# Architecture
+
+The [decision index](adr/README.md) records design choices. This page maps current behavior to code. Read the [roadmap](ROADMAP.md) for remaining risks.
+
+```text
+Windows desktop                              CLI / TUI
+VeloSyncView ↔ SyncPresenter                  uitext.ml
+                    ↕                             │
+              EngineProcess                       │
+                    ↕ JSON lines over pipes       │
+                 uiipc.ml ───────┬────────────────┘
+                           Uicommon.Session
+                     scan → reconcile → propagate
+                    Update    Recon    Transport
+                      │                Files / Copy / Transfer
+                      └──── local filesystem or Remote RPC ──── server
+```
+
+## Follow a comparison
+
+1. [SyncPresenter](../gui/src/SyncPresenter.cpp) turns folder pairs and settings into requests. [EngineProcess](../gui/src/EngineProcess.cpp) launches the sibling engine with `-ui ipc`, reads JSON off the UI thread and dispatches callbacks. [VeloSyncView](../gui/src/VeloSyncView.cpp) renders the model. Keep protocol changes synchronized with [ADR-0005](adr/0005-ipc-json-rpc-protocol.md) and both live integration suites.
+2. [Uiipc](../src/uiipc.ml) manages profiles, per-scan filters, item indices, prompts and cancellation. Opening a named profile loads its full CLI preferences. The desktop reconstructs a supported subset from the listing and opens explicit roots. Both paths enter [Uicommon.Session](../src/uicommon.ml). The [text UI](../src/uitext.ml) also uses the shared scan and propagation controller.
+3. [Update](../src/update.ml) acquires archive locks, recovers or loads archives and scans the filesystem. [Recon](../src/recon.ml) records equal changes and proposes directions for differences. Initial and equal-update checkpoints with remaining work keep the locks. A comparison can change archive state before propagation.
+4. The desktop can retain eight scans and select them sequentially. Each pending scan owns a [Context](../src/context.ml), filters, decisions and locks. A pair with no pending items releases its locks. A retained scan avoids re-comparing but still needs source and destination checks during propagation.
+5. [Transport](../src/transport.ml) coordinates changes through [Files](../src/files.ml), [Copy](../src/copy.ml) and [Transfer](../src/transfer.ml). The engine records results and commits archives. A completed pair is independent of later pairs. Close, cancellation and error paths must release locks in the owning context.
+
+## Invariants to preserve
+
+- Keep archive locks from scan through review and propagation. Use `Update.commitUpdates ~keepLocks:true` only for intermediate checkpoints. Reuse the stable advisory lock file, since unlinking it after release can race a new owner.
+- A complete set of staged `tm*` archives wins after interruption. With only a partial set, keep the coherent `ar*` generation. The engine stages installation via `.install` and verifies a BLAKE3 trailer before decoding. [ADR-0004](adr/0004-durability-and-advisory-locking.md) covers the protocol.
+- Inline hashing verifies bytes passed through the copy loop. It cannot independently detect all changes to the destination after writing. Clones, kernel range copies, resumed and rsync transfers retain destination verification. Archive integrity and durable storage of copied file data are separate concerns.
+- `Context.with_context` scopes preferences and nine subsystems using domain-local storage. Negotiated features, property stores and some other mutable state still require review before parallel execution. Never infer that switching contexts makes arbitrary concurrent Lwt jobs safe.
+- UI IPC is distinct from [remote RPC](../src/remote.ml). A protocol change on one boundary does not update the other. Keep test RPCs confined to `linktest.exe`.
+
+See [Testing](TESTING.md) for regression coverage and [History](HISTORY.md) for implementation milestones.

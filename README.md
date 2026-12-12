@@ -1,111 +1,34 @@
-![Unison](icons/unison.png)
+# veloUnison
 
-# Unison File Synchronizer
+veloUnison is a Windows-first file synchronizer forked from [Unison 2.54.0](https://github.com/bcpierce00/unison). It compares two folders, shows what changed on each side and lets you review what will be copied, replaced or deleted. The Windows desktop app uses VeloUI. A shared OCaml engine also provides the text interface and remote server on Windows and Linux.
 
-## Meta
+**Development build.** The engine still reports `2.54.0-fork`. The next milestone is a tested portable Windows preview. See the [roadmap](docs/ROADMAP.md) for current work and release criteria.
 
-***Please read this entire README and
-https://github.com/bcpierce00/unison/wiki/Reporting-Bugs-and-Feature-Requests
-before creating or commenting on a github issue.***
+## Try it with disposable folders
 
-***TL;DR: Do not ask questions or ask for help in issues.  Upgrade to the latest release.***
+1. [Build the engine and desktop application](INSTALL.md) from a checkout with submodules.
+2. Start `gui/build/bin/unison-gui.exe`. Choose two test folders and keep **Two-way** selected.
+3. Click **Compare** and review the arrows, conflicts and proposed deletions. **Synchronize** applies the selected operations. Compare again to verify the result.
 
-Please also read https://github.com/bcpierce00/unison/wiki before
-interacting with the issue tracker or asking for help.
+Read the [user guide](docs/USER_GUIDE.md) for filters, saved jobs, other sync modes and recovery.
 
-## About
+**Coming from upstream?** Start with the [migration guide](docs/MIGRATION.md). This fork uses BLAKE3 fingerprints and archive format 25. Without matching history, a file present on just one side can look like a new file even if you previously deleted it on the other side. Use separate state directories and matching fork builds at both ends. Use SSH for remote connections. Raw socket mode lacks authentication and encryption.
 
-Unison is a file-synchronization tool for POSIX-compliant systems
-(e.g. *BSD, GNU/Linux, macOS) and Windows.  It allows two replicas of a
-collection of files and directories to be stored on different hosts
-(or different disks on the same host), modified separately, and then
-brought up to date by propagating the changes in each replica to the
-other.
+## What changed
 
-Unison has been in use for over 25 years and many people use it to
-synchronize data they care about.
+- The desktop application runs separately from the engine. It supports up to eight folder pairs, a shared comparison view, direction overrides, a folder overview, text diffs and cancellation.
+- The engine uses Dune, OCaml 5, upstream Lwt, Unicode 16 and BLAKE3. Archive updates use staged replacement and OS advisory locks.
+- The CLI and desktop app share scan and propagation logic. Advanced CLI profiles stay available through the CLI. The GUI declines profiles it cannot safely represent.
 
-Features:
+## Working on the fork
 
- * Unison works across platforms, allowing you to synchronize a
-   Windows laptop with a Unix server, for example.
+| Question | Start here |
+|---|---|
+| What should I work on next? | [Roadmap and handoff](docs/ROADMAP.md) |
+| How do I build and verify changes? | [Build](INSTALL.md) · [Testing](docs/TESTING.md) · [Benchmarking](docs/BENCHMARKING.md) |
+| Where does a behavior live? | [Architecture](docs/ARCHITECTURE.md) · [Decision records](docs/adr/README.md) |
+| What has changed? | [Changelog](CHANGELOG.md) · [Engineering history](docs/HISTORY.md) |
 
- * Unlike simple mirroring or backup utilities, Unison can deal with
-   updates to both replicas of a distributed directory
-   structure. Updates that do not conflict can be propagated
-   automatically. Conflicting updates are detected and displayed.
+Report fork-specific problems in [this repository's issue tracker](https://github.com/t-milan/unison/issues). Include the revision, platforms, filesystems and a minimal example using disposable data. Remove private paths and credentials.
 
- * Unlike many network filesystems, Unison copies data so that
-   already-synchronized data can be read and written while offline.
-
- * Unlike most distributed filesystems, Unison is a user-level program
-   that simply uses normal systems calls: there is no need to modify
-   the kernel, to have superuser privileges on either host, or to have
-   a FUSE implementation.
-
- * Unison works between any pair of machines connected to the
-   internet, typically communicating over ssh, but also directly over
-   TCP.  It is careful with network bandwidth, and runs well over slow
-   links. Transfers of small updates to large files are optimized using
-   a compression protocol similar to rsync.
-
- * Unison is resilient to failure. It is careful to leave the replicas
-   and its own private structures in a sensible state at all times,
-   even in case of abnormal termination or communication failures.
-
- * Unison can run in "repeat" mode with a filesystem monitor, so that
-   changes are synchronized soon after they happen.
-
- * Unison has a clear and precise specification.
-
- * Unison is Free; full source code is available under the GNU Public
-   License, Version 3.
-
-## Contributing
-
-Note that only a very small number of people are actively working on
-maintaining unison.  An estimate is 2.5 people and 0.1 Full-Time
-Equivalents.  This has a substantial impact on the handling of bug
-reports and enhancement reports.  Help in terms of high-quality bug
-reports, fixes, and proposed changes is very welcome.  Help in
-answering mailinglist questions is also welcome.  Please do not answer
-questions asked in the bug tracker, which is contrary to bug tracker
-usage guidance.
-
-## Community
-
-Unison activity is now centered on the two [Unison
-mailinglists](https://github.com/bcpierce00/unison/wiki/Mailing-Lists)
-for discussion and [Unison's github
-page](https://github.com/bcpierce00/unison/) for code, issues and a
-wiki.
-
-The `unison-users@` list is appropriate for asking for help.  The
-`unison-hackers@` list is appropriate for discussions where
-participants might be reading source code in order to inform the
-discussion.
-
-A no-longer-maintained FAQ can be found at: the [old UPenn
-site](http://www.cis.upenn.edu/~bcpierce/unison).
-
-## Getting Unison
-
-The Unison project provides Unison as source code.  Many packaging
-systems (including GNU/Linux distributions) provide binary packages of
-Unison.  Results from Continuous Integration builds, while performed
-for the purposes of testing, are available for use on a limited set of
-platforms.
-
-See the [top-level wiki
-page](https://github.com/bcpierce00/unison/wiki) for a variety of
-information, including how to access Unison documentation.
-
-See the [building instructions](INSTALL.md), or read the CI
-recipes.
-
-You should use the most recent formal release, or a newer version from
-git.  Earlier versions are no longer maintained, and bug reports are
-not accepted about these versions.  This is true even though many
-packaging systems (including GNU/Linux distributions) continue to have
-2.51 or even 2.48.  The master branch in git historically has been
-quite stable.
+Based on the work of the Unison authors and contributors. See [LICENSE](LICENSE) and the [source credits](src/README).

@@ -1,0 +1,42 @@
+# Using the Windows desktop app
+
+Start with [a local build](../INSTALL.md) and two disposable directories. If you already use Unison, [separate the state directories first](MIGRATION.md). Keep independent backups of important files. Deletions can propagate.
+
+## First comparison
+
+1. Put a small text file in the left folder. Leave the right folder empty. Choose both paths with Browse or drag folders into the path fields.
+2. Leave **Two-way** selected. Choose **Compare** (F5). Expect one proposed copy to the right. Compare can write synchronization history and hold locks while you review.
+3. Check the center column and the transfer summary. Choose **Synchronize** (F9). Confirm that each folder now contains the same file.
+4. Compare again. There should be no differences. Edit the file on both sides and compare to see how a conflict is presented. Review both versions before choosing a direction.
+5. Save the configuration under a new name to reuse the pair. For multiple pairs, add up to eight independent pairs. They run sequentially. A completed pair remains changed if a later pair fails.
+
+## Choose a mode
+
+| Mode | Intended behavior |
+|---|---|
+| Two-way | Use the last shared archive to propagate changes from either side. Review conflicting edits. |
+| Mirror L → R | Make the left side authoritative. Files present only on the right may be deleted. |
+| Update L → R | Prefer the left version for copies and replacements. Suppress deletions on the right. |
+| Mirror or Update R → L | Apply the same rule with the right side authoritative. |
+
+Update can overwrite files even when it preserves destination-only files. Check the direction after swapping sides. Avoid overlapping pairs that could modify each other's inputs.
+
+## Review changes
+
+- The Overview and bottom view filters change what you see. Hidden rows can still synchronize. Check totals across all pairs.
+- Use **Exclude Temporarily** (Ctrl+K) to skip a selected operation. A persistent exclusion changes the filter and can be saved automatically in the active configuration.
+- Use the filter dialog (F7) for exclude patterns, exceptions, file size and date limits. Include rules override exclusions. A new configuration excludes common Windows system folders and OS metadata by default.
+- A text diff is available for a single folder pair. Resolve a conflict by choosing the version to propagate or skip it and reconcile manually.
+- After changing folders, mode or filters, compare again. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
+
+## When something goes wrong
+
+| Symptom | What to do |
+|---|---|
+| Archive locked | Finish or close other comparisons for this pair. Idle `lk*` files are reusable. Never delete one to bypass an active lock. |
+| Comparison or transfer interrupted | Wait for cancellation to finish, check both folders, then compare again. Completed operations may persist. |
+| Destination changed since Compare | Review the newer file and compare again before selecting a direction. |
+| CLI-only profile | Run the original named profile with the CLI. See [profile compatibility](MIGRATION.md#profiles). |
+| Checksum mismatch or missing archive | Stop automatic runs, preserve both replicas and the entire state directory, and investigate before rebuilding history. |
+
+Report a reproducible issue with the Git revision, mode, filesystem, platform, actions and redacted error text. Use invented filenames and data.
