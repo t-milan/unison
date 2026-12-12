@@ -99,6 +99,8 @@ include Core with type fspath = string
 val extendedPath : string -> fspath
 (* Windows volume serial and file index, independent of truncated stat fields. *)
 val windows_directory_id : fspath -> string
+(* Query the directory flag, not the volume's ability to support it. *)
+val windows_case_sensitive : fspath -> bool
 
 val putenv : string -> string -> unit
 val getenv : string -> string

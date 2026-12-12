@@ -46,14 +46,14 @@ let fixture_feature () = Features.register "test-retained-peer" None
 
 (* Pin the wire contract independently of the implementation. The peers
    below have no test commands and never need a network listener. *)
-let greeting ?(rpc=1) ?(sync=4) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
+let greeting ?(rpc=1) ?(sync=5) ?(archive=25) ?(hash="BLAKE3") ?(unicode=16) role =
   Printf.sprintf "veloUnison %s rpc=%d sync=%d archive=%d fingerprint=%s unicode=%d\n"
     role rpc sync archive hash unicode
 
 let incompatible = [
   "upstream", (function "server" -> "Unison RPC\nVERSIONS 1\n" | _ -> "VERSION 1\n");
   "rpc", (fun role -> greeting ~rpc:2 role);
-  "sync", (fun role -> greeting ~sync:3 role);
+  "sync", (fun role -> greeting ~sync:4 role);
   "archive", (fun role -> greeting ~archive:24 role);
   "fingerprint", (fun role -> greeting ~hash:"MD5" role);
   "unicode", (fun role -> greeting ~unicode:15 role);
@@ -503,6 +503,28 @@ let staging_file right =
   | [name] -> path right name
   | _ -> failwith "expected one staging file after abrupt exit"
 
+let interrupted_tree mode =
+  with_fixture mode "interrupted-tree" (fun left right _ worker ->
+    worker "seed";
+    let src = path left "tree" and dst = path right "tree" in
+    Unix.mkdir src 0o700;
+    let children = ["first"; "middle"; "third"] in
+    List.iter (fun name -> write (path src name) name) children;
+    write (path src "middle") (replacement ());
+    worker ~expected:interrupted "crash";
+    let staging = staging_file right in
+    require "interrupted tree installed" (not (Sys.file_exists dst) && Sys.is_directory staging);
+    write (path staging "obsolete") "stale";
+    worker "retry";
+    require "staging cleanup lost a child or kept stale files"
+      (List.sort String.compare (Array.to_list (Sys.readdir dst)) = children);
+    List.iter (fun name ->
+      require ("wrong staged contents: " ^ name) (read (path src name) = read (path dst name)))
+      children;
+    worker "clean")
+
+let tree_cases () = List.iter interrupted_tree ["local"; "send"]
+
 let run_delta mode phase =
   with_fixture mode phase (fun left right _ worker ->
     let source = marker left and destination = marker right in
@@ -664,9 +686,11 @@ let () =
   | [_; "--compatibility"] -> compatibility_cases ()
   | [_; "--delta"] -> delta_cases ()
   | [_; "--roots"] -> root_cases ()
+  | [_; "--tree"] -> tree_cases ()
   | [_; "--disk"] -> disk_cases ()
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
+      tree_cases ();
       disk_cases ();
       root_cases ();
       remote_recovery ();

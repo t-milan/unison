@@ -381,6 +381,38 @@ CAMLprim value win_directory_id(value path)
   CAMLreturn(caml_copy_string(id));
 }
 
+/* FileCaseSensitiveInfo (23) and FILE_CS_FLAG_CASE_SENSITIVE_DIR (1)
+   are missing from older MinGW headers. An unsupported query must not
+   silently authorize exact-name synchronization. */
+CAMLprim value win_case_sensitive(value path)
+{
+  CAMLparam1(path);
+  DWORD flags = 0;
+  DWORD err = ERROR_SUCCESS;
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  caml_release_runtime_system();
+  HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                         NULL);
+  caml_stat_free(wpath);
+  if (h == INVALID_HANDLE_VALUE) {
+    err = GetLastError();
+  } else {
+    if (!GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)23,
+                                      &flags, sizeof(flags)))
+      err = GetLastError();
+    CloseHandle(h);
+  }
+  caml_acquire_runtime_system();
+  if (err != ERROR_SUCCESS) {
+    caml_win32_maperr(err);
+    caml_uerror("reading directory case sensitivity", path);
+  }
+  CAMLreturn(Val_bool(flags & 1));
+}
+
 CAMLprim value win_stat(value path, value lstat)
 {
   uintnat dev;

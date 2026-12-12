@@ -170,6 +170,11 @@ let deleteOnRoot = Remote.registerRootCmd "delete"
   deleteLocal
 
 let delete rootFrom pathFrom rootTo pathTo ui notDefault =
+  (* A nested source parent may have changed its case flag since review. *)
+  (if Prefs.read Globals.someHostIsRunningWindows &&
+      Prefs.read Case.caseInsensitiveMode = `False then
+     Update.translatePath rootFrom pathFrom >|= fun _ -> ()
+   else Lwt.return ()) >>= fun () ->
   deleteOnRoot rootTo (pathTo, ui, notDefault) >>= fun _ ->
   Update.replaceArchive rootFrom pathFrom Update.NoArchive
 
@@ -240,6 +245,7 @@ let mkdirOnRoot =
     (fun (fspath,(workingDir,path)) ->
        let info = Fileinfo.getBasic false workingDir path in
        if info.Fileinfo.typ = `DIRECTORY then begin
+         Fileinfo.checkWindowsDirectoryCase workingDir path;
          if not (Prefs.read Props.dontChmod) then begin try
            (* Make sure the directory is writable *)
            Fs.chmod (Fspath.concat workingDir path)
@@ -250,6 +256,7 @@ let mkdirOnRoot =
          if info.Fileinfo.typ <> `ABSENT then
            Os.delete workingDir path;
          Os.createDir workingDir path (Props.perms Props.dirDefault);
+         Fileinfo.checkWindowsDirectoryCase workingDir path;
          Lwt.return (false, (Fileinfo.getBasic false workingDir path).desc)
        end)
 
@@ -521,13 +528,14 @@ let rec createDirectories fspath localPath props =
           assert false
       | Some (_, parentPath) ->
           createDirectories fspath parentPath rem;
-          try
+          begin try
             let absolutePath = Fspath.concat fspath parentPath in
             Fs.mkdir absolutePath (Props.perms Props.dirDefault);
-             Fileinfo.set fspath parentPath (`Copy parentPath) desc
+            Fileinfo.set fspath parentPath (`Copy parentPath) desc
             (* The directory may have already been created
                if there are several paths with the same prefix *)
-          with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
+          with Unix.Unix_error (Unix.EEXIST, _, _) -> () end;
+          Fileinfo.checkWindowsDirectoryCase fspath parentPath
 
 let setupTargetPathsAndCreateParentDirectoryLocal (fspath, (path, props)) =
   let localPath = Update.translatePathLocal fspath path in
@@ -601,14 +609,25 @@ let deleteSpuriousChild fspathTo pathTo nm =
                     (Fspath.toDebugString fspathTo) (Path.toString path));
   Os.delete fspathTo path
 
+(* Both lists must be in ascending Name.compare order. Never install a
+   reused staging tree with a missing or ambiguous successful child. *)
+let stagingMismatch fspath path name =
+  raise (Util.Fatal (Printf.sprintf
+    "Missing or ambiguous staged entry '%s'. Check the staging directory \
+     and compare again before syncing."
+    (Fspath.toPrintString (Fspath.concat fspath (Path.child path name)))))
+
 let rec deleteSpuriousChildrenRec fspathTo pathTo archChildren children =
   match archChildren, children with
     archNm :: archRem, nm :: rem ->
       let c = Name.compare archNm nm in
       if c < 0 then
-        deleteSpuriousChildrenRec fspathTo pathTo archRem children
+        stagingMismatch fspathTo pathTo archNm
       else if c = 0 then
-        deleteSpuriousChildrenRec fspathTo pathTo archChildren rem
+        begin match rem with
+        | next :: _ when Name.eq nm next -> stagingMismatch fspathTo pathTo nm
+        | _ -> deleteSpuriousChildrenRec fspathTo pathTo archRem rem
+        end
       else begin
         deleteSpuriousChild fspathTo pathTo nm;
         deleteSpuriousChildrenRec fspathTo pathTo archChildren rem
@@ -616,8 +635,8 @@ let rec deleteSpuriousChildrenRec fspathTo pathTo archChildren children =
   | [], nm :: rem ->
       deleteSpuriousChild fspathTo pathTo nm;
       deleteSpuriousChildrenRec fspathTo pathTo [] rem
-  | _, [] ->
-      ()
+  | archNm :: _, [] -> stagingMismatch fspathTo pathTo archNm
+  | [], [] -> ()
 
 let deleteSpuriousChildrenLocal (_, (fspathTo, pathTo, archChildren)) =
   deleteSpuriousChildrenRec
@@ -756,7 +775,7 @@ let copy
                >>= fun (newChildren, pathl, childError) ->
              begin if dirAlreadyExisting || childError then
                let childNames =
-                 Update.NameMap.fold (fun nm _ l -> nm :: l) newChildren [] in
+                 Update.NameMap.to_seq newChildren |> Seq.map fst |> List.of_seq in
                deleteSpuriousChildren rootTo (workingDir, pTo, childNames)
              else
                Lwt.return ()

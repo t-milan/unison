@@ -37,6 +37,8 @@ Emptying the original folder still counts as deleting its contents. If you inten
 
 By default, `Report.pdf` and `report.pdf` identify the same file. Renaming only the capitalization of a file or folder leaves each side's spelling in place. Content edits still synchronize. If the spelling matters, adjust it on both sides and compare again.
 
+Keep default matching on ordinary Windows folders. To keep files that differ only in capitalization, use a CLI profile with `ignorecase = false` and [case-sensitive directories](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity) throughout both trees. The engine checks each Windows directory it visits and stops if it cannot confirm case sensitivity. It never changes the flag. See [migration guidance](MIGRATION.md#windows-case-sensitivity) before changing a profile with existing history.
+
 **Filename collision** means two entries in one folder match under the current case or Unicode rules. They can look identical. For example, `é` can be one character or an `e` followed by an accent. Compare shows both paths and the first differing Unicode values. Preserve both files and rename one with a distinct base name, then compare again.
 
 For a Windows pair, avoid [reserved device names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file) such as `NUL.txt` and `COM¹.log`, [console handles](https://learn.microsoft.com/en-us/windows/console/console-handles) such as `CONOUT$`, invalid characters and names ending in a dot or space. Rename the entry on the side where it exists. A scan error inside a folder being copied as one item blocks that whole item. Other independent changes can still sync.

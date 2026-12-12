@@ -18,6 +18,7 @@ val mbasic : basic Umarshal.t
 
 val getType : bool (* fromRoot *) -> Fspath.t -> Path.local -> typ
 val checkWindowsParents : Fspath.t -> Path.local -> unit
+val checkWindowsDirectoryCase : Fspath.t -> Path.local -> unit
 val getBasic : bool (* fromRoot *) -> Fspath.t -> Path.local -> basic
 val getBasicWithRess : bool (* fromRoot *) -> Fspath.t -> Path.local -> bress
 val get : ?archProps:Props.t -> bool (* fromRoot *) -> Fspath.t -> Path.local -> t

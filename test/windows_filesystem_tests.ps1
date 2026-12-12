@@ -1,6 +1,7 @@
 #Requires -Version 7.3
 # Real Win32 sharing and reparse behavior, using the desktop's production IPC.
-param([string] $Engine = "$PSScriptRoot/../_build/default/src/linktext.exe", [string] $Case = '*')
+param([string] $Engine = "$PSScriptRoot/../_build/default/src/linktext.exe", [string] $Case = '*',
+      [switch] $RequireCaseSensitivity)
 $ErrorActionPreference = 'Stop'
 $script:executed = 0
 if (-not $IsWindows) { throw 'Run these tests on Windows' }
@@ -29,7 +30,28 @@ function Invoke-Engine([string] $Method, [hashtable] $Params = @{}) {
     $reply.result
 }
 
-function Test-ReplicaPair([string] $Name, [scriptblock] $Body) {
+# Keep an unavailable optional capability from setting the script's native
+# exit code. Only change empty directories inside this test's own fixture.
+function Set-DirectoryCase([string] $Directory, [ValidateSet('enable','disable')] [string] $Mode, [switch] $Probe) {
+    $path = [IO.Path]::GetFullPath($Directory)
+    Assert-Condition ($path.StartsWith("$base\", [StringComparison]::OrdinalIgnoreCase) -and
+        -not (Get-Item -LiteralPath $path -Force).LinkType -and
+        [IO.Directory]::GetFileSystemEntries($path).Length -eq 0) "Invalid fixture directory $path"
+    $start = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\fsutil.exe")
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    foreach ($arg in 'file','setCaseSensitiveInfo',$path,$Mode) { $start.ArgumentList.Add($arg) }
+    $tool = [Diagnostics.Process]::Start($start)
+    try {
+        $result = $tool.StandardOutput.ReadToEnd()
+        $tool.WaitForExit()
+        if ($Probe) { return $tool.ExitCode -eq 0 }
+        Assert-Condition ($tool.ExitCode -eq 0) "Failed to $Mode case sensitivity on $path - $result"
+    } finally { $tool.Dispose() }
+}
+
+function Test-ReplicaPair([string] $Name, [scriptblock] $Body, [switch] $SensitiveLeft) {
     if ($Name -notlike $Case) { return }
     $script:executed++
     $base = [IO.Directory]::CreateTempSubdirectory('velo-win-').FullName
@@ -40,6 +62,11 @@ function Test-ReplicaPair([string] $Name, [scriptblock] $Body) {
     $started = $false
     try {
         foreach ($dir in $left, $right, $state) { [void][IO.Directory]::CreateDirectory($dir) }
+        if ($SensitiveLeft -and -not (Set-DirectoryCase $left enable -Probe)) {
+            if ($RequireCaseSensitivity) { throw "Cannot enable case sensitivity in $left" }
+            Write-Warning "SKIP Windows/$Name - fsutil could not enable case sensitivity in $left"
+            return
+        }
         $start = $process.StartInfo
         $start.FileName = $Engine
         $start.Arguments = '-ui ipc'
@@ -52,6 +79,7 @@ function Test-ReplicaPair([string] $Name, [scriptblock] $Body) {
         $start.StandardOutputEncoding = $start.StandardInputEncoding
         $start.Environment['UNISON'] = $state
         $start.Environment['HOME'] = $base
+        $start.Environment['VELO_TEST_ENGINE'] = $Engine
         $started = $process.Start()
         Assert-Condition ((Read-Frame).event -eq 'ready') 'Engine startup failed'
         $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false')}
@@ -513,6 +541,203 @@ Test-ReplicaPair 'root-intentionally-empty' {
         $scan.dangerous_paths.Count -gt 0) 'Expected normal big deletion review'
     [IO.File]::WriteAllText("$left/item.txt", 'original')
     Assert-Clean
+}
+
+function Open-ExactPair {
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', 'ignorecase = false')}
+}
+
+function Assert-CaseFailure([string] $Method, [string] $Directory) {
+    try { $result = Invoke-Engine $Method } catch {
+        $message = $_.Exception.Message.Replace('\', '/')
+        if ($message -notmatch 'ignorecase = false' -or $message -notmatch 'case-sensitive' -or
+            -not $message.Contains($Directory.Replace('\', '/'))) { throw }
+        return
+    }
+    throw "Expected a case sensitivity error on $Method, got $(ConvertTo-Json $result -Compress -Depth 4)"
+}
+
+function Write-CaseVariants([string] $Directory) {
+    [IO.File]::WriteAllText("$Directory/A.txt", 'upper')
+    [IO.File]::WriteAllText("$Directory/a.txt", 'lowercase')
+    Assert-Condition ([IO.File]::ReadAllText("$Directory/A.txt") -ceq 'upper' -and
+        [IO.File]::ReadAllText("$Directory/a.txt") -ceq 'lowercase') "Case sensitivity unavailable in $Directory"
+}
+
+Test-ReplicaPair 'sensitivity-ordinary' {
+    Open-ExactPair
+    [IO.File]::WriteAllText("$left/original", 'safe')
+    Assert-CaseFailure scan $base
+    Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 0 -and
+        [IO.Directory]::GetFiles($state, 'ar*').Length -eq 0) 'Committed incompatible case settings'
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false')}
+    Sync-Change left_to_right
+}
+
+Test-ReplicaPair 'sensitivity-default' -SensitiveLeft {
+    Write-CaseVariants $left
+    Assert-NameProblem (Invoke-Engine scan) @('A.txt', 'a.txt')
+    Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 0) 'Copied a colliding name'
+    [IO.File]::Move("$left/a.txt", "$left/other.txt")
+    $null = Invoke-Engine scan
+    Assert-Condition ((Invoke-Engine sync).transferred -eq 2) 'Could not retry after rename'
+    Assert-Clean
+    [IO.File]::Move("$left/A.txt", "$left/a.txt")
+    Assert-Clean
+    [IO.File]::WriteAllText("$right/A.txt", 'edited on ordinary side')
+    Sync-Change right_to_left
+    Assert-Condition ([IO.File]::ReadAllText("$left/a.txt") -ceq 'edited on ordinary side' -and
+        -not [IO.File]::Exists("$left/A.txt")) 'Wrong spelling after rename'
+}
+
+Test-ReplicaPair 'sensitivity-exact' -SensitiveLeft {
+    Set-DirectoryCase $right enable
+    Open-ExactPair
+    Write-CaseVariants $left
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 2 -and (Invoke-Engine sync).transferred -eq 2) 'Expected two copies'
+    Assert-Clean
+    [IO.File]::WriteAllText("$right/A.txt", 'changed upper')
+    Sync-Change right_to_left
+    [IO.File]::Delete("$left/a.txt")
+    Sync-Change left_to_right
+    foreach ($dir in $left, $right) {
+        Assert-Condition ([IO.File]::ReadAllText("$dir/A.txt") -ceq 'changed upper' -and
+            -not [IO.File]::Exists("$dir/a.txt")) 'Wrong sibling edited or deleted'
+    }
+    [IO.File]::Move("$left/A.txt", "$left/a.txt")
+    $null = Invoke-Engine scan
+    $sync = Invoke-Engine sync @{confirm_big_deletes = $true}
+    Assert-Condition ($sync.exit_code -eq 0 -and [IO.File]::ReadAllText("$right/a.txt") -ceq 'changed upper' -and
+        -not [IO.File]::Exists("$right/A.txt")) 'Case-only rename failed'
+    Assert-Clean
+}
+
+foreach ($transport in 'local', 'peer') {
+    Test-ReplicaPair "sensitivity-mixed-$transport" -SensitiveLeft {
+        [void][IO.Directory]::CreateDirectory("$left/tree")
+        Write-CaseVariants "$left/tree"
+        if ($transport -eq 'peer') {
+            # Reuse the production CLI test's SSH shim to launch a real server on pipes.
+            $shim = (Resolve-Path -LiteralPath "$PSScriptRoot/../_build/default/test/resilience_tests.exe").Path
+            $null = Invoke-Engine open_profile @{root1 = $left; root2 = "ssh://production/$right";
+                prefs = @('log = false', 'ignorecase = false', "sshcmd = $shim")}
+        } else { Open-ExactPair }
+        Assert-CaseFailure scan $right
+        Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 0 -and
+            [IO.Directory]::GetFiles($state, 'ar*').Length -eq 0) 'Installed or archived an incomplete tree'
+        Set-DirectoryCase $right enable
+        Sync-Change left_to_right
+        Assert-Condition ([IO.File]::ReadAllText("$right/tree/A.txt") -ceq 'upper' -and
+            [IO.File]::ReadAllText("$right/tree/a.txt") -ceq 'lowercase') 'Nested files collapsed'
+    }
+}
+
+Test-ReplicaPair 'sensitivity-missing-target' -SensitiveLeft {
+    [IO.Directory]::Delete($right)
+    Open-ExactPair
+    Write-CaseVariants $left
+    Assert-CaseFailure scan $base
+    Assert-Condition (-not [IO.Directory]::Exists($right)) 'Created an incompatible destination'
+    [void][IO.Directory]::CreateDirectory($right)
+    Set-DirectoryCase $right enable
+    $null = Invoke-Engine scan
+    Assert-Condition ((Invoke-Engine sync).transferred -eq 2) 'Expected both files after preparing destination'
+    Assert-Clean
+}
+
+function New-StagingTrees {
+    # Both replicas share a process. Cover either archive hash in the temp suffix.
+    $archives = @(Get-ChildItem -LiteralPath $state -File -Filter 'ar*')
+    Assert-Condition ($archives.Count -eq 2) 'Expected both staging suffixes'
+    foreach ($archive in $archives) {
+        [IO.Directory]::CreateDirectory("$right/.unison.tree.$($archive.Name.Substring(2)).unison.tmp").FullName
+    }
+}
+
+Test-ReplicaPair 'staging-order' {
+    [void][IO.Directory]::CreateDirectory("$left/tree")
+    foreach ($name in 'first','middle','third') { [IO.File]::WriteAllText("$left/tree/$name", $name) }
+    $null = Invoke-Engine scan
+    foreach ($dir in New-StagingTrees) {
+        foreach ($name in 'before','second','zz') { [IO.File]::WriteAllText("$dir/$name", 'stale') }
+    }
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 1 -and $sync.exit_code -eq 0) 'Resumed tree copy failed'
+    Assert-Condition ([IO.Directory]::GetFileSystemEntries("$right/tree").Length -eq 3) 'Wrong number of staged children'
+    foreach ($name in 'first','middle','third') {
+        Assert-Condition ([IO.File]::ReadAllText("$right/tree/$name") -ceq $name) "Lost staged file $name"
+    }
+    Assert-Clean
+}
+
+Test-ReplicaPair 'sensitivity-staging-ambiguous' -SensitiveLeft {
+    Set-DirectoryCase $right enable
+    [void][IO.Directory]::CreateDirectory("$left/tree")
+    [IO.File]::WriteAllText("$left/tree/A.txt", 'reviewed')
+    $null = Invoke-Engine scan
+    $before = Get-ArchiveSnapshot
+    $staging = New-StagingTrees
+    foreach ($dir in $staging) { [IO.File]::WriteAllText("$dir/a.txt", 'stale') }
+    $message = ''
+    try { $null = Invoke-Engine sync } catch { $message = $_.Exception.Message }
+    Assert-Condition ($message -match 'ambiguous staged entry' -and -not [IO.Directory]::Exists("$right/tree") -and
+        (Get-ArchiveSnapshot) -ceq $before) "Expected a blocked staging collision, got $message"
+    foreach ($dir in $staging) { [IO.File]::Delete("$dir/a.txt") }
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/tree/A.txt") -ceq 'reviewed') 'Wrong staged version installed'
+}
+
+Test-ReplicaPair 'sensitivity-staging' -SensitiveLeft {
+    Set-DirectoryCase $right enable
+    Open-ExactPair
+    [void][IO.Directory]::CreateDirectory("$left/tree")
+    Write-CaseVariants "$left/tree"
+    $null = Invoke-Engine scan
+    $before = Get-ArchiveSnapshot
+    $staging = New-StagingTrees
+    foreach ($dir in $staging) { Set-DirectoryCase $dir disable }
+    Assert-CaseFailure sync "$right/.unison.tree."
+    Assert-Condition (-not [IO.Directory]::Exists("$right/tree") -and (Get-ArchiveSnapshot) -ceq $before) 'Installed incompatible staging tree'
+    foreach ($dir in $staging) { Set-DirectoryCase $dir enable }
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/tree/A.txt") -ceq 'upper' -and
+        [IO.File]::ReadAllText("$right/tree/a.txt") -ceq 'lowercase') 'Staging retry lost data'
+}
+
+foreach ($phase in 'compare','copy','delete-source') {
+    Test-ReplicaPair "sensitivity-nested-$phase" -SensitiveLeft {
+        Set-DirectoryCase $right enable
+        Open-ExactPair
+        foreach ($dir in $left, $right) {
+            [void][IO.Directory]::CreateDirectory("$dir/sub")
+            if ($phase -eq 'delete-source') { [IO.File]::WriteAllText("$dir/sub/A.txt", 'original') }
+        }
+        $null = Invoke-Engine scan
+        if ($phase -eq 'delete-source') {
+            $victim = "$left/sub"
+            [IO.File]::Delete("$victim/A.txt")
+        } else {
+            $victim = "$right/sub"
+            [IO.File]::WriteAllText("$left/sub/A.txt", 'original')
+        }
+        if ($phase -ne 'compare') {
+            $scan = Invoke-Engine scan
+            Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].path -ceq 'sub/A.txt') 'Expected reviewed child'
+        }
+        $before = Get-ArchiveSnapshot
+        Set-DirectoryCase $victim disable
+        if ($phase -ne 'compare') { Assert-CaseFailure sync $victim }
+        Assert-CaseFailure scan $victim
+        Assert-Condition ((Get-ArchiveSnapshot) -ceq $before) 'Changed history after case flag changed'
+        if ($phase -eq 'delete-source') {
+            Assert-Condition ([IO.File]::ReadAllText("$right/sub/A.txt") -ceq 'original') 'Applied stale deletion'
+        } else {
+            Assert-Condition ([IO.Directory]::GetFileSystemEntries($victim).Length -eq 0) 'Wrote to incompatible folder'
+        }
+        Set-DirectoryCase $victim enable
+        Sync-Change left_to_right
+    }
 }
 
 if ($script:executed -eq 0) { throw "No tests matched $Case" }

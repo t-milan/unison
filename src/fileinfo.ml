@@ -108,6 +108,26 @@ let shouldIgnore s =
     else
       false
 
+(* Exact matching gives A and a independent archive entries. Refuse a
+   Windows directory that could collapse them, including a reused staging
+   directory. A per-item error would allow a partial tree or later deletion. *)
+let checkWindowsDirectoryCase fspath path =
+  if Sys.win32 && Prefs.read Case.caseInsensitiveMode = `False then begin
+    let dir = Fspath.concat fspath path in
+    let reject reason =
+      raise (Util.Fatal (Printf.sprintf
+        "Cannot use ignorecase = false. Windows directory '%s' %s. \
+         Use default matching for ordinary folders or select case-sensitive \
+         directories on both sides. Compare again before syncing."
+        (Fspath.toPrintString dir) reason))
+    in
+    match System.windows_case_sensitive (System.extendedPath (Fspath.toString dir)) with
+    | true -> ()
+    | false -> reject "is not case-sensitive"
+    | exception Unix.Unix_error (e, _, _) ->
+        reject ("could not be verified as case-sensitive (" ^ Unix.error_message e ^ ")")
+  end
+
 let getAux ?stats fromRoot fspath path getProps =
   Util.convertUnixErrorsToTransient
   "querying file information"
@@ -124,7 +144,9 @@ let getAux ?stats fromRoot fspath path getProps =
          let typ =
            match stats.Unix.LargeFile.st_kind with
              Unix.S_REG -> Util.debug "fileinfo+" (fun () -> Util.msg "get: FILE\n"); `FILE
-           | Unix.S_DIR -> `DIRECTORY
+           | Unix.S_DIR ->
+               if fromRoot then checkWindowsDirectoryCase fspath path;
+               `DIRECTORY
            | Unix.S_LNK ->
                if not fromRoot || Prefs.read symlinksAllowed then
                  `SYMLINK

@@ -64,6 +64,7 @@ Run `opam exec -- dune exec test/resilience_tests.exe`. Each fixture uses dispos
 - Start from a shared file and replace it on the left. Interrupt the client after at least 1 MiB of progress by requesting cancellation or exiting without cleanup. Check the previous destination, inspect the staging file after abrupt exit, retry, compare bytes and scan again. A local filesystem clone may stage the entire file in one operation.
 - Run those cases locally and in both directions through the shell transport. The test executable supplies the peer over pipes with rsync disabled for whole-file transfers. A server lock lets the parent wait for the peer to exit before retrying. Real SSH and network faults need separate coverage.
 - Cancel at the final local progress callback. Separately edit the source or destination after scanning. A stale transfer must fail, with a conflict on restart if both replicas have changed.
+- Run `opam exec -- dune exec test/resilience_tests.exe -- --tree` to interrupt a three-file directory copy locally and over pipes. Add a stale file to the staging directory before retry. Check the destination names and bytes and require a clean restart. This catches [reversed cleanup order](adr/0008-retire-ubase-stdlib-forks.md#directory-retry-ordering).
 - Exit at the first `archive-install` trace after rename and directory flush. Require both staged archives and exactly one updated main. Restart twice, checking recovery, cleanup and file contents. Only the test worker overrides the trace sink.
 - Park a comparison with one RPC peer. Compare, sync and close another pair using a different `xferbycopying` value and a peer missing a test-only feature. Resume the first pair, check its feature and preference and verify both destinations.
 
@@ -118,12 +119,17 @@ After building the engine, use PowerShell 7.3 or newer on Windows with a local N
 ./test/windows_filesystem_tests.ps1 -Case 'junction*'
 ./test/windows_filesystem_tests.ps1 -Case 'root-*'
 ./test/windows_filesystem_tests.ps1 -Case 'name-*'
+./test/windows_filesystem_tests.ps1 -Case 'sensitivity-*' -RequireCaseSensitivity
 opam exec -- dune exec test/resilience_tests.exe -- --roots
 ```
 
 The [script](../test/windows_filesystem_tests.ps1) launches the production engine over IPC for each pair with its own temporary state. All junction targets are inside the test fixture and outside both replicas.
 
+The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. If enabling the [directory flag](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity) fails, these fixtures report a skip unless `-RequireCaseSensitivity` is set. Ordinary Windows cases run without this capability. The remote case uses the `resilience_tests.exe` shell shim from `dune build @all` to run the production server on pipes.
+
 - Change only the spelling of a directory and file. With default Windows matching, require no pending operations. Edit each side in turn and verify both local spellings and the new contents.
+- On NTFS, check default collision handling and use `ignorecase = false` to copy, edit, delete and rename case variants independently. Refuse an ordinary destination locally and over pipes. Check a missing destination and a nested flag change before Compare and after reviewing a copy or deletion. Verify archive bytes and retry after restoring the flag.
+- Reuse a staging directory with stale children interleaved among three ordinary names. Require the exact contents and a clean comparison. Separately refuse an incompatible staging flag or ambiguous staged siblings and retry after resolving the problem.
 - Use extended paths for names ending in a dot or space. Check that errors quote the offending path and that renaming allows a clean retry. Keep device names synthetic in [unit tests](../test/unit_tests.ml), including extensions, spaces before extensions, superscript port numbers, console handles and legal lookalikes.
 - Create both spellings of `café.txt` (NFC and NFD) or a pair of Deseret letters that fold together. Require both names and distinguishing Unicode values in Compare. Check that Sync skips the collision, still copies independent siblings and preserves previous history for a retry in both directions. Cover restricted paths, atomic directories and replacing a file with a directory.
 - After Compare, create the alternate spelling at the destination. Check both directions, the original bytes and retry. Verify first-copy root spelling, a type change on a decomposed name and an NFC filename whose decomposed spelling exceeds the [usual component length limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation).
@@ -135,16 +141,16 @@ The [script](../test/windows_filesystem_tests.ps1) launches the production engin
 
 The Windows-only `--roots` resilience cases move or replace a directory from a scan progress callback and substitute a peer directory after reviewing a deletion over pipes. They check untouched archive bytes and restart after restoration. These three cases also run under Dune on Windows.
 
-These tests cover changes between Compare and Sync. They do not rule out changes during a filesystem call sequence. A separate manual CLI probe with `ignorecase = false` on an ordinary case-insensitive Windows directory repeatedly failed to copy a case-only rename. Keep default matching on such volumes.
+These tests cover changes between Compare and Sync. They do not rule out changes during a filesystem call sequence.
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `5e7ada0` plus the filename changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `383a6c9` plus the directory case and staging changes in this revision.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 344 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All 29 resilience cases passed, including eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
-- All 35 Windows filesystem cases passed against the production engine, including 13 filename cases. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
+- All 31 resilience cases passed, including two interrupted directory retries, eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
+- All 47 Windows filesystem cases passed against the production engine with case sensitivity required. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
@@ -152,7 +158,7 @@ Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `5e7ada0` plus the fil
 
 ## Next regression
 
-Use disposable Windows directory pairs with verified case sensitivity on one or both sides. Test the default [case policy](../src/case.ml) and explicit `ignorecase = false`. Include two siblings differing only by case, case-only renames, nested directories and an ordinary case-insensitive destination. Verify that no copy or deletion can affect the wrong spelling and that resolving a collision allows a clean retry. Record any missing filesystem capability and keep the ordinary NTFS tests runnable without it.
+Create disposable Windows file and directory symlinks, including relative and dangling targets. Keep even the targets outside the replicas inside the fixture. Check default behavior, `links = false`, `links = true` and explicit `follow` rules in [Fileinfo](../src/fileinfo.ml) and [Fspath](../src/fspath.ml). Swap a reviewed path for a link before copying and deleting. Verify that unintended targets stay untouched, that errors identify the path and that restoration permits retry. Record whether the host can create symlinks.
 
 ## Deferred SSH verification
 

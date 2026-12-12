@@ -13,7 +13,7 @@
 
 Install the same veloUnison revision on both machines. The displayed `2.54.0-fork` version covers incompatible builds. Restart any long-running servers. For SSH, verify which executable the remote account starts. Set `servercmd` to the full remote path if upstream Unison is also installed.
 
-Sync protocol 4 requires the [Windows filename checks](USER_GUIDE.md#windows-folders) and protects the normalized destination during installation. Earlier receivers could overwrite a file created after comparison. Both ends must also stop on disk exhaustion.
+Sync protocol 5 requires the [Windows directory case checks](#windows-case-sensitivity), the [filename checks](USER_GUIDE.md#windows-folders) and protection of the normalized destination during installation. Both ends must also stop on disk exhaustion.
 
 For a named CLI profile, run `unison -ui text work -testserver` with your own profile name in place of `work`. This tests the connection without scanning or propagating. If you see `Incompatible remote server`, check both builds and the remote command. A login script printing to standard output can also spoil the greeting. Keep the existing archives. This upgrade retains format 25.
 
@@ -41,6 +41,16 @@ To roll back, stop the fork, preserve its state and review any changes to both f
 An older version's files normally have different names and remain untouched. A damaged file or a header for different roots at a current archive path stops comparison. Recovery also stops if a complete staged pair cannot be verified as one commit.
 
 Pause scheduled runs and preserve both replicas and their state directories, including `ar*` and `tm*` files. Verify the selected roots, aliases, state directories and engine versions on both ends. Avoid deleting a single archive or enabling `ignorearchives` to clear the error. Starting from scratch can turn an earlier deletion into a proposed copy.
+
+## Interrupted directory copies
+
+If an earlier development build resumed a directory copy after interruption, verify both replicas before applying any proposed deletions. A [cleanup regression](adr/0008-retire-ubase-stdlib-forks.md#directory-retry-ordering) could remove successful copies and record them as present. Preserve the originals and recover missing files from a verified copy. The new engine cannot determine whether a past deletion was intentional.
+
+## Windows case sensitivity
+
+If you used `ignorecase = false` with an ordinary Windows folder, pause automatic runs and back up both folders and their state. An earlier build could copy a directory containing `A.txt` and `a.txt`, keep just one file on the receiving side and propose deleting the other original on the next scan. Check for missing siblings and recover them before accepting any deletions.
+
+For exact matching, prepare case-sensitive folders, including any nested folders, on both sides. For ordinary folders, rename colliding files to distinct names and use default matching. A change in matching rules can invalidate the existing comparison history. Follow the [separate-state trial](#first-run-alongside-upstream) and review every direction before resuming. Keep the original archives.
 
 ## Windows directory identity
 

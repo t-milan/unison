@@ -49,3 +49,9 @@ Retire all four vendored modules and adopt OCaml 5 stdlib + `re`:
 - **Zero archive format break**: archive format remains v25 with identical serialized representation.
 - **Better OCaml 5 multicore readiness**: `re` is pure and thread/Domain-safe; `List.map` / `List.append` use TMC with half the allocation of `Safelist`'s `rev (rev_map)`.
 - **One minimal, pure-OCaml dependency added (`re`)**: already present in standard opam toolchains and installed in CI via `opam install dune re`.
+
+## Directory retry ordering
+
+The upstream `MyMap.fold` visited the right subtree first. Prepending each visited key produced an ascending list. With `Map.Make.fold`, the same code produced a descending list. The cleanup in [Files](../../src/files.ml) compared that list with an ascending directory listing and removed valid files when retrying an interrupted copy.
+
+Use `NameMap.to_seq` to send the successful children in ascending order. The receiver checks that each successful child has exactly one match before installing a reused directory. Keep the [interrupted tree tests](../TESTING.md#live-interruptions) when changing either side of this operation.

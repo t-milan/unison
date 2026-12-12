@@ -812,9 +812,17 @@ let checkReplicaRoot fspath =
       | None -> Hashtbl.find_opt (State.current ()).openedDirectories root
     in
     match windowsRootId fspath (getArchive root) expected with
-    | Some id when not (Proplist.mem rootIdKey props) ->
-        setArchivePropsLocal root (Proplist.add rootIdKey id props)
-    | _ -> ()
+    | Some id ->
+        Fileinfo.checkWindowsDirectoryCase fspath Path.empty;
+        if not (Proplist.mem rootIdKey props) then
+          setArchivePropsLocal root (Proplist.add rootIdKey id props)
+    | None when Prefs.read Case.caseInsensitiveMode = `False &&
+                not (Os.exists fspath Path.empty) ->
+        (* A first directory copy inherits the parent's case flag. Reject
+           an incompatible parent before creating a staging directory. *)
+        let parent, _ = Fspath.findWorkingDir fspath Path.empty in
+        Fileinfo.checkWindowsDirectoryCase parent Path.empty
+    | None -> ()
   end
 
 let checkRootOnHost =
