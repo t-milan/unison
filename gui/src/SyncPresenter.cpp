@@ -370,6 +370,14 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
     if (state_ != BusyState::Idle || name.empty()) return;
     for (const auto& cfg : configs_) {
         if (cfg.name == name) {
+            if (!cfg.guiCompatible) {
+                view_.setConfigurations(configs_, activeConfig_);
+                view_.showError("CLI-only profile",
+                    "The desktop app cannot safely load '" + cfg.name +
+                    "'. Use the CLI to run this profile with all its settings. "
+                    "If the engine is older, update it together with the GUI.");
+                return;
+            }
             invalidateComparison();
             activeConfig_ = cfg.name;
             activeLabel_  = cfg.label;
@@ -427,6 +435,7 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
         return;
     }
     ProfileInfo prof;
+    prof.guiCompatible = true;
     prof.name     = name;
     prof.label    = label;
     prof.settings = settings_;
@@ -445,11 +454,12 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
         [this](const std::string&, const std::string& msg) { view_.showError("Save Configuration Failed", msg); });
 }
 
-void SyncPresenter::persistActiveConfigQuietly() {
+void SyncPresenter::saveFilterChanges() {
     if (activeConfig_.empty()) return;
     auto vp = validPairs();
     if (vp.empty()) return;
     ProfileInfo prof;
+    prof.guiCompatible = true;
     prof.name     = activeConfig_;
     prof.label    = activeLabel_;
     prof.settings = settings_;
@@ -466,7 +476,9 @@ void SyncPresenter::persistActiveConfigQuietly() {
             }
             view_.setConfigurations(configs_, activeConfig_);
         },
-        nullptr);
+        [this](const std::string&, const std::string& message) {
+            view_.showError("Filter not saved", "The exclusion applies to this session only. " + message);
+        });
 }
 
 void SyncPresenter::deleteCurrentConfig() {
@@ -988,13 +1000,8 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
                 rebuildAll();
             }
             view_.setSettings(settings_);
-            std::string savedNote;
-            if (!activeConfig_.empty()) {
-                persistActiveConfigQuietly();
-                savedNote = " (saved to '" + activeConfig_ + "')";
-            } else {
-                savedNote = " (active for session)";
-            }
+            if (!activeConfig_.empty()) saveFilterChanges();
+            const std::string savedNote = activeConfig_.empty() ? " (active for session)" : "";
             if (singleActivePair) {
                 view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote + " — " +
                                     formatSummaryBanner());

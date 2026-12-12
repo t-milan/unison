@@ -267,6 +267,7 @@ struct ProfileInfo {
     std::vector<std::string> roots;
     std::vector<FolderPair> pairs;
     SyncSettings settings;
+    bool guiCompatible = false;
 };
 
 struct OpenProfileResult {

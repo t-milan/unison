@@ -126,6 +126,7 @@ int main() {
     velo::Window& win = view.window();
 
     ProfileInfo job;
+    job.guiCompatible = true;
     job.name  = "work";
     job.label = "Work Docs";
     job.pairs = {{"C:/Left", "C:/Right"}};

@@ -68,8 +68,9 @@ val checkNoUpdates :
 (* Turn off fastcheck for the given file on the next sync. *)
 val markPossiblyUpdated : Fspath.t -> Path.local -> unit
 
-(* Save to disk the archive updates *)
-val commitUpdates : unit -> unit
+(* Checkpoints during reconciliation must keep the scan locks until the
+   final commit or explicit close. Failed commits still release locks. *)
+val commitUpdates : ?keepLocks:bool -> unit -> unit
 
 (* In the user interface, it's helpful to know whether unison was started
    with no archives.  (Then we can display file status as 'unknown' rather

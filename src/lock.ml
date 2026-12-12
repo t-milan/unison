@@ -62,8 +62,9 @@ let release name =
   | None -> ()
   | Some fd ->
       Hashtbl.remove held name;
-      (try Unix.close fd with Unix.Unix_error _ -> ());
-      (try System.unlink name with Unix.Unix_error _ -> ())
+      (* Keep the inode stable. Another process can acquire it as soon as we
+         close, and unlinking it would let a third process lock a new file. *)
+      (try Unix.close fd with Unix.Unix_error _ -> ())
 
 let is_locked name =
   Util.convertUnixErrorsToTransient

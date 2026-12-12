@@ -282,17 +282,27 @@ int main() {
     // 1. Startup loads saved configurations
     ProfileInfo saved;
     saved.name  = "work";
+    saved.guiCompatible = true;
     saved.label = "Work Docs";
     saved.pairs = {{"C:/Left", "C:/Right"}};
     engine.profiles.push_back(saved);
+    ProfileInfo restricted = saved;
+    restricted.name = "restricted";
+    restricted.guiCompatible = false;
+    engine.profiles.push_back(restricted);
 
     std::string err;
     check("initialize succeeds", presenter.initialize(err));
     engine.emitReady();
     check("ready updated title", view.title == "Unison 2.54.0-fork");
     check("ready populated archive directory", view.archiveDir == "C:/tmp/unison");
-    check("saved configurations listed", view.configs.size() == 1 && view.configs[0].name == "work");
+    check("saved configurations listed", view.configs.size() == 2 && view.configs[0].name == "work");
     check("compare initially disabled with empty paths", !view.caps.canCompare);
+    view.onSelectConfig("restricted", true);
+    check("CLI-only profile cannot be run as unrestricted roots",
+          !view.caps.canCompare && engine.scanCalls == 0 && view.activeConfig.empty() &&
+          view.lastError.find("CLI") != std::string::npos);
+    view.lastError.clear();
 
     // 2. Selecting config populates folder pair & enables Compare
     view.onSelectConfig("work", false);

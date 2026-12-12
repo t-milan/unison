@@ -415,6 +415,10 @@ let summary_to_json (s : Uicommon.Session.item_summary) =
 
 let parse_extra_profile_metadata name =
   let filename = Prefs.profilePathname name in
+  (* The GUI reconstructs prefs from this subset. Reject the entire profile
+     if doing so would silently change the scope or direction of a sync. *)
+  let compatible = ref true and roots = ref 0 in
+  let unsupported () = compatible := false in
   let extra_pairs = ref [] in
   let ignores = ref [] in
   let ignore_nots = ref [] in
@@ -437,10 +441,11 @@ let parse_extra_profile_metadata name =
         | Some n, (("none" | "bytes" | "kb" | "mb" | "gb") as unit) when n >= 0L ->
             val_ref := n;
             unit_ref := unit
-        | _ -> ())
-    | _ -> ()
+        | _ -> unsupported ())
+    | _ -> unsupported ()
   in
   (try
+     if (System.lstat filename).Unix.LargeFile.st_kind <> Unix.S_REG then unsupported ();
      let ic = System.open_in_bin filename in
      Fun.protect
        ~finally:(fun () -> close_in_noerr ic)
@@ -467,9 +472,10 @@ let parse_extra_profile_metadata name =
                      String.trim
                        (String.sub rest (sep + 1) (String.length rest - sep - 1))
                    in
-                   if l <> "" && r <> "" then
+                   if l <> "" && r <> "" && not (String.contains r '|') then
                      extra_pairs := (l, r) :: !extra_pairs
-               | None -> ()
+                   else unsupported ()
+               | None -> unsupported ()
              end else if Util.startswith line mode_prefix then begin
                let m =
                  String.lowercase_ascii
@@ -480,7 +486,7 @@ let parse_extra_profile_metadata name =
                match m with
                | "two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right" ->
                    sync_mode := m
-               | _ -> ()
+               | _ -> unsupported ()
              end else if Util.startswith line minsz_prefix then begin
                let rest =
                  String.sub line (String.length minsz_prefix)
@@ -508,11 +514,12 @@ let parse_extra_profile_metadata name =
                         | d :: _ -> (
                             match int_of_string_opt d with
                             | Some n when n > 0 -> time_span_days := n
-                            | _ -> ())
+                            | _ -> unsupported ())
                         | [] -> ())
-                   | _ -> ())
-               | [] -> ()
-             end else if not (Util.startswith line "#") then begin
+                   | _ -> unsupported ())
+               | [] -> unsupported ()
+             end else if Util.startswith line "# unison-gui-" then unsupported ()
+             else if line <> "" && not (Util.startswith line "#") then begin
                match String.index_opt line '=' with
                | Some eq ->
                    let k = String.lowercase_ascii (String.trim (String.sub line 0 eq)) in
@@ -520,23 +527,29 @@ let parse_extra_profile_metadata name =
                      String.trim
                        (String.sub line (eq + 1) (String.length line - eq - 1))
                    in
-                   if k = "ignore" && v <> "" then ignores := v :: !ignores
-                   else if k = "ignorenot" && v <> "" then ignore_nots := v :: !ignore_nots
-                   else if k = "confirmbigdel" then
-                     confirm_big := String.lowercase_ascii v <> "false"
-                   else if k = "confirmmerge" then
-                     confirm_merge := String.lowercase_ascii v = "true"
-                   else if k = "auto" then
-                     auto_pref := String.lowercase_ascii v = "true"
-                   else if k = "times" then
-                     sync_times := String.lowercase_ascii v = "true"
-                   else if k = "ignorearchives" then
-                     ignore_archives := String.lowercase_ascii v = "true"
-               | None -> ()
+                   let boolean dest =
+                     match bool_of_string_opt (String.lowercase_ascii v) with
+                     | Some b -> dest := b
+                     | None -> unsupported ()
+                   in
+                   (match k with
+                    | "root" when v <> "" -> incr roots
+                    | "label" -> ()
+                    | "ignore" when v <> "" -> ignores := v :: !ignores
+                    | "ignorenot" when v <> "" -> ignore_nots := v :: !ignore_nots
+                    | "confirmbigdel" -> boolean confirm_big
+                    | "confirmmerge" -> boolean confirm_merge
+                    | "auto" -> boolean auto_pref
+                    | "times" -> boolean sync_times
+                    | "ignorearchives" -> boolean ignore_archives
+                    | _ -> unsupported ())
+               | None -> unsupported ()
              end
            done
          with End_of_file -> ())
-   with _ -> ());
+   with Sys_error _ | Unix.Unix_error _ -> unsupported ());
+  let gui_compatible = !compatible && !roots = 2 && List.length !extra_pairs < 8 in
+  gui_compatible,
   ( List.rev !extra_pairs,
     List.rev !ignores,
     List.rev !ignore_nots,
@@ -554,7 +567,7 @@ let parse_extra_profile_metadata name =
     !time_span_days )
 
 let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
-  let ( extra_pairs,
+  let gui_compatible, ( extra_pairs,
         ignores,
         ignore_nots,
         confirm_big,
@@ -586,6 +599,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
   Json.Object
     [
       ("name", Json.string name);
+      ("gui_compatible", Json.bool gui_compatible);
       ("label", Json.opt Json.string info.label);
       ("key", Json.opt Json.string info.key);
       ("roots", Json.Array (List.map Json.string info.roots));
@@ -627,6 +641,12 @@ let contains_newline s =
 
 (* ---------------- Session State ---------------- *)
 
+type scan_file_filter = {
+  min_size : int64 option;
+  max_size : int64 option;
+  min_mtime : float option;
+}
+
 type session_state =
   | Idle
   | Open of { profile : string option; ctx : Context.t }
@@ -634,6 +654,7 @@ type session_state =
       profile : string option;
       ctx : Context.t;
       mutable items : Common.reconItem array;
+      filter : scan_file_filter;
       dangerous_paths : Path.t list;
     }
 
@@ -890,6 +911,39 @@ let handle_list_profiles () =
   Json.Object
     [("profiles", Json.Array (List.map profile_info_to_json sorted))]
 
+(* Recheck on disk even for automatic saves. A listing can predate manual
+   edits. Keep the old file intact until the replacement is flushed. *)
+let write_profile name overwrite write =
+  Os.createUnisonDir ();
+  let filename = Prefs.profilePathname name in
+  if filename <> Util.fileInUnisonDir (name ^ ".prf") then
+    rpc_err "invalid_params" "Name conflicts with an existing file in the Unison directory";
+  let check_existing () =
+    match System.lstat filename with
+    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+    | _ when not overwrite -> rpc_err "invalid_params" ("Profile already exists: " ^ name)
+    | st ->
+        if st.Unix.LargeFile.st_kind <> Unix.S_REG
+           || not (fst (parse_extra_profile_metadata name)) then
+          rpc_err "invalid_params"
+            ("Cannot replace CLI-only profile '" ^ name ^ "'. Save under a different name.")
+  in
+  check_existing ();
+  let temp, ch = Filename.open_temp_file ~temp_dir:Util.unisonDir
+    ~mode:[Open_binary] ~perms:0o600 ".#profile-" ".tmp" in
+  try
+    write ch;
+    flush ch;
+    System.fsync_out_channel ch;
+    close_out ch;
+    check_existing ();
+    System.rename temp filename;
+    System.fsync_dir Util.unisonDir
+  with e ->
+    close_out_noerr ch;
+    (try System.unlink temp with Unix.Unix_error _ -> ());
+    raise e
+
 let handle_create_profile params =
   let name = req_string params "name" in
   let root1 = req_string params "root1" in
@@ -905,28 +959,18 @@ let handle_create_profile params =
    | Some l when contains_newline l ->
        rpc_err "invalid_params" "Label must be a single line"
    | _ -> ());
-  Os.createUnisonDir ();
-  let filename = Prefs.profilePathname name in
-  if System.file_exists filename && not overwrite then
-    rpc_err "invalid_params" ("Profile already exists: " ^ name);
-  let ch =
-    System.open_out_gen [Open_wronly; Open_creat; Open_trunc] 0o600 filename
-  in
-  Fun.protect
-    ~finally:(fun () -> close_out_noerr ch)
-    (fun () ->
+  write_profile name overwrite (fun ch ->
       output_string ch "# Unison preferences file\n";
       (match label with
        | Some l when String.trim l <> "" ->
            Printf.fprintf ch "label = %s\n" l
        | _ -> ());
       Printf.fprintf ch "root = %s\n" root1;
-      Printf.fprintf ch "root = %s\n" root2;
-      flush ch;
-      System.fsync_out_channel ch);
+      Printf.fprintf ch "root = %s\n" root2);
   Json.Object
     [
       ("name", Json.string name);
+      ("gui_compatible", Json.bool true);
       ("label", Json.opt Json.string label);
       ("key", Json.Null);
       ("roots", Json.Array [Json.string root1; Json.string root2]);
@@ -1004,18 +1048,12 @@ let handle_save_profile params =
     | Some n when n > 0L -> Int64.to_int n
     | _ -> 7
   in
-  Os.createUnisonDir ();
-  let filename = Prefs.profilePathname name in
-  if System.file_exists filename && not overwrite then
-    rpc_err "invalid_params" ("Profile already exists: " ^ name);
   let primary_l, primary_r = List.hd pairs in
   let extra_pairs = List.tl pairs in
-  let ch =
-    System.open_out_gen [Open_wronly; Open_creat; Open_trunc] 0o600 filename
-  in
-  Fun.protect
-    ~finally:(fun () -> close_out_noerr ch)
-    (fun () ->
+  if List.length pairs > 8 then rpc_err "invalid_params" "At most eight folder pairs are supported";
+  if List.exists (fun (l, r) -> String.contains l '|' || String.contains r '|') extra_pairs then
+    rpc_err "invalid_params" "Additional folder pair paths cannot contain '|'";
+  write_profile name overwrite (fun ch ->
       output_string ch "# Unison preferences file\n";
       (match label with
        | Some l when String.trim l <> "" -> Printf.fprintf ch "label = %s\n" l
@@ -1045,9 +1083,7 @@ let handle_save_profile params =
       if confirm_merge then output_string ch "confirmmerge = true\n";
       if auto_pref then output_string ch "auto = true\n";
       Printf.fprintf ch "times = %b\n" sync_times;
-      if ignore_archives then output_string ch "ignorearchives = true\n";
-      flush ch;
-      System.fsync_out_channel ch);
+      if ignore_archives then output_string ch "ignorearchives = true\n");
   let pairs_json =
     List.map
       (fun (l, r) ->
@@ -1057,6 +1093,7 @@ let handle_save_profile params =
   Json.Object
     [
       ("name", Json.string name);
+      ("gui_compatible", Json.bool true);
       ("label", Json.opt Json.string label);
       ("key", Json.Null);
       ("roots", Json.Array [Json.string primary_l; Json.string primary_r]);
@@ -1170,14 +1207,7 @@ let handle_close_profile () =
   close_sessions ();
   Json.Object [("closed", Json.bool true)]
 
-type scan_file_filter = {
-  min_size : int64 option;
-  max_size : int64 option;
-  min_mtime : float option;
-}
-
 let empty_scan_filter = { min_size = None; max_size = None; min_mtime = None }
-let current_scan_filter : scan_file_filter ref = ref empty_scan_filter
 
 let filter_is_active f =
   f.min_size <> None || f.max_size <> None || f.min_mtime <> None
@@ -1236,8 +1266,7 @@ let apply_scan_filter_to_items f items =
             else Some ri)
       items
 
-let collect_equal_items items_arr =
-  let flt = !current_scan_filter in
+let collect_equal_items flt items_arr =
   let diff_paths = Hashtbl.create (max 16 (Array.length items_arr * 2)) in
   Array.iter
     (fun ri ->
@@ -1323,7 +1352,6 @@ let handle_scan params =
       min_mtime = opt_float params "min_mtime";
     }
   in
-  current_scan_filter := scan_flt;
   let last_emit = ref 0. in
   let on_status path =
     poll_abort_during_op "scan" ();
@@ -1368,7 +1396,7 @@ let handle_scan params =
   | Ok res ->
       let filtered_items = apply_scan_filter_to_items scan_flt res.items in
       let items_arr = Array.of_list filtered_items in
-      let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
+      let equal_json, equal_count, equal_bytes = collect_equal_items scan_flt items_arr in
       if Array.length items_arr = 0 then begin
         Uicommon.Session.unlock_archives ();
         current_state := Open { profile; ctx }
@@ -1379,6 +1407,7 @@ let handle_scan params =
               profile;
               ctx;
               items = items_arr;
+              filter = scan_flt;
               dangerous_paths = res.dangerous_paths;
             };
       let items_json, summary_json = items_and_summary_json items_arr in
@@ -1506,7 +1535,7 @@ let handle_ignore params =
          | Idle -> ());
         false
   in
-  let items_arr =
+  let items_arr, filter =
     match !current_state with
     | Scanned s ->
         let remaining =
@@ -1517,10 +1546,14 @@ let handle_ignore params =
             (Array.to_list s.items)
         in
         s.items <- Array.of_list remaining;
-        s.items
-    | Open _ | Idle -> [||]
+        if remaining = [] then begin
+          Uicommon.Session.unlock_archives ();
+          current_state := Open { profile = s.profile; ctx = s.ctx }
+        end;
+        s.items, s.filter
+    | Open _ | Idle -> [||], empty_scan_filter
   in
-  let equal_json, equal_count, equal_bytes = collect_equal_items items_arr in
+  let equal_json, equal_count, equal_bytes = collect_equal_items filter items_arr in
   let items_json, summary_json = items_and_summary_json items_arr in
   Json.Object
     [

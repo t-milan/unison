@@ -705,6 +705,7 @@ let test_lock_fsync_fpcache () =
     Lock.release lk;
     check "Lock.is_held_by_self false after release" (not (Lock.is_held_by_self lk));
     check "Lock.is_locked false after release" (not (Lock.is_locked lk));
+    check "release keeps a stable advisory lock path" (Sys.file_exists lk);
     check "Lock re-acquire succeeds" (Lock.acquire lk);
     Lock.release lk;
 

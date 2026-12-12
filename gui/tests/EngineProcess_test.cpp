@@ -170,6 +170,19 @@ int main(int argc, char* argv[]) {
     check("EngineProcess::start succeeds", engine.start(startErr));
     check("received ready event", ui.waitUntil([&] { return gotReady; }) && protoVer == 1);
 
+    const auto roots = "root = " + root1.string() + "\nroot = " + root2.string() + "\n";
+    writeFile(unisonHome / "simple.prf", roots);
+    writeFile(unisonHome / "restricted.prf", roots + "path = hello.txt\n");
+    bool listed = false, simple = false, restricted = false;
+    engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
+        for (const auto& profile : profiles) {
+            if (profile.name == "simple") simple = profile.guiCompatible;
+            if (profile.name == "restricted") restricted = !profile.guiCompatible;
+        }
+        listed = true;
+    }, nullptr);
+    check("profile compatibility reaches the GUI", ui.waitUntil([&] { return listed; }) && simple && restricted);
+
     // Open ad-hoc roots
     bool opened = false;
     engine.openRoots(

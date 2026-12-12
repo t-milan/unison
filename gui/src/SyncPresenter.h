@@ -40,7 +40,7 @@ private:
     void selectConfig(const std::string& name, bool andCompare);
     void saveCurrentConfig();
     void saveConfigAs(const std::string& name, const std::string& label);
-    void persistActiveConfigQuietly();
+    void saveFilterChanges();
     void deleteCurrentConfig();
 
     void addFolderPair();

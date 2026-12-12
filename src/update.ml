@@ -1174,25 +1174,22 @@ let () = at_exit releaseHeldLocks
    these are not reliably run in all cases (as they are Lwt-based and may
    be stopped/collected before getting a chance to run; also restricted when
    there is no more communication between client and server). *)
-let lockResourceAcquire, lockResourceRelease =
-  let acquire reg_f name =
-    if Lock.acquire name then begin
-      ignore (reg_f name);
-      Hashtbl.add (State.current ()).heldLocks name true;
-      true
-    end else
-      false
-  in
-  let release name =
-    Hashtbl.remove (State.current ()).heldLocks name;
+(* Connection cleanup must only release locks owned by this context. A
+   process-wide resource registry would include other parked comparisons. *)
+let () = Remote.at_conn_close releaseHeldLocks
+
+let acquireLock name =
+  if Lock.acquire name then begin
+    Hashtbl.replace (State.current ()).heldLocks name true;
+    true
+  end else false
+
+let releaseLock name =
+  let held = (State.current ()).heldLocks in
+  if Hashtbl.mem held name then begin
+    Hashtbl.remove held name;
     Lock.release name
-  in
-  let res = Remote.resourceWithConnCleanup release release in
-  acquire res.register, res.release
-
-let acquireLock name = lockResourceAcquire name
-
-let releaseLock name = lockResourceRelease name
+  end
 
 let lockArchiveLocal fspath =
   let (lockFilename, _) = archiveName fspath Lock in
@@ -1200,7 +1197,7 @@ let lockArchiveLocal fspath =
   if acquireLock lockFile then
     None
   else
-    Some (Printf.sprintf "The file %s on host %s should be deleted"
+    Some (Printf.sprintf "Archive lock in use: %s on host %s"
             lockFile (Os.myCanonicalHostName ()))
 
 let lockArchiveOnRoot: Common.root -> unit -> string option Lwt.t =
@@ -1219,24 +1216,10 @@ let unlockArchiveOnRoot: Common.root -> unit -> unit Lwt.t =
 let ignorelocks =
   Prefs.createBool "ignorelocks" false
     ~category:(`Advanced `General)
-    "ignore locks left over from previous run (dangerous!)"
-    ("When this preference is set, Unison will ignore any lock files "
-     ^ "that may have been left over from a previous run of Unison that "
-     ^ "was interrupted while reading or writing archive files; by default, "
-     ^ "when Unison sees these lock files it will stop and request manual "
-     ^ "intervention.  This "
-     ^ "option should be set only if you are {\\em positive} that no other "
-     ^ "instance of Unison might be concurrently accessing the same archive "
-     ^ "files (e.g., because there was only one instance of unison running "
-     ^ "and it has just crashed or you have just killed it).  It is probably "
-     ^ "not a good idea to set this option in a profile: it is intended for "
-     ^ "command-line use.")
-
-let () =
-  Remote.at_conn_close
-    (fun () ->
-       let st = State.current () in
-       if Hashtbl.length st.heldLocks = 0 then st.locked <- false)
+    "ignore active archive locks (dangerous!)"
+    ("Bypassing active archive locks can corrupt synchronization state. "
+     ^ "The operating system releases locks on exit. Unlocked files left "
+     ^ "on disk are reused automatically.")
 
 let lockArchives () =
   let st = State.current () in
@@ -1260,7 +1243,7 @@ let lockArchives () =
             (["Warning: the archives are locked by another running instance of "
               ^ Uutil.myName ^ "."]
              @ whatToDo @
-              ["Wait for the other instance to finish, or pass -ignorelocks if you are certain no other instance is running."]))))
+              ["Finish or close the other comparison before retrying."]))))
     end else begin
       st.locked <- true;
       Lwt.return ()
@@ -2889,12 +2872,13 @@ let isArchiveDirtyOnRoot =
 (* To really commit, first prepare (write to scratch arch.), then make sure
    the checksum on all archives are equal, finally flip scratch to main.  In
    the event of checksum mismatch, dump archives on all roots and fail *)
-let commitUpdates () =
+let commitUpdates ?(keepLocks=false) () =
+  let finish () = if keepLocks then Lwt.return () else unlockArchives () in
   Lwt_main.run
     (Globals.allRootsMap (fun r -> isArchiveDirtyOnRoot r ()) >>= fun dirties ->
      if foundArchives () && List.for_all not dirties then begin
        debug (fun () -> Util.msg "Archives unchanged; skipping commit\n");
-       unlockArchives ()
+       finish ()
      end else begin
      debug (fun() -> Util.msg "Updating archives\n");
      lockArchives () >>= (fun () ->
@@ -2939,7 +2923,7 @@ let commitUpdates () =
                    ))))
           end))
        (fun _ -> unlockArchives ()) >>= (fun () ->
-     unlockArchives ()))
+     finish ()))
      end)
 
 (*****************************************************************************)

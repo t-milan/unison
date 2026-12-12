@@ -1447,7 +1447,7 @@ module Session = struct
       Recon.reconcileAll ~allowPartial:true updates
     in
     let found_archives = Update.foundArchives () in
-    if not found_archives then Update.commitUpdates ();
+    if not found_archives then Update.commitUpdates ~keepLocks:(items <> []) ();
     if items = [] && found_archives && Prefs.read repeat = `NoRepeat then
       Update.commitUpdates ();
     { items; any_equal_updates; dangerous_paths; found_archives }

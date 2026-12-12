@@ -42,7 +42,11 @@ target_link_libraries(unison-gui PRIVATE unison_gui_view)
 velo_copy_runtime_dlls(unison-gui)
 add_custom_command(TARGET unison-gui POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison-gui>/icons
+        ${CMAKE_CURRENT_SOURCE_DIR}/icons $<TARGET_FILE_DIR:unison-gui>/icons)
+
+# Engine-only changes do not relink the GUI. Refresh the portable bundle too.
+add_custom_target(unison_engine_bundle ALL
+    DEPENDS unison-gui
     COMMAND ${CMAKE_COMMAND}
         -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/../_build/default/src/linktext${CMAKE_EXECUTABLE_SUFFIX}
         -DDST=$<TARGET_FILE_DIR:unison-gui>/unison${CMAKE_EXECUTABLE_SUFFIX}
@@ -88,5 +92,6 @@ if(UNISON_GUI_BUILD_TESTS)
     if(MINGW)
         target_compile_options(unison_engine_ipc_tests PRIVATE -Wall -Wextra)
     endif()
-    add_test(NAME unison_engine_ipc_tests COMMAND unison_engine_ipc_tests)
+    add_test(NAME unison_engine_ipc_tests COMMAND unison_engine_ipc_tests
+        --engine ${CMAKE_CURRENT_SOURCE_DIR}/../_build/default/src/linktext.exe)
 endif()

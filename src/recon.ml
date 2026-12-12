@@ -862,7 +862,7 @@ let reconcileList allowPartial
   let equals = Tree.finish equals in
   Update.markEqual equals;
   (* Commit archive updates done up to now *)
-  if !archiveUpdated then Update.commitUpdates ();
+  if !archiveUpdated then Update.commitUpdates ~keepLocks:true ();
   let result =
     Tree.flatten unequals (Path.empty, Path.empty)
       (fun (p1, p2) (nm1, nm2) -> (Path.child p1 nm1, Path.child p2 nm2)) [] in

@@ -174,6 +174,70 @@ let expect_err label expected_code resp =
         (Json.to_string resp);
       incr failed
 
+(* Recreate observable commit boundaries using two real archive generations.
+   Each scan runs in a new process, so recovery cannot use cached archives.
+   A file only on the left is a creation with the old generation and a
+   deletion with the new one. Never propagate these proposed actions. *)
+let test_archive_recovery unison_bin tmp =
+  let dir name =
+    let p = Filename.concat tmp name in
+    Unix.mkdir p 0o700;
+    p
+  in
+  let home = dir "recovery_home" and left = dir "recovery_left" and right = dir "recovery_right" in
+  let scan () =
+    let c = spawn_ipc unison_bin home in
+    Fun.protect ~finally:(fun () ->
+      close_out_noerr c.oc;
+      close_in_noerr c.ic;
+      check "recovery engine exits cleanly" (snd (Unix.waitpid [] c.pid) = Unix.WEXITED 0))
+      (fun () ->
+        ignore (call_with_prompt_handler c "open_profile"
+          (Json.Object ["root1", Json.string left; "root2", Json.string right])
+          |> expect_ok "open recovery pair");
+        call_with_prompt_handler c "scan" (Json.Object []) |> expect_ok "recovery scan")
+  in
+  let file root = Filename.concat root "marker.txt" in
+  ignore (scan ());
+  let names = Sys.readdir home |> Array.to_list |> List.filter (fun n -> Util.startswith n "ar") in
+  check "one archive per recovery root" (List.length names = 2);
+  let archive name = Filename.concat home name in
+  let staged name = archive ("tm" ^ String.sub name 2 (String.length name - 2)) in
+  let snapshot () = List.map (fun name -> read_text (archive name)) names in
+  let old = snapshot () in
+  List.iter (fun root -> write_text (file root) "marker") [left; right];
+  ignore (scan ());
+  let fresh = snapshot () in
+  Unix.unlink (file right);
+  let scenario label installed pending expect_new =
+    List.iteri (fun i name ->
+      let main = archive name in
+      if installed < 0 then Unix.unlink main
+      else write_text main (List.nth (if i < installed then fresh else old) i);
+      if i < pending then write_text (staged name) (List.nth fresh i)) names;
+    for attempt = 1 to 2 do
+      let result = scan () in
+      check (Printf.sprintf "%s, restart %d" label attempt)
+        (Json.member "found_archives" result = Some (Json.Bool true) &&
+         match Json.member "items" result with
+         | Some (Json.Array [item]) ->
+             Json.member "path" item = Some (Json.String "marker.txt") &&
+             Json.member "direction" item = Some (Json.String
+               (if expect_new then "right_to_left" else "left_to_right"))
+         | _ -> false);
+      check (label ^ " cleans up staged archives")
+        (List.for_all (fun n -> not (Sys.file_exists (staged n) ||
+          Sys.file_exists (archive n ^ ".install"))) names);
+      check (label ^ " leaves both replicas untouched")
+        (read_text (file left) = "marker" && not (Sys.file_exists (file right)))
+    done
+  in
+  scenario "incomplete preparation" 0 1 false;
+  scenario "complete preparation" 0 2 true;
+  scenario "one main installed" 1 2 true;
+  scenario "interrupted cleanup" 2 1 true;
+  scenario "first commit without main archives" (-1) 2 true
+
 let () =
   Random.self_init ();
   if Array.length Sys.argv < 2 then begin
@@ -191,6 +255,7 @@ let () =
   Fun.protect
     ~finally:(fun () -> try rm_rf tmp with _ -> ())
     (fun () ->
+      test_archive_recovery unison_bin tmp;
       let c = spawn_ipc unison_bin unison_dir in
 
       (* 1. Expect startup ready event *)
@@ -239,6 +304,36 @@ let () =
         |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
       in
       check "list_profiles contains 'work'" (List.length profiles = 1);
+      check "simple profiles are editable in the GUI"
+        (Json.member "gui_compatible" (List.hd profiles) = Some (Json.Bool true));
+
+      (* Saving via either IPC entry point must never discard a CLI restriction,
+         even if the caller sends overwrite=true or the file changed after listing. *)
+      let restricted = Filename.concat unison_dir "restricted.prf" in
+      let restricted_params = Json.Object [
+        "name", Json.string "restricted"; "root1", Json.string root1;
+        "root2", Json.string root2; "overwrite", Json.bool true] in
+      List.iter (fun directive ->
+        let original = Printf.sprintf "root = %s\nroot = %s\n%s\n" root1 root2 directive in
+        write_text restricted original;
+        let list = call_with_prompt_handler c "list_profiles" (Json.Object [])
+          |> expect_ok "list restricted profile" in
+        let entry = Json.member "profiles" list |> Option.get |> Json.as_list |> Option.get
+          |> List.find (fun p -> Json.member "name" p = Some (Json.String "restricted")) in
+        check ("CLI-only directive: " ^ directive)
+          (Json.member "gui_compatible" entry = Some (Json.Bool false));
+        List.iter (fun meth ->
+          expect_err ("protect restricted profile: " ^ meth) "invalid_params"
+            (call_with_prompt_handler c meth restricted_params);
+          check "protected profile is byte-identical" (read_text restricted = original))
+          ["save_profile"; "create_profile"])
+        ["path = inside.txt"; "nodeletion = " ^ root2; "include? optional"];
+      Unix.unlink restricted;
+      ignore (call_with_prompt_handler c "save_profile" restricted_params |> expect_ok "create GUI profile");
+      ignore (call_with_prompt_handler c "save_profile" restricted_params |> expect_ok "replace GUI profile");
+      check "successful replacements leave no staging files"
+        (not (Array.exists (fun n -> Util.startswith n ".#profile-") (Sys.readdir unison_dir)));
+      Unix.unlink restricted;
 
       (* 4. Seed files in both roots *)
       write_text (Filename.concat root1 "only_left.txt") "hello from left\n";
@@ -599,7 +694,7 @@ let () =
         Sys.readdir unison_dir |> Array.to_list
         |> List.filter (fun f -> String.length f >= 2 && String.sub f 0 2 = "ar")
       in
-      check "v24 BLAKE3 archive files exist on disk" (arch_files <> []);
+      check "BLAKE3 archive files exist on disk" (arch_files <> []);
       (match arch_files with
        | first_ar :: _ ->
            let ar_path = Filename.concat unison_dir first_ar in
@@ -656,21 +751,69 @@ let () =
         ignore (request "scan" []);
         left, right
       in
-      let _, first_right = open_pair 0 in
+      let first_left, first_right = open_pair 0 in
       ignore (request "set_direction"
         ["indices", Json.Array [Json.int 0]; "direction", Json.string "skip"]);
       let _, second_right = open_pair 1 in
+      let other = spawn_ipc unison_bin unison_dir in
+      let compete () =
+        ignore (call_with_prompt_handler other "open_profile"
+          (Json.Object ["root1", Json.string first_left; "root2", Json.string first_right])
+          |> expect_ok "open competing pair");
+        let response = call_with_prompt_handler other "scan" (Json.Object []) in
+        ignore (call_with_prompt_handler other "close_profile" (Json.Object [])
+          |> expect_ok "close competing pair");
+        response
+      in
+      let expect_locked label =
+        let response = compete () in
+        expect_err label "fatal" response;
+        let message = Option.bind (Json.member "error" response) (Json.member "message") in
+        check (label ^ " reports lock contention")
+          (match message with Some (Json.String s) -> Util.startswith s "Warning: the archives are locked" | _ -> false)
+      in
+      expect_locked "first comparison retains its locks while parked";
       write_text (Filename.concat second_right "file.txt") "created after Compare";
       ignore (request "select_session" ["session", Json.int 0]);
       ignore (request "sync" []);
       check "retained skip decision survives switching pairs"
         (not (Sys.file_exists (Filename.concat first_right "file.txt")));
+      ignore (compete () |> expect_ok "sync releases first comparison locks");
       ignore (request "select_session" ["session", Json.int 1]);
       let stale = request "sync" [] in
       check "retained scan reports changed destination"
         (match Json.member "failed" stale with Some (Json.Array (_ :: _)) -> true | _ -> false);
       check "changed destination survives retained sync"
         (read_text (Filename.concat second_right "file.txt") = "created after Compare");
+
+      (* Reconciliation itself checkpoints identical changes before review. *)
+      List.iter (fun root -> write_text (Filename.concat root "equal.txt") "same")
+        [first_left; first_right];
+      ignore (request "open_profile" ["root1", Json.string first_left; "root2", Json.string first_right]);
+      let mixed = request "scan" [] in
+      check "mixed scan includes equal updates" (Json.member "any_equal_updates" mixed = Some (Json.Bool true));
+      expect_locked "equal update checkpoint retains pending comparison locks";
+      ignore (request "close_profile" []);
+      ignore (compete () |> expect_ok "close releases pending comparison locks");
+      ignore (request "open_profile" ["session", Json.int 0;
+        "root1", Json.string first_left; "root2", Json.string first_right]);
+      ignore (request "scan" ["min_size_bytes", Json.int 6]);
+      (* Closing an empty pair triggers connection cleanup in that context. *)
+      let empty_left = Filename.concat tmp "empty_left" and empty_right = Filename.concat tmp "empty_right" in
+      Unix.mkdir empty_left 0o700;
+      Unix.mkdir empty_right 0o700;
+      ignore (request "open_profile" ["session", Json.int 1; "keep_sessions", Json.bool true;
+        "root1", Json.string empty_left; "root2", Json.string empty_right]);
+      ignore (request "scan" []);
+      ignore (request "select_session" ["session", Json.int 0]);
+      expect_locked "closing empty pair leaves the other pair locked";
+      let ignored = request "ignore" ["index", Json.int 0; "mode", Json.string "path"] in
+      check "retained scan keeps its size filter when recomputing equal items"
+        (Json.member "equal_count" ignored = Some (Json.int 0));
+      ignore (compete () |> expect_ok "excluding the last difference releases locks");
+      close_out_noerr other.oc;
+      close_in_noerr other.ic;
+      check "competing engine exits on EOF" (snd (Unix.waitpid [] other.pid) = Unix.WEXITED 0);
 
       (* 11. Close profile, delete profile, quit *)
       ignore
