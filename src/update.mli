@@ -20,7 +20,7 @@ end
 type archive =
     ArchiveDir of Props.t * archive NameMap.t
   | ArchiveFile of Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp
-  | ArchiveSymlink of string
+  | ArchiveSymlink of Os.link
   | NoArchive
 
 val marchive : archive Umarshal.t

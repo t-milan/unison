@@ -117,6 +117,7 @@ After building the engine, use PowerShell 7.3 or newer on Windows with a local N
 ```powershell
 ./test/windows_filesystem_tests.ps1
 ./test/windows_filesystem_tests.ps1 -Case 'junction*'
+./test/windows_filesystem_tests.ps1 -Case 'symlink-*' -RequireSymlinks
 ./test/windows_filesystem_tests.ps1 -Case 'root-*'
 ./test/windows_filesystem_tests.ps1 -Case 'name-*'
 ./test/windows_filesystem_tests.ps1 -Case 'sensitivity-*' -RequireCaseSensitivity
@@ -124,6 +125,8 @@ opam exec -- dune exec test/resilience_tests.exe -- --roots
 ```
 
 The [script](../test/windows_filesystem_tests.ps1) launches the production engine over IPC for each pair with its own temporary state. All junction targets are inside the test fixture and outside both replicas.
+
+The symbolic link fixtures probe creation in the temporary directory. They report a skip if unavailable unless `-RequireSymlinks` is set. All external targets stay inside the fixture. The inherited [engine self-tests](../src/test.ml) skip their two link scenarios whenever either host runs Windows.
 
 The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. If enabling the [directory flag](https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity) fails, these fixtures report a skip unless `-RequireCaseSensitivity` is set. Ordinary Windows cases run without this capability. The remote case uses the `resilience_tests.exe` shell shim from `dune build @all` to run the production server on pipes.
 
@@ -135,6 +138,7 @@ The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. I
 - After Compare, create the alternate spelling at the destination. Check both directions, the original bytes and retry. Verify first-copy root spelling, a type change on a decomposed name and an NFC filename whose decomposed spelling exceeds the [usual component length limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation).
 - Copy, update and delete a Unicode filename under a path longer than 260 characters. Check the actual results and a clean scan after each operation.
 - Hold a read handle denying replacement after Compare. Require a failed item, retry guidance and the original bytes. Release the handle, retry and check contents and staging cleanup.
+- Check link text and file versus directory kind with default settings, disabled links, forced preservation and a Windows peer. Change just the kind of a dangling link. Verify explicit `follow` on files, directories and missing targets. Substitute a link before a copy or deletion, change a followed destination, and verify refusal, untouched targets and retry after restoration.
 - Reject a junction at Compare. Substitute a junction after Compare for a destination parent during a copy or deletion, or a nested source directory during a tree copy. Verify the target stays unchanged, no partial tree is installed and the original operation succeeds after restoring the directory.
 - Move a replica aside before the first scan, after a baseline, across a profile reopen and after reviewing a copy or a deletion. Repeat with another directory at the same path. Check both sides of a deletion, the error path and recovery instructions, unchanged main archive hashes, original data and successful retry. Keep complete staged archives until the original directory returns.
 - Verify that an initially absent destination can receive its first copy, and that emptying the original directory still offers deletion review.
@@ -145,12 +149,12 @@ These tests cover changes between Compare and Sync. They do not rule out changes
 
 ## Last local verification · December 12, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `383a6c9` plus the directory case and staging changes in this revision.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `a787645` plus the Windows link changes in this revision.
 
-- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 344 unit/property and 272 IPC checks.
+- Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 348 unit/property and 272 IPC checks.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 31 resilience cases passed, including two interrupted directory retries, eight storage failures, three Windows root checks, compatibility checks, four rsync retries, live archive interruption, staged recovery over RPC and two-peer retention.
-- All 47 Windows filesystem cases passed against the production engine with case sensitivity required. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
+- All 62 Windows filesystem cases passed against the production engine with case sensitivity and symbolic links required. This host created both file and directory symlinks. Real volume mounts, cloud placeholders, removable drives and SMB remain untested.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - Before the Phase 4.4 changes, one reduced warm benchmark run passed small and large scenario checks on Windows NVMe (`--scale 0.05 --reps 1 --cache warm --suites small,large`). Performance after session isolation remains unmeasured.
@@ -158,7 +162,7 @@ Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested `383a6c9` plus the dir
 
 ## Next regression
 
-Create disposable Windows file and directory symlinks, including relative and dangling targets. Keep even the targets outside the replicas inside the fixture. Check default behavior, `links = false`, `links = true` and explicit `follow` rules in [Fileinfo](../src/fileinfo.ml) and [Fspath](../src/fspath.ml). Swap a reviewed path for a link before copying and deleting. Verify that unintended targets stay untouched, that errors identify the path and that restoration permits retry. Record whether the host can create symlinks.
+Adapt the Unicode regression checks in `v2.54.0:unicode_utils/unicode_test.ml` for Unicode 16. Compare equivalent CLI actions against the stock release using independent temporary pairs and state directories.
 
 ## Deferred SSH verification
 

@@ -24,7 +24,7 @@ let path p = Fspath.toString p |> System.extendedPath
 
 (****)
 
-let symlink l f = System.symlink l (path f)
+let symlink ?to_dir l f = System.symlink ?to_dir l (path f)
 
 let readlink f = System.readlink (path f)
 

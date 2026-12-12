@@ -43,6 +43,10 @@ Keep default matching on ordinary Windows folders. To keep files that differ onl
 
 For a Windows pair, avoid [reserved device names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file) such as `NUL.txt` and `COM¹.log`, [console handles](https://learn.microsoft.com/en-us/windows/console/console-handles) such as `CONOUT$`, invalid characters and names ending in a dot or space. Rename the entry on the side where it exists. A scan error inside a folder being copied as one item blocks that whole item. Other independent changes can still sync.
 
+On Windows, the default attempts to preserve symbolic links when creation is available. Use `links = true` to request preservation or `links = false` to ignore links. Windows pairs distinguish file and directory links, even if the target is missing. A relative link can resolve differently on each replica.
+
+An explicit `follow` rule treats the target as part of the replica, even outside the selected folder. Sync can then change or delete that target. A missing target is an error. If a link changes after Compare, check both paths and compare again before syncing.
+
 Compare reports Windows junctions and volume mount points as errors. If you [previously synchronized a junction](MIGRATION.md#windows-junctions-from-earlier-runs), review the folder on both sides before changing it. To synchronize the contents, select the actual target directory as a separate pair after checking for overlap. Otherwise exclude the link. Avoid replacing folders or reconnecting drives during a sync.
 
 ## When something goes wrong

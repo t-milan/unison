@@ -77,6 +77,42 @@ let minfo propsm = Umarshal.(prod4 mtyp int propsm Osx.minfo
 let m = minfo Props.m
 let mbasic = minfo Props.mbasic
 
+(* Only a comparison may authorize a Windows redirect. Keep each root's
+   observations separate, including when two comparisons are parked. *)
+module LinkState = struct
+  type t = {
+    mutable scanning : bool;
+    roots : (Fspath.t, (Path.local, string * string) Hashtbl.t) Hashtbl.t;
+  }
+  let create () = {scanning = false; roots = Hashtbl.create 2}
+  let reset t = t.scanning <- false; Hashtbl.clear t.roots
+end
+module Links = Session_state.Make (LinkState)
+
+let withLinkScan fspath f =
+  if not Sys.win32 then f () else
+  let state = Links.current () in
+  Hashtbl.replace state.roots fspath (Hashtbl.create 8);
+  state.scanning <- true;
+  Fun.protect ~finally:(fun () -> state.scanning <- false) f
+
+let checkFollowedLink fspath path fullpath isLink =
+  let state = Links.current () in
+  let reviewed = Hashtbl.find_opt state.roots fspath in
+  let changed () = raise (Util.Transient (Printf.sprintf
+    "Symbolic link changed at '%s'. Compare again before syncing."
+    (Fspath.toPrintString fullpath))) in
+  let previous = Option.bind reviewed (fun links -> Hashtbl.find_opt links path) in
+  if not isLink then begin
+    if not state.scanning && previous <> None then changed ()
+  end else begin
+    if not state.scanning && previous = None then changed ();
+    let target = Fs.readlink fullpath, Unix.realpath (System.extendedPath (Fspath.toString fullpath)) in
+    if state.scanning then
+      Hashtbl.replace (Hashtbl.find state.roots fspath) path target
+    else if previous <> Some target then changed ()
+  end
+
 (* Stat function that pays attention to pref for following links             *)
 let statFn fromRoot fspath path =
   let fullpath = Fspath.concat fspath path in
@@ -86,13 +122,19 @@ let statFn fromRoot fspath path =
      && Path.followLink path
   then begin
     Fswatch.followLink path;
-    try Fs.stat fullpath
+    try
+      let followed = Fs.stat fullpath in
+      if Sys.win32 then checkFollowedLink fspath path fullpath true;
+      followed
     with Unix.Unix_error((Unix.ENOENT | Unix.ENOTDIR),_,_) ->
       raise (Util.Transient (Printf.sprintf
         "Path %s is marked 'follow' but its target is missing"
         (Fspath.toPrintString fullpath)))
-  end else
+  end else begin
+    if Sys.win32 && fromRoot && Path.followLink path then
+      checkFollowedLink fspath path fullpath false;
     stats
+  end
 
 (* Warning! Do not change this string without some backwards compatibility
    code in place. This string is not only meant for humans, it is also
@@ -195,7 +237,11 @@ let checkWindowsParents fspath path =
                  "Parent is no longer a directory: %s"
                  (Fspath.toPrintString (Fspath.concat fspath here))))
   in
-  if Sys.win32 then check Path.empty path
+  if Sys.win32 then begin
+    check Path.empty path;
+    (* findWorkingDir can resolve the leaf before staging anything. *)
+    if Path.followLink path then ignore (getType true fspath path)
+  end
 
 let getBasic fromRoot fspath path =
   getAux fromRoot fspath path (fun _ _ st _ -> Props.get' st)

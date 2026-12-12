@@ -83,6 +83,16 @@ let test_umarshal () =
     let s = Umarshal.to_string m x in
     Umarshal.from_string m s 0
   in
+  Features.State.with_state (Features.State.create ()) (fun () ->
+    let target = "../missing" in
+    let old = Umarshal.to_string Umarshal.string target in
+    check "legacy link text decodes without a kind"
+      (Umarshal.from_string Os.mlink old 0 = {Os.target; directory = None});
+    Features.setEnabled (Features.all ());
+    List.iter (fun (name, directory) ->
+      let link = {Os.target; directory} in
+      check ("archive link round trip " ^ name) (roundtrip_str Os.mlink link = link))
+      ["POSIX", None; "Windows file", Some false; "Windows directory", Some true]);
   let roundtrip_ba m x =
     let ba = Umarshal.marshal_to_bytearray m x in
     Umarshal.unmarshal_from_bytearray m ba 0

@@ -13,6 +13,7 @@ type t = {
   xattrs   : Propsdata.Xattr.State.t;
   acls     : Propsdata.ACL.State.t;
   temp     : Os.Temp.t;
+  links    : Fileinfo.Links.t;
   globals  : Globals.State.t;
   update   : Update.State.t;
   xferhint : Xferhint.State.t;

@@ -413,6 +413,24 @@ CAMLprim value win_case_sensitive(value path)
   CAMLreturn(Val_bool(flags & 1));
 }
 
+/* GetFileAttributesW reports the link's own DIRECTORY bit, including
+   for a dangling link. Never infer this from the target. */
+CAMLprim value win_link_is_directory(value path)
+{
+  CAMLparam1(path);
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  caml_release_runtime_system();
+  DWORD attrs = GetFileAttributesW(wpath);
+  DWORD err = GetLastError();
+  caml_stat_free(wpath);
+  caml_acquire_runtime_system();
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    caml_win32_maperr(attrs == INVALID_FILE_ATTRIBUTES ? err : ERROR_INVALID_DATA);
+    caml_uerror("reading symbolic link kind", path);
+  }
+  CAMLreturn(Val_bool((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0));
+}
+
 CAMLprim value win_stat(value path, value lstat)
 {
   uintnat dev;

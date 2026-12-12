@@ -17,6 +17,8 @@ val m : t Umarshal.t
 val mbasic : basic Umarshal.t
 
 val getType : bool (* fromRoot *) -> Fspath.t -> Path.local -> typ
+module Links : Session_state.S
+val withLinkScan : Fspath.t -> (unit -> 'a) -> 'a
 val checkWindowsParents : Fspath.t -> Path.local -> unit
 val checkWindowsDirectoryCase : Fspath.t -> Path.local -> unit
 val getBasic : bool (* fromRoot *) -> Fspath.t -> Path.local -> basic

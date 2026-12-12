@@ -171,7 +171,7 @@ and updateContent =
        * permchange                   (*   - did permissions change? *)
        * bool                         (*   - is the directory now empty? *)
   | Symlink                           (* Path refers to a symbolic link *)
-      of string                       (*   - link text *)
+      of Os.link                      (*   - link text and optional Windows kind *)
 
 let mupdateItem_rec mupdateContent =
   Umarshal.(sum3 unit (prod2 mupdateContent mprevState id id) string
@@ -189,7 +189,7 @@ let mupdateContent_rec mupdateItem =
               unit
               (prod2 Props.m mcontentschange id id)
               (prod4 Props.m (list (prod2 Name.m mupdateItem id id)) mpermchange bool id id)
-              string
+              Os.mlink
               (function
                | Absent -> I41 ()
                | File (a, b) -> I42 (a, b)

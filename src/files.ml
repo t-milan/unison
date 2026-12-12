@@ -169,11 +169,20 @@ let deleteOnRoot = Remote.registerRootCmd "delete"
   Umarshal.(prod3 Path.m Common.mupdateItem bool id id) Umarshal.unit
   deleteLocal
 
+let checkDeletionSource =
+  Remote.registerRootCmd "checkDeletionSource" Path.m Umarshal.unit
+    (fun (fspath, path) ->
+       let local = Update.translatePathLocal fspath path in
+       if Os.exists fspath local then
+         raise (Util.Transient (Printf.sprintf
+           "Deletion source '%s' reappeared. Compare again before syncing."
+           (Fspath.toPrintString (Fspath.concat fspath local))));
+       Lwt.return ())
+
 let delete rootFrom pathFrom rootTo pathTo ui notDefault =
-  (* A nested source parent may have changed its case flag since review. *)
-  (if Prefs.read Globals.someHostIsRunningWindows &&
-      Prefs.read Case.caseInsensitiveMode = `False then
-     Update.translatePath rootFrom pathFrom >|= fun _ -> ()
+  (* A source parent may have become a redirect since review. *)
+  (if Prefs.read Globals.someHostIsRunningWindows then
+     checkDeletionSource rootFrom pathFrom
    else Lwt.return ()) >>= fun () ->
   deleteOnRoot rootTo (pathTo, ui, notDefault) >>= fun _ ->
   Update.replaceArchive rootFrom pathFrom Update.NoArchive
@@ -272,7 +281,7 @@ let setDirPropOnRoot =
 let makeSymlink =
   Remote.registerRootCmd
     "makeSymlink"
-    Umarshal.(prod3 Fspath.m Path.mlocal string id id)
+    Umarshal.(prod3 Fspath.m Path.mlocal Os.mlink id id)
     Umarshal.unit
     (fun (fspath, (workingDir, path, l)) ->
        if Os.exists workingDir path then
@@ -280,15 +289,14 @@ let makeSymlink =
        let execInDir dir f =
          let cwd = System.getcwd () in
          begin try System.chdir dir with Sys_error _ -> () end;
-         f ();
-         begin try System.chdir cwd with Sys_error _ -> () end
+         Fun.protect ~finally:(fun () -> System.chdir cwd) f
        in
        let f () = Os.symlink workingDir path l in
        (* Changing the working directory in Windows is a workaround to improve
           the chances of [Unix.symlink] being able to figure out if a relative
           symlink is supposed to be a file symlink or a directory symlink (this
           differentiation only exists in Windows). *)
-       if not Sys.win32 then f () else execInDir (Fspath.toString workingDir) f;
+       if not Sys.win32 || l.directory <> None then f () else execInDir (Fspath.toString workingDir) f;
        Lwt.return ())
 
 (* ------------------------------------------------------------ *)
@@ -382,7 +390,11 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
         match (filetypeFrom, filetypeTo) with
         | (_, `ABSENT)            -> false
         | ((`FILE | `SYMLINK),
-           (`FILE | `SYMLINK))    -> false
+           (`FILE | `SYMLINK))    ->
+            Sys.win32 && ((filetypeFrom = `SYMLINK &&
+              (Os.readLink source Path.empty).directory = Some true) ||
+              (filetypeTo = `SYMLINK &&
+              (Os.readLink target Path.empty).directory = Some true))
         | _                       -> true (* Safe default *) in
       if moveFirst then begin
         let exception Move_exdev in
@@ -658,18 +670,32 @@ let rec normalizeProps propsFrom propsTo =
 let copyReg = Remote.lwtRegionWithConnCleanup 50
 
 (* Recursive copies use the directory tree saved at Compare. Validate the
-   local tree before creating a target. A failure inside copyRec can still
+   source tree before creating a target. A failure inside copyRec can still
    install a partial directory, even when every child was rejected. *)
-let rec checkSourceDirectories fspath path = function
+let rec checkSourceTree fspath path = function
   | Update.ArchiveDir (_, children) ->
       Abort.checkAll ();
       if Fileinfo.getType true fspath path <> `DIRECTORY then
         raise (Util.Transient ("Source directory changed: " ^ Path.toString path));
       Update.NameMap.iter (fun name child ->
-        match child with
-        | Update.ArchiveDir _ -> checkSourceDirectories fspath (Path.child path name) child
-        | _ -> ()) children
-  | _ -> ()
+        checkSourceTree fspath (Path.child path name) child) children
+  | Update.ArchiveFile _ ->
+      if Fileinfo.getType true fspath path <> `FILE then
+        raise (Util.Transient ("Source file changed: " ^ Path.toString path))
+  | Update.ArchiveSymlink link ->
+      let current = Os.readLink fspath path in
+      if current.target <> link.target ||
+         (link.directory <> None && current.directory <> link.directory) then
+        raise (Util.Transient ("Source symbolic link changed: " ^ Path.toString path))
+  | Update.NoArchive -> ()
+
+let checkedSourcePath =
+  Remote.registerRootCmd "checkedSourcePath"
+    Umarshal.(prod2 Path.m Common.mupdateItem id id) Path.mlocal
+    (fun (fspath, (path, ui)) ->
+       let local = Update.translatePathLocal fspath path in
+       if Sys.win32 then checkSourceTree fspath local (Update.updateArchive fspath local ui);
+       Lwt.return local)
 
 let copy
       update
@@ -691,12 +717,14 @@ let copy
       (root2string rootFrom) (Path.toString pathFrom)
       (root2string rootTo) (Path.toString pathTo));
   (* Calculate source path *)
-  Update.translatePath rootFrom pathFrom >>= fun localPathFrom ->
+  (match rootFrom with
+   | Common.Remote _, _ when Prefs.read Globals.someHostIsRunningWindows ->
+       checkedSourcePath rootFrom (pathFrom, uiFrom)
+   | _ -> Update.translatePath rootFrom pathFrom) >>= fun localPathFrom ->
   let rootLocal = List.hd (Globals.rootsInCanonicalOrder ()) in
   let localArch = Update.updateArchive (snd rootLocal) localPathFrom uiFrom in
   begin match rootFrom with
-  | Common.Local, fspath when Sys.win32 ->
-      checkSourceDirectories fspath localPathFrom localArch
+  | Common.Local, fspath when Sys.win32 -> checkSourceTree fspath localPathFrom localArch
   | _ -> ()
   end;
   (* Calculate target paths *)
@@ -737,7 +765,7 @@ let copy
          | Update.ArchiveSymlink l ->
              Lwt_util.run_in_region (copyReg ()) 1 (fun () ->
                debug (fun() -> Util.msg "Making symlink %s/%s -> %s\n"
-                                 (root2string rootTo) (Path.toString pTo) l);
+                                 (root2string rootTo) (Path.toString pTo) l.target);
                Abort.check id;
                makeSymlink rootTo (workingDir, pTo, l) >>= fun () ->
                Lwt.return (f, []))

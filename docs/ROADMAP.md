@@ -2,7 +2,7 @@
 
 **December 12, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, test [explicit symlink handling](TESTING.md#next-regression). The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows filesystem reliability is the current priority.** Next, extend [upstream regression coverage](TESTING.md#next-regression). The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -44,7 +44,9 @@ This is a new application. Prioritize reliable synchronization and recovery with
 - [x] Reject [reserved Windows filenames and Unicode collisions](TESTING.md#windows-filesystem-tests). Block incomplete directory replacements and protect a newly occupied Unicode destination after review.
 - [x] Verify [case-sensitive NTFS directories](TESTING.md#windows-filesystem-tests) with default matching and explicit `ignorecase = false`. Reject incompatible directories before distinct names can collapse into one file.
 - [x] Verify [interrupted directory retries](TESTING.md#live-interruptions) locally and over pipes. Preserve successful children during staging cleanup.
-- [ ] Test Windows symbolic links with default, disabled, preserved and explicitly followed links.
+- [x] Test Windows symbolic links with default, disabled, preserved and explicitly followed links. Recheck reviewed paths locally and on a peer over pipes.
+- [ ] Run Unicode 16 regression checks across every scalar value, adapting the upstream table tests.
+- [ ] Compare disposable CLI scenarios against stock Unison 2.54.0 and document intentional differences.
 - [ ] Check directory IDs and disconnects on removable drives and SMB. Exercise cloud file placeholders and volume mount points on real storage. Measure the cost of Windows parent and root checks.
 - [ ] Verify real disk exhaustion on a size-limited disposable volume. Include filesystem-specific error reporting and failures during directory replacement.
 - [ ] Deferred until preview validation · [Windows-to-Linux SSH and interrupted transfers](TESTING.md#deferred-ssh-verification).

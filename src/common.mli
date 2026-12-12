@@ -75,7 +75,7 @@ and updateContent =
        * permchange                   (*   - did permissions change? *)
        * bool                         (*   - is the directory now empty? *)
   | Symlink                           (* Path refers to a symbolic link *)
-      of string                       (*   - link text *)
+      of Os.link                      (*   - link text and optional Windows kind *)
 
 val mupdateItem : updateItem Umarshal.t
 val mupdateContent : updateContent Umarshal.t

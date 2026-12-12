@@ -21,7 +21,7 @@ type fspath
 val mfspath : fspath Umarshal.t
 type dir_handle = { readdir : unit -> string; closedir : unit -> unit }
 
-val symlink : string -> fspath -> unit
+val symlink : ?to_dir:bool -> string -> fspath -> unit
 val readlink : fspath -> string
 val chown : fspath -> int -> int -> unit
 val chmod : fspath -> int -> unit
@@ -101,6 +101,7 @@ val extendedPath : string -> fspath
 val windows_directory_id : fspath -> string
 (* Query the directory flag, not the volume's ability to support it. *)
 val windows_case_sensitive : fspath -> bool
+val windows_link_is_directory : fspath -> bool
 
 val putenv : string -> string -> unit
 val getenv : string -> string

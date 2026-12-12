@@ -11,8 +11,8 @@ Upstream Unison and earlier fork builds could agree on RPC framing version 1 whi
 Require both roles to declare the same contract on every new connection in [Remote](../../src/remote.ml). The server speaks first. Each of these ASCII lines ends with a single LF.
 
 ```text
-veloUnison server rpc=1 sync=5 archive=25 fingerprint=BLAKE3 unicode=16
-veloUnison client rpc=1 sync=5 archive=25 fingerprint=BLAKE3 unicode=16
+veloUnison server rpc=1 sync=6 archive=25 fingerprint=BLAKE3 unicode=16
+veloUnison client rpc=1 sync=6 archive=25 fingerprint=BLAKE3 unicode=16
 OK
 ```
 
@@ -34,5 +34,7 @@ Upgrade both ends together. Sync protocol 2 added the [Windows replica check](00
 Protocol 4 requires both hosts to apply the [Windows filename checks](../TESTING.md#windows-filesystem-tests) when either host runs Windows. The receiver must check the actual normalized installation target before renaming. An older receiver could check the decomposed path and overwrite an unrelated file at the composed path. Filename validation and installation changed. The Unicode comparison, hashing and archive representation remain unchanged, so these revisions retain format 25.
 
 Protocol 5 requires Windows peers to verify directory case sensitivity for explicit `ignorecase = false`. Only the host accessing the directory can verify the local flag, including on a reused staging directory. Older receivers could collapse siblings and report success. On all platforms the sender must also list successful children in [ascending order](0008-retire-ubase-stdlib-forks.md#directory-retry-ordering) during a directory retry. Archive format 25 and existing name comparisons are unchanged.
+
+Protocol 6 adds the source tree and deletion checks and carries optional Windows link kind in RPCs and archives. Format 25 supports feature-gated extensions. The `Windows symlink kind` feature controls the extra field in [Os.mlink](../../src/os.ml). A missing field decodes as unknown with the original digest tag. New archives list the feature so an older build stops before reading the payload. The marker applies even to pairs without links. Windows pairs compare both text and kind. Mixed pairs retain text-only comparison because POSIX links have no such distinction.
 
 The declaration checks compatibility without pinning a Git revision. A match cannot establish peer identity or detect an implementation that declares the wrong contract. Stick to matching builds over SSH. Raw socket authentication and encryption remain [open issues](../ROADMAP.md).

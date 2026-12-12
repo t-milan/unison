@@ -67,17 +67,26 @@ let isTempFile file =
 let exists fspath path =
   Fileinfo.getType false fspath path <> `ABSENT
 
+(* A Windows link has a kind even when the target is missing. Older
+   archives and POSIX links carry only the target text. *)
+type link = { target : string; directory : bool option }
+
+let linkKind = Features.register "Windows symlink kind" ~arcFormatChange:true None
+let mlink =
+  Umarshal.(prod2 string (cond (fun () -> Features.enabled linkKind) None (option bool))
+    (fun l -> l.target, l.directory) (fun (target, directory) -> {target; directory}))
+
 let readLink fspath path =
   Util.convertUnixErrorsToTransient
   "reading symbolic link"
     (fun () ->
        let abspath = Fspath.concat fspath path in
        let l = Fs.readlink abspath in
-       if Sys.win32 || Sys.cygwin then
-         Fileutil.backslashes2forwardslashes l
-       else
-         l
-    )
+       let target = if Sys.win32 || Sys.cygwin then Fileutil.backslashes2forwardslashes l else l in
+       let directory = if Sys.win32 then
+           Some (System.windows_link_is_directory (System.extendedPath (Fspath.toString abspath)))
+         else None in
+       {target; directory})
 
 let rec isAppleDoubleFile file =
   Prefs.read Osx.rsrc &&
@@ -240,7 +249,9 @@ let symlink =
       "writing symbolic link"
       (fun () ->
          let abspath = Fspath.concat fspath path in
-         Fs.symlink l abspath)
+         let target = if Sys.win32 then String.map (function '/' -> '\\' | c -> c) l.target
+                      else l.target in
+         Fs.symlink ?to_dir:l.directory target abspath)
   else
     fun fspath path l ->
       raise (Util.Transient

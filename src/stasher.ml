@@ -310,7 +310,7 @@ let stashDirectory fspath path =
 let showContent typ fspath path =
   match typ with
   | `FILE -> Fingerprint.toString (Fingerprint.file fspath path)
-  | `SYMLINK -> Os.readLink fspath path
+  | `SYMLINK -> (Os.readLink fspath path).target
   | `DIRECTORY -> "DIR"
   | `ABSENT -> "ABSENT"
 

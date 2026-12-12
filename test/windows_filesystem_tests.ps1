@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 # Real Win32 sharing and reparse behavior, using the desktop's production IPC.
 param([string] $Engine = "$PSScriptRoot/../_build/default/src/linktext.exe", [string] $Case = '*',
-      [switch] $RequireCaseSensitivity)
+      [switch] $RequireCaseSensitivity, [switch] $RequireSymlinks)
 $ErrorActionPreference = 'Stop'
 $script:executed = 0
 if (-not $IsWindows) { throw 'Run these tests on Windows' }
@@ -51,7 +51,7 @@ function Set-DirectoryCase([string] $Directory, [ValidateSet('enable','disable')
     } finally { $tool.Dispose() }
 }
 
-function Test-ReplicaPair([string] $Name, [scriptblock] $Body, [switch] $SensitiveLeft) {
+function Test-ReplicaPair([string] $Name, [scriptblock] $Body, [switch] $SensitiveLeft, [switch] $Symlinks) {
     if ($Name -notlike $Case) { return }
     $script:executed++
     $base = [IO.Directory]::CreateTempSubdirectory('velo-win-').FullName
@@ -66,6 +66,15 @@ function Test-ReplicaPair([string] $Name, [scriptblock] $Body, [switch] $Sensiti
             if ($RequireCaseSensitivity) { throw "Cannot enable case sensitivity in $left" }
             Write-Warning "SKIP Windows/$Name - fsutil could not enable case sensitivity in $left"
             return
+        }
+        if ($Symlinks) {
+            try { [void][IO.File]::CreateSymbolicLink("$base/probe", 'missing') }
+            catch [System.IO.IOException], [UnauthorizedAccessException] {
+                if ($RequireSymlinks) { throw }
+                Write-Warning "SKIP Windows/$Name - cannot create a symbolic link. $_"
+                return
+            }
+            [IO.File]::Delete("$base/probe")
         }
         $start = $process.StartInfo
         $start.FileName = $Engine
@@ -738,6 +747,155 @@ foreach ($phase in 'compare','copy','delete-source') {
         Set-DirectoryCase $victim enable
         Sync-Change left_to_right
     }
+}
+
+function Open-LinkPair([string[]] $Options, [switch] $Peer) {
+    $target = $right
+    if ($Peer) {
+        $shim = (Resolve-Path -LiteralPath "$PSScriptRoot/../_build/default/test/resilience_tests.exe").Path
+        $target = "ssh://production/$right"
+        $Options += "sshcmd = $shim"
+    }
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $target; prefs = @('log = false') + $Options}
+}
+
+function Assert-Link([string] $Path, [string] $Target, [bool] $Directory) {
+    $entry = Get-Item -Force -LiteralPath $Path
+    Assert-Condition ($entry.LinkType -eq 'SymbolicLink' -and $entry.LinkTarget -ceq $Target -and
+        $entry.PSIsContainer -eq $Directory) "Wrong link at $Path - $($entry.Attributes) -> $($entry.LinkTarget)"
+}
+
+foreach ($mode in 'default', 'true', 'false', 'peer') {
+    Test-ReplicaPair "symlink-$mode" -Symlinks {
+        if ($mode -eq 'peer') { Open-LinkPair @('links = true') -Peer }
+        elseif ($mode -ne 'default') { Open-LinkPair @("links = $mode") }
+        [void][IO.Directory]::CreateDirectory("$base/outside")
+        [IO.File]::WriteAllText("$base/outside/marker", 'safe')
+        [void][IO.File]::CreateSymbolicLink("$left/file", '..\outside\marker')
+        [void][IO.Directory]::CreateSymbolicLink("$left/folder", '..\outside')
+        [void][IO.Directory]::CreateSymbolicLink("$left/dangling", 'missing')
+        $scan = Invoke-Engine scan
+        if ($mode -eq 'false') {
+            Assert-Condition ($scan.items.Count -eq 0) 'Disabled links offered for sync'
+            [IO.File]::WriteAllText("$left/ordinary", 'regular')
+            Sync-Change left_to_right
+            Assert-Condition ([IO.Directory]::GetFileSystemEntries($right).Length -eq 1) 'Copied an ignored link'
+        } else {
+            Assert-Condition ($scan.items.Count -eq 3 -and (Invoke-Engine sync).transferred -eq 3) 'Link copy failed'
+            Assert-Clean
+            Assert-Link "$right/file" '..\outside\marker' $false
+            Assert-Link "$right/folder" '..\outside' $true
+            Assert-Link "$right/dangling" 'missing' $true
+            if ($mode -eq 'true') {
+                Open-LinkPair @('links = true')
+                Assert-Clean
+            }
+            # Change only the Windows link kind, preserving the dangling text.
+            [IO.Directory]::Delete("$right/dangling")
+            [void][IO.File]::CreateSymbolicLink("$right/dangling", 'missing')
+            Sync-Change right_to_left
+            Assert-Link "$left/dangling" 'missing' $false
+            [IO.Directory]::Delete("$left/folder")
+            Sync-Change left_to_right
+            Assert-Condition (-not [IO.Directory]::Exists("$right/folder")) 'Directory link survived deletion'
+        }
+        Assert-Condition ([IO.File]::ReadAllText("$base/outside/marker") -ceq 'safe') 'Changed a link target'
+    }
+}
+
+Test-ReplicaPair 'symlink-follow' -Symlinks {
+    Open-LinkPair @('follow = Name item', 'follow = Name folder')
+    [void][IO.File]::CreateSymbolicLink("$left/item", '..\target')
+    Assert-NameProblem (Invoke-Engine scan) @('item', 'target is missing')
+    [IO.File]::WriteAllText("$base/target", 'original')
+    Sync-Change left_to_right
+    Assert-Condition (-not (Get-Item "$right/item").LinkType -and
+        [IO.File]::ReadAllText("$right/item") -ceq 'original') 'Did not follow file link'
+    [IO.File]::WriteAllText("$right/item", 'reverse edit')
+    Sync-Change right_to_left
+    Assert-Link "$left/item" '..\target' $false
+    Assert-Condition ([IO.File]::ReadAllText("$base/target") -ceq 'reverse edit') 'Missed target edit'
+    [void][IO.Directory]::CreateDirectory("$base/outside")
+    [IO.File]::WriteAllText("$base/outside/marker", 'directory contents')
+    [void][IO.Directory]::CreateSymbolicLink("$left/folder", '..\outside')
+    Sync-Change left_to_right
+    Assert-Condition (-not (Get-Item "$right/folder").LinkType -and
+        [IO.File]::ReadAllText("$right/folder/marker") -ceq 'directory contents') 'Did not follow directory link'
+}
+
+foreach ($action in 'copy', 'delete', 'retarget', 'source', 'parent', 'peer-delete', 'peer-tree', 'default-source', 'chain') {
+    Test-ReplicaPair "symlink-swap-$action" -Symlinks {
+        if ($action -ne 'default-source') {
+            Open-LinkPair @('follow = Name item', 'follow = Name folder') -Peer:($action -like 'peer-*')
+        }
+        [void][IO.Directory]::CreateDirectory("$base/outside")
+        [IO.File]::WriteAllText("$base/outside/item", 'original')
+        if ($action -eq 'peer-tree') {
+            [void][IO.Directory]::CreateDirectory("$right/tree/folder")
+            [IO.File]::WriteAllText("$right/tree/folder/item", 'original')
+            $victim = "$right/tree/folder"
+        } else {
+            foreach ($root in $left, $right) { [void][IO.Directory]::CreateDirectory("$root/folder") }
+            [IO.File]::WriteAllText("$left/folder/item", 'original')
+            $victim = "$right/folder/item"
+            if ($action -in 'retarget', 'chain') {
+                [IO.File]::WriteAllText("$base/reviewed", 'original')
+                if ($action -eq 'chain') {
+                    [void][IO.File]::CreateSymbolicLink("$base/via", 'reviewed')
+                    [void][IO.File]::CreateSymbolicLink($victim, '..\..\via')
+                    $victim = "$base/via"
+                } else { [void][IO.File]::CreateSymbolicLink($victim, '..\..\reviewed') }
+            } else { [IO.File]::WriteAllText($victim, 'original') }
+            Assert-Condition ((Invoke-Engine scan).items.Count -eq 0) 'Baseline differs'
+            if ($action -like '*delete') { [IO.File]::Delete("$left/folder/item") }
+            else { [IO.File]::WriteAllText("$left/folder/item", 'new bytes') }
+            if ($action -like '*source') { $victim = "$left/folder/item" }
+            if ($action -eq 'parent') { $victim = "$right/folder" }
+        }
+        $scan = Invoke-Engine scan
+        Assert-Condition ($scan.items.Count -eq 1 -and $scan.summary.updates_to_do -eq 1) 'Missing reviewed action'
+        $directory = $action -in 'parent', 'peer-tree'
+        if ($directory) {
+            [IO.Directory]::Move($victim, "$base/saved")
+            [void][IO.Directory]::CreateSymbolicLink($victim, "$base\outside")
+        } else {
+            [IO.File]::Move($victim, "$base/saved")
+            [void][IO.File]::CreateSymbolicLink($victim, "$base\outside\item")
+        }
+        $result = Invoke-Engine sync @{confirm_big_deletes = $true}
+        Assert-Condition ($result.transferred -eq 0 -and $result.failed.Count -eq 1 -and
+            $result.failed[0].error.Contains($(if ($directory) { 'folder' } else { 'item' }))) "Accepted redirect or unclear error $(ConvertTo-Json $result -Compress -Depth 5)"
+        Assert-Condition ([IO.File]::ReadAllText("$base/outside/item") -ceq 'original') 'Touched unintended target'
+        if ($directory) {
+            [IO.Directory]::Delete($victim)
+            [IO.Directory]::Move("$base/saved", $victim)
+        } else {
+            [IO.File]::Delete($victim)
+            [IO.File]::Move("$base/saved", $victim)
+        }
+        if ($action -eq 'peer-tree') {
+            Assert-Condition (-not [IO.Directory]::Exists("$left/tree")) 'Partial tree installed'
+            Sync-Change right_to_left
+        } else {
+            Sync-Change left_to_right
+            if ($action -like '*delete') { Assert-Condition (-not [IO.File]::Exists($victim)) 'Deletion retry failed' }
+            else { Assert-Condition ([IO.File]::ReadAllText("$right/folder/item") -ceq 'new bytes') 'Copy retry failed' }
+        }
+    }
+}
+
+Test-ReplicaPair 'symlink-deletion-source' -Symlinks {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/sentinel", 'stay') }
+    [IO.File]::WriteAllText("$left/item", 'keep')
+    Sync-Change left_to_right
+    [IO.File]::Delete("$left/item")
+    Assert-Condition ((Invoke-Engine scan).items[0].is_deletion) 'Missing deletion'
+    [void][IO.File]::CreateSymbolicLink("$left/item", 'missing')
+    $result = Invoke-Engine sync @{confirm_big_deletes = $true}
+    Assert-Condition ($result.transferred -eq 0 -and $result.failed[0].error.Contains('item') -and
+        [IO.File]::ReadAllText("$right/item") -ceq 'keep') 'Applied stale deletion'
+    [IO.File]::Delete("$left/item")
+    Sync-Change left_to_right
 }
 
 if ($script:executed -eq 0) { throw "No tests matched $Case" }

@@ -11,6 +11,7 @@ type t = {
   xattrs   : Propsdata.Xattr.State.t;
   acls     : Propsdata.ACL.State.t;
   temp     : Os.Temp.t;
+  links    : Fileinfo.Links.t;
   globals  : Globals.State.t;
   update   : Update.State.t;
   xferhint : Xferhint.State.t;
@@ -39,6 +40,7 @@ let create ?config () =
     xattrs = Propsdata.Xattr.State.create ();
     acls = Propsdata.ACL.State.create ();
     temp = Os.Temp.create ();
+    links = Fileinfo.Links.create ();
     globals = Globals.State.create ();
     update = Update.State.create ();
     xferhint = Xferhint.State.create ();
@@ -61,6 +63,7 @@ let current () = {
   xattrs = Propsdata.Xattr.State.current ();
   acls = Propsdata.ACL.State.current ();
   temp = Os.Temp.current ();
+  links = Fileinfo.Links.current ();
   globals = Globals.State.current ();
   update = Update.State.current ();
   xferhint = Xferhint.State.current ();
@@ -84,6 +87,7 @@ let with_context ctx f =
   let* () = Propsdata.Xattr.State.with_state ctx.xattrs in
   let* () = Propsdata.ACL.State.with_state ctx.acls in
   let* () = Os.Temp.with_state ctx.temp in
+  let* () = Fileinfo.Links.with_state ctx.links in
   let* () = Globals.State.with_state ctx.globals in
   let* () = Update.State.with_state ctx.update in
   let* () = Xferhint.State.with_state ctx.xferhint in
@@ -104,6 +108,7 @@ let reset ctx =
   Propsdata.Xattr.State.reset ctx.xattrs;
   Propsdata.ACL.State.reset ctx.acls;
   Os.Temp.reset ctx.temp;
+  Fileinfo.Links.reset ctx.links;
   Update.State.reset ctx.update;
   Xferhint.State.reset ctx.xferhint;
   Fpcache.State.reset ctx.fpcache;

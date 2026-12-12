@@ -77,14 +77,14 @@ end
 type archive =
     ArchiveDir of Props.t * archive NameMap.t
   | ArchiveFile of Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp
-  | ArchiveSymlink of string
+  | ArchiveSymlink of Os.link
   | NoArchive
 
 let marchive_rec marchive =
   Umarshal.(sum4
               (prod2 Props.m (NameMap.m marchive) id id)
               (prod4 Props.m Os.mfullfingerprint Fileinfo.mstamp Osx.mressStamp id id)
-              string unit
+              Os.mlink unit
               (function
                | ArchiveDir (a, b) -> I41 (a, b)
                | ArchiveFile (a, b, c, d) -> I42 (a, b, c, d)
@@ -382,7 +382,9 @@ let rec checkArchiveRec buf
         Blake3.update_string st dig_s 0 (String.length dig_s)
       end
   | ArchiveSymlink content ->
-      Blake3.update_string st "L" 0 1;
+      let tag = match content.Os.directory with None -> "L" | Some true -> "d" | Some false -> "f" in
+      let content = content.Os.target in
+      Blake3.update_string st tag 0 1;
       Blake3.update_int64 st (Int64.of_int (String.length content));
       Blake3.update_string st content 0 (String.length content)
   | NoArchive ->
@@ -932,7 +934,7 @@ let rec showArchive = function
         (Props.syncedPartsToString props)
         (Os.fullfingerprint_to_string fingerprint)
   | ArchiveSymlink(s) ->
-      Format.printf "Symbolic link: %s@\n" s
+      Format.printf "Symbolic link: %s@\n" s.Os.target
   | NoArchive ->
       Format.printf "No archive@\n"
 
@@ -1997,6 +1999,11 @@ let getChildren fspath path =
   in
   next [] (List.sort (fun a b -> Name.compare b a) (Os.childrenOf fspath path))
 
+let readSyncLink fspath path =
+  let link = Os.readLink fspath path in
+  if Prefs.read Globals.allHostsAreRunningWindows then link
+  else {link with Os.directory = None}
+
 (* from a list of (name, archive) pairs {usually the items in the same
    directory}, build two lists: the first a named list of the _old_
    archives, with their timestamps updated for the files whose contents
@@ -2169,18 +2176,18 @@ and buildUpdateRec archive currfspath path scanInfo =
         end
     (* --- *)
     | (`SYMLINK, ArchiveSymlink prevl) ->
-        let l = Os.readLink currfspath path in
+        let l = readSyncLink currfspath path in
         debug (fun() ->
           if l = prevl then
-            Util.msg "  buildUpdate -> Symlink %s (unchanged)\n" l
+            Util.msg "  buildUpdate -> Symlink %s (unchanged)\n" l.target
           else
-            Util.msg "  buildUpdate -> Symlink %s (previously: %s)\n" l prevl);
+            Util.msg "  buildUpdate -> Symlink %s (previously: %s)\n" l.target prevl.target);
         (None,
          if l = prevl then NoUpdates else
          Updates (Symlink l, oldInfoOf archive))
     | (`SYMLINK, _) ->
-        let l = Os.readLink currfspath path in
-        debug (fun() -> Util.msg "  buildUpdate -> New symlink %s\n" l);
+        let l = readSyncLink currfspath path in
+        debug (fun() -> Util.msg "  buildUpdate -> New symlink %s\n" l.target);
         None, Updates (Symlink l, oldInfoOf archive)
     (* --- *)
     | (`DIRECTORY, ArchiveDir (archDesc, prevChildren)) ->
@@ -2757,7 +2764,8 @@ let findOnRoot =
     Umarshal.(prod3 bool (list Path.m) (option (prod2 (list Path.m) (list Path.m) id id)) id id)
     Umarshal.(list (prod3 Path.mlocal Common.mupdateItem (list Props.m) id id))
     (fun (fspath, (wantWatcher, pathList, subpaths)) ->
-       Lwt.return (findLocal wantWatcher fspath pathList subpaths))
+       Lwt.return (Fileinfo.withLinkScan fspath (fun () ->
+         findLocal wantWatcher fspath pathList subpaths)))
 
 let mergePropsdataOnRoot =
   Remote.registerRootCmd "propsdata" Props.Data.m Props.Data.m

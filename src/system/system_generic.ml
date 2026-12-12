@@ -58,7 +58,8 @@ let readdir = Unix.readdir
 let closedir = Unix.closedir
 let readlink = Unix.readlink
 (* BCP 5/16: Eta-expand for backward compatibility with OCaml <=4.02 *)
-let symlink s1 s2 = Unix.symlink s1 s2
+let symlink ?to_dir s1 s2 = Unix.symlink ?to_dir s1 s2
+let windows_link_is_directory _ = invalid_arg "windows_link_is_directory"
 let chdir = Sys.chdir
 let getcwd = Sys.getcwd
 
