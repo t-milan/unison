@@ -785,13 +785,9 @@ let windowsRootId fspath archive expected =
        the drive, then compare again." (Fspath.toPrintString fspath) why))
   in
   let actual =
-    try
-      match Fs.lstat fspath with
-      | { Unix.LargeFile.st_kind = Unix.S_DIR; _ } ->
-          Some (System.windows_directory_id (System.extendedPath (Fspath.toString fspath)))
-      | _ -> None
-      | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None
+    try System.windows_directory_id (System.extendedPath (Fspath.toString fspath))
     with
+    | Unix.Unix_error (Unix.ENOENT, _, _) -> None
     | Unix.Unix_error (e, op, _) ->
         reject (Printf.sprintf "cannot be verified (%s: %s)" op (Unix.error_message e))
   in
@@ -803,7 +799,7 @@ let windowsRootId fspath archive expected =
 let archivedRootId props =
   try Some (Proplist.find rootIdKey props) with Not_found -> None
 
-let checkReplicaRoot fspath =
+let checkReplicaRoot ?path fspath =
   if Sys.win32 then begin
     let root = thisRootsGlobalName fspath in
     let props = getArchiveProps root in
@@ -813,7 +809,8 @@ let checkReplicaRoot fspath =
       | Some _ as id -> id
       | None -> Hashtbl.find_opt (State.current ()).openedDirectories root
     in
-    match windowsRootId fspath (getArchive root) expected with
+    let actual = windowsRootId fspath (getArchive root) expected in
+    begin match actual with
     | Some id ->
         Fileinfo.checkWindowsDirectoryCase fspath Path.empty;
         if not (Proplist.mem rootIdKey props) then
@@ -825,6 +822,9 @@ let checkReplicaRoot fspath =
         let parent, _ = Fspath.findWorkingDir fspath Path.empty in
         Fileinfo.checkWindowsDirectoryCase parent Path.empty
     | None -> ()
+    end;
+    (* Only reuse the directory check inside this very same parent walk. *)
+    Option.iter (Fileinfo.checkWindowsParents ~rootChecked:(Option.is_some actual) fspath) path
   end
 
 let checkRootOnHost =
@@ -1531,9 +1531,8 @@ let archivePathLocal fspath path =
 let translatePathLocal fspath path =
   (* The drive can be remapped between actions in a single pass. Matching
      contents at the next path do not prove this is still the same tree. *)
-  checkReplicaRoot fspath;
   let localPath = archivePathLocal fspath path in
-  Fileinfo.checkWindowsParents fspath localPath;
+  checkReplicaRoot ~path:localPath fspath;
   localPath
 
 let translatePath =
@@ -3281,8 +3280,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
   let (localPath, archive) =
     getPathInArchive archive Path.empty pathInArchive in
   (* Staging may have taken a long time since path translation. *)
-  checkReplicaRoot fspath;
-  Fileinfo.checkWindowsParents fspath localPath;
+  checkReplicaRoot ~path:localPath fspath;
   (* Update the original archive to reflect what we believe is the current
      state of the replica... *)
   let archive = updateArchiveRec ui archive in

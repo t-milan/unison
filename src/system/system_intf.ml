@@ -97,8 +97,9 @@ module type Full = sig
 include Core with type fspath = string
 
 val extendedPath : string -> fspath
-(* Windows volume serial and file index, independent of truncated stat fields. *)
-val windows_directory_id : fspath -> string
+(* Full Windows volume serial and file index, or None for a non-directory.
+   Applies the same reparse point checks as lstat. *)
+val windows_directory_id : fspath -> string option
 (* Query the directory flag, not the volume's ability to support it. *)
 val windows_case_sensitive : fspath -> bool
 val windows_link_is_directory : fspath -> bool

@@ -76,11 +76,17 @@ let sys_error e =
 (****)
 
 external stat_impl : string -> bool -> Unix.LargeFile.stats = "win_stat"
-external windows_directory_id : string -> string = "win_directory_id"
+external directory_id : string -> bool * string option = "win_directory_id"
 external windows_link_is_directory : string -> bool = "win_link_is_directory"
 external windows_case_sensitive : string -> bool = "win_case_sensitive"
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
+
+let windows_directory_id path =
+  let reparse, id = directory_id path in
+  (* Preserve lstat's tag checks and distinction between a directory link
+     and a directory. Never accept a link's own file index as a root ID. *)
+  if reparse && (lstat path).Unix.LargeFile.st_kind <> S_DIR then None else id
 
 external set_times_perm :
   string -> float -> float -> int -> Unix.LargeFile.stats option

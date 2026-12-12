@@ -225,7 +225,7 @@ let getType fromRoot fspath path =
    points. A directory may have been replaced since Compare. Walk from
    the root before staging a copy, and again before installing it. Missing
    parents can legitimately be created for a restricted path. *)
-let checkWindowsParents fspath path =
+let checkWindowsParents ?(rootChecked=false) fspath path =
   let rec check here rest =
     match Path.deconstruct rest with
     | None -> ()
@@ -238,7 +238,12 @@ let checkWindowsParents fspath path =
                  (Fspath.toPrintString (Fspath.concat fspath here))))
   in
   if Sys.win32 then begin
-    check Path.empty path;
+    (* A followed root still needs the reviewed link comparison in statFn. *)
+    begin match Path.deconstruct path with
+    | Some (name, tail) when rootChecked && not (Path.followLink Path.empty) ->
+        check (Path.child Path.empty name) tail
+    | _ -> check Path.empty path
+    end;
     (* findWorkingDir can resolve the leaf before staging anything. *)
     if Path.followLink path then ignore (getType true fspath path)
   end

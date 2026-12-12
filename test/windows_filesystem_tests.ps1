@@ -530,6 +530,35 @@ Test-ReplicaPair 'root-staged-recovery' {
     Assert-Condition (@(Get-ChildItem -LiteralPath $state -File -Filter 'tm*').Count -eq 0) 'Failed recovery'
 }
 
+Test-ReplicaPair 'root-junction' {
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$left/item", 'pending')
+    $null = Invoke-Engine scan
+    $before = Get-ArchiveSnapshot
+    [IO.Directory]::Move($right, "$base/saved")
+    # Even a junction pointing to the original directory must be refused.
+    $null = New-Item -ItemType Junction -Path $right -Target "$base/saved"
+    try {
+        Assert-RootFailure sync $right 'junction'
+        Assert-RootFailure scan $right 'junction'
+        Assert-Condition ((Get-ArchiveSnapshot) -ceq $before -and
+            -not [IO.File]::Exists("$base/saved/item")) 'Synced through a root junction'
+    } finally { [IO.Directory]::Delete($right) }
+    [IO.Directory]::Move("$base/saved", $right)
+    Sync-Change left_to_right
+}
+
+Test-ReplicaPair 'root-file' {
+    foreach ($dir in $left, $right) { [IO.File]::WriteAllText("$dir/item", 'initial') }
+    $null = Invoke-Engine open_profile @{root1 = "$left/item"; root2 = "$right/item"; prefs = @('log = false')}
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$left/item", 'longer edit')
+    Sync-Change left_to_right
+    [IO.File]::WriteAllText("$right/item", 'reverse')
+    Sync-Change right_to_left
+    Assert-Condition ([IO.File]::ReadAllText("$left/item") -ceq 'reverse') 'File root update failed'
+}
+
 Test-ReplicaPair 'root-first-copy' {
     [IO.Directory]::Delete($right)
     $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false')}

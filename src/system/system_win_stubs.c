@@ -345,11 +345,12 @@ static value win_alloc_stats(uintnat dev, uintnat ino, uintnat kind,
   CAMLreturn (v);
 }
 
-/* The fast stat path omits the volume and folds the file index. For the
-   two replica directories we need both values from the same handle. */
+/* Read type and full ID together. Never treat a reparse point as an
+   ordinary directory before the caller has applied lstat's tag policy. */
 CAMLprim value win_directory_id(value path)
 {
   CAMLparam1(path);
+  CAMLlocal2(result, identity);
   BY_HANDLE_FILE_INFORMATION info;
   char id[27];
   DWORD err = ERROR_SUCCESS;
@@ -365,20 +366,27 @@ CAMLprim value win_directory_id(value path)
   } else {
     if (!GetFileInformationByHandle(h, &info))
       err = GetLastError();
-    else if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-      err = ERROR_DIRECTORY;
-    else if (!info.nFileIndexLow && !info.nFileIndexHigh)
-      err = ERROR_NOT_SUPPORTED;
-    CloseHandle(h);
+    if (!CloseHandle(h) && err == ERROR_SUCCESS)
+      err = GetLastError();
   }
   caml_stat_free(wpath);
   caml_acquire_runtime_system();
   if (err != ERROR_SUCCESS) {
     win_storage_error(err, "reading replica directory ID", path);
   }
-  snprintf(id, sizeof id, "%08lx-%08lx%08lx", info.dwVolumeSerialNumber,
-           info.nFileIndexHigh, info.nFileIndexLow);
-  CAMLreturn(caml_copy_string(id));
+  identity = Val_none;
+  if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+    if (!info.nFileIndexLow && !info.nFileIndexHigh)
+      win_storage_error(ERROR_NOT_SUPPORTED, "reading replica directory ID", path);
+    snprintf(id, sizeof id, "%08lx-%08lx%08lx", info.dwVolumeSerialNumber,
+             info.nFileIndexHigh, info.nFileIndexLow);
+    identity = caml_copy_string(id);
+    identity = caml_alloc_some(identity);
+  }
+  result = caml_alloc_small(2, 0);
+  Field(result, 0) = Val_bool((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+  Field(result, 1) = identity;
+  CAMLreturn(result);
 }
 
 /* FileCaseSensitiveInfo (23) and FILE_CS_FLAG_CASE_SENSITIVE_DIR (1)
