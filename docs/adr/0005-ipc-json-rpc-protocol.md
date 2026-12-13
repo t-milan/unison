@@ -49,7 +49,7 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 - `ping` → `{protocol_version, unison_version, unison_dir, state}`
 - `list_profiles` returns profile summaries, including `gui_compatible`. The desktop requires explicit true before reconstructing a profile as roots and preferences. A false or missing flag prevents selection. Named CLI profile loading remains available. See [Profiles](../MIGRATION.md#profiles).
 - `create_profile` `{name, root1, root2, label?}` → `{name, label, key, roots}`
-- `save_profile` accepts a name, one to eight pairs, label, ignore and ignorenot rules, confirmations, auto, sync_times, ignore_archives, sync_mode, size and time filters, and overwrite. Both write methods check existing files for unsupported directives even with overwrite enabled, then replace via a flushed temporary file.
+- `save_profile` accepts a name, one to eight pairs, label, ignore and ignorenot rules, confirmations, auto, sync_times, ignore_archives, open_each_file, sync_mode, size and time filters, and overwrite. Both write methods check existing files for unsupported directives even with overwrite enabled, then replace via a flushed temporary file.
 - `delete_profile` `{name}` → `{deleted: true}`
 - `open_profile` `{name}` or `{root1, root2}` → `{profile, root1, root2, root1_label, root2_label, is_remote}`
 - `open_profile` also accepts an integer `session` (0–7). The first open replaces all previous sessions. Pass `keep_sessions: true` on subsequent opens with unused slots to retain earlier scans and their archive locks.

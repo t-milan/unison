@@ -546,6 +546,9 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
     if (settings_.ignoreArchives) {
         prefs.push_back("ignorearchives = true");
     }
+    if (settings_.openEachFile) {
+        prefs.push_back("openeachfile = true");
+    }
     switch (settings_.syncMode) {
     case SyncMode::MirrorLeft:
         if (!pair.left.empty()) prefs.push_back("force = " + pair.left);

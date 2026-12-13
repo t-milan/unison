@@ -52,6 +52,8 @@ let openfile f flags perms = System.openfile (path f) flags perms
 
 let opendir f = System.opendir (path f)
 
+let directory_stats f = System.directory_stats (path f)
+
 let open_in_gen flags mode f =
   System.open_in_gen flags mode (path f)
 

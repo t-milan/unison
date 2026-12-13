@@ -39,6 +39,13 @@ val rename : fspath -> fspath -> unit
 val stat : fspath -> Unix.LargeFile.stats
 val lstat : fspath -> Unix.LargeFile.stats
 val opendir : fspath -> dir_handle
+(* Every entry of a directory, with its [lstat] result where the directory
+   alone provides it, or None for the whole directory when this platform or
+   file system offers no such listing. An entry without stats needs [lstat].
+   Directory entries can lag behind a file that is open for writing, and
+   behind changes made through another hard link. *)
+val directory_stats :
+  fspath -> (string * Unix.LargeFile.stats option) list option
 val openfile :
   fspath -> Unix.open_flag list -> Unix.file_perm -> Unix.file_descr
 

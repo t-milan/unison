@@ -177,8 +177,8 @@ let getAux ?stats fromRoot fspath path getProps =
        try
          let stats =
            match stats with
-             Some stats -> stats
-           | None -> statFn fromRoot fspath path in
+             Some stats when not (fromRoot && Path.followLink path) -> stats
+           | _ -> statFn fromRoot fspath path in
          debugV (fun () ->
                    Util.msg "%s: %b %f %f\n"
                      (Fspath.toDebugString (Fspath.concat fspath path))
@@ -258,10 +258,10 @@ let getBasicFromStats fspath path stats =
 let getBasicWithRess fromRoot fspath path =
   getAux fromRoot fspath path (fun _ _ st i -> Props.getWithRess st i)
 
-let get ?(archProps = Props.dummy) fromRoot fspath path =
+let get ?(archProps = Props.dummy) ?stats fromRoot fspath path =
   let getProps fspath path stats typ =
     Props.get ~archProps fspath path stats typ in
-  getAux fromRoot fspath path getProps
+  getAux ?stats fromRoot fspath path getProps
 
 let basic x =
   { typ = x.typ;

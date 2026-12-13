@@ -427,6 +427,7 @@ let parse_extra_profile_metadata name =
   let auto_pref = ref false in
   let sync_times = ref true in
   let ignore_archives = ref false in
+  let open_each_file = ref false in
   let sync_mode = ref "two_way" in
   let min_size_val = ref 0L in
   let min_size_unit = ref "none" in
@@ -542,6 +543,7 @@ let parse_extra_profile_metadata name =
                     | "auto" -> boolean auto_pref
                     | "times" -> boolean sync_times
                     | "ignorearchives" -> boolean ignore_archives
+                    | "openeachfile" -> boolean open_each_file
                     | _ -> unsupported ())
                | None -> unsupported ()
              end
@@ -558,6 +560,7 @@ let parse_extra_profile_metadata name =
     !auto_pref,
     !sync_times,
     !ignore_archives,
+    !open_each_file,
     !sync_mode,
     !min_size_val,
     !min_size_unit,
@@ -575,6 +578,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
         auto_pref,
         sync_times,
         ignore_archives,
+        open_each_file,
         sync_mode,
         min_size_val,
         min_size_unit,
@@ -611,6 +615,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("auto", Json.bool auto_pref);
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
+      ("open_each_file", Json.bool open_each_file);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
       ("min_size_unit", Json.string min_size_unit);
@@ -1021,6 +1026,7 @@ let handle_save_profile params =
   let auto_pref = opt_bool params "auto" false in
   let sync_times = opt_bool params "sync_times" true in
   let ignore_archives = opt_bool params "ignore_archives" false in
+  let open_each_file = opt_bool params "open_each_file" false in
   let sync_mode =
     match opt_string params "sync_mode" with
     | Some (("two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right") as m) -> m
@@ -1083,7 +1089,8 @@ let handle_save_profile params =
       if confirm_merge then output_string ch "confirmmerge = true\n";
       if auto_pref then output_string ch "auto = true\n";
       Printf.fprintf ch "times = %b\n" sync_times;
-      if ignore_archives then output_string ch "ignorearchives = true\n");
+      if ignore_archives then output_string ch "ignorearchives = true\n";
+      if open_each_file then output_string ch "openeachfile = true\n");
   let pairs_json =
     List.map
       (fun (l, r) ->
@@ -1105,6 +1112,7 @@ let handle_save_profile params =
       ("auto", Json.bool auto_pref);
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
+      ("open_each_file", Json.bool open_each_file);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
       ("min_size_unit", Json.string min_size_unit);

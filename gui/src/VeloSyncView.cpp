@@ -367,7 +367,7 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                 <Grid rows="auto,auto,auto,*" padding="10" rowspacing="10">
                     <!-- Card 1: Mode & Archive -->
                     <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
-                        <Grid rows="auto,auto,auto,auto" rowspacing="8">
+                        <Grid rows="auto,auto,auto,auto,auto" rowspacing="8">
                             <Grid row="0" columns="*,auto" columnspacing="6">
                                 <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
                                 <InfoBadge id="infoSyncMode" column="1" valign="center" />
@@ -383,6 +383,12 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                                           text="Ignore saved Unison archive (treat as first-time sync)"
                                           checked="false" valign="center" />
                                 <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="4" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkOpenEachFile" column="0"
+                                          text="Check each file directly when comparing (slower)"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoOpenEachFile" column="1" valign="center" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -1605,6 +1611,7 @@ void VeloSyncView::updateModeIndicators() {
         std::string txt = syncModeLabel(settings_.syncMode);
         if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
+        if (settings_.openEachFile) txt += "  |  Each file checked";
         if (settings_.hasSizeFilter()) txt += "  |  Size filter";
         if (settings_.hasTimeFilter()) txt += "  |  Time filter";
         lblModeBadge_->setText(txt);
@@ -2427,6 +2434,14 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "Helpful when merging folders without propagating past deletions, but slower on large trees.");
 
     wireInfo(
+        "infoOpenEachFile",
+        "Opens every file to read its size and modification time during Compare (Unison's 'openeachfile = true' preference).\n\n"
+        "By default, Compare reads these details from the folder listing, which is several times faster. "
+        "Windows can leave a listing out of date in two cases: a file with several hard links that was changed through another name, "
+        "and a file that a program is still writing. Turn this on if your folders contain hard-linked files that change. "
+        "Files are always checked again before Sync replaces them.");
+
+    wireInfo(
         "infoBigDel",
         "Asks for explicit confirmation before syncing if an entire folder root would be emptied (Unison's 'confirmbigdel' safety guard).\n\n"
         "Why it exists: Protects against accidentally wiping a replica if an external drive, network share, or mount point is temporarily disconnected.");
@@ -2789,6 +2804,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     auto* cmbSyncMode       = dlg.getById<velo::ComboBox>("cmbSyncMode");
     auto* chkSyncTimes      = dlg.getById<velo::CheckBox>("chkSyncTimes");
     auto* chkIgnoreArch     = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
+    auto* chkOpenEachFile   = dlg.getById<velo::CheckBox>("chkOpenEachFile");
     auto* chkBigDel         = dlg.getById<velo::CheckBox>("chkBigDel");
     auto* chkMerge          = dlg.getById<velo::CheckBox>("chkConfirmMerge");
     auto* chkAuto           = dlg.getById<velo::CheckBox>("chkAutoAccept");
@@ -2818,6 +2834,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     }
     if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
     if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
+    if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
     if (chkMerge) chkMerge->setChecked(settings_.confirmMerge);
     if (chkAuto) chkAuto->setChecked(settings_.autoAccept);
@@ -2834,8 +2851,8 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
 
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
-        btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkBigDel, chkMerge, chkAuto,
-                          txtNewExcl, txtNewIncl]() {
+        btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkOpenEachFile, chkBigDel,
+                          chkMerge, chkAuto, txtNewExcl, txtNewIncl]() {
             // If user typed a rule without clicking Add, capture it automatically so nothing is lost
             if (txtNewExcl && !txtNewExcl->getText().empty()) {
                 std::string pat = normalizeFilterRule(txtNewExcl->getText());
@@ -2864,6 +2881,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
             }
             next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
+            next.openEachFile      = chkOpenEachFile ? chkOpenEachFile->isChecked() : false;
             next.confirmBigDeletes = chkBigDel ? chkBigDel->isChecked() : true;
             next.confirmMerge      = chkMerge ? chkMerge->isChecked() : false;
             next.autoAccept        = chkAuto ? chkAuto->isChecked() : false;

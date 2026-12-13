@@ -13,6 +13,9 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- On Windows, Compare reads file sizes, times and attributes from folder listings instead of opening each file. An unchanged comparison of 100,000 files per side on an NVMe drive took [1.9 s instead of 9.7 s](docs/BENCHMARKING.md#reading-metadata-from-directory-entries). Windows can leave a listing out of date for a hard-linked file changed through another name, and for a file a program is still writing. Set the new `openeachfile` preference, or **Check each file directly when comparing** in the desktop settings, to open each file as before. Files are still checked again before Sync replaces them. Network shares, links and file systems without this listing always open each file.
+- Compare lists Windows folders without reading legacy 8.3 short names. An unchanged comparison of 100,000 files per side took [18% less time](docs/BENCHMARKING.md#listing-directories-without-short-names) on an NVMe drive. A drive or share lost while Compare reads a folder now stops the comparison with a storage error.
+
 - Windows can stage individual files in a protected temporary folder when copying to UNC shares. Sync took [16–23% less time](docs/BENCHMARKING.md#unc-file-staging) in four localhost SMB tests.
 - Windows Sync opens an ordinary replica root once for its type and identity during each transfer path check. This reduces repeated metadata requests when updating many files.
 - Sync rechecks Windows replica identity between operations. A drive letter reassigned during Sync could previously redirect a deletion into an unrelated folder. Recognized device and network I/O failures stop pending work. Reconnect the original storage and compare again.

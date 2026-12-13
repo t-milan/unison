@@ -51,6 +51,8 @@ let utimes = Unix.utimes
 let set_times_perm _ _ _ _ = None
 let link s d = Unix.link s d
 let openfile = Unix.openfile
+let directory_stats _ = None
+
 let opendir f =
   let h = Unix.opendir f in
   { readdir =  (fun () -> Unix.readdir h);

@@ -173,24 +173,76 @@ trees under each `--pair` directory. Each build gets its own isolated
 
 | Phase | Replicas |
 |---|---|
-| `initial` | No archive. One repetition. |
+| `initial` | No archive. The state directory is emptied before every repetition. |
 | `unchanged` | Archive exists and nothing changed. |
 | `one-percent` | Every hundredth left file rewritten with a later time. |
 | `all-changed` | With `--dense`, every left file rewritten. |
 
-Build order alternates each repetition. `initial` runs once, so the first
-build reads freshly written files and the second gets warm metadata. Do not
-compare builds on `initial` or on the first `all-changed` repetition. Both
-pay for newly written files, which took 39–99 seconds here instead of 2–4.
+Every row has a `cache` field. After the harness writes files, it times one
+extra repetition 0 with `cache` set to `fresh`. That run is the first to read
+the new files. Only the first build gets it, so never compare builds on it.
+In the first measurements, fresh files took 39–99 seconds here instead of 2–4
+for 10,000 files. Repetitions 1 to `--reps` alternate the build order and
+are `warm` by default.
+
+`--cache cold` empties the system working set, writes modified pages and purges
+the standby list before each repetition, as the `cold-system` mode of the OCaml
+harness does. This drops NTFS metadata, so a scan reads the MFT and directory
+indexes from the device. It needs an elevated prompt and refuses to start
+otherwise. `--cache both` runs a cold and then a warm sample for each build and
+repetition. Fresh runs never purge first.
 
 - `compare_ms` runs from **Compare** until the presenter is idle and the first
   64 rows can be read. `present_ms` starts at the final engine callback.
 - `search_ms`, `restore_ms` and `sort_ms` time one search with a single match,
   clearing it and reversing the path sort, each through the first page.
-- `peak_bytes` is the client's peak working set. The engine is not included.
+- `peak_bytes` is the client's peak working set. `engine_peak_bytes` and
+  `engine_peak_private_bytes` are the engine's peak working set and peak
+  private commit. `engine_user_ms` and `engine_kernel_ms` are its CPU times
+  since launch, read before the client closes it. Windows counts CPU time in
+  15.6 ms ticks.
+- Rows also record whether the harness was elevated and Microsoft Defender's
+  real-time protection state.
 - After the timers, the harness checks the totals, matching count and bytes. It
   walks every result row to check path, descending order, selection and
   direction.
+
+The per-run timeout is 960 seconds or 50 ms per file, whichever is larger.
+Override it with `--timeout`. Print medians and ranges for one or more
+result files with:
+
+```powershell
+python -B test/bench_compare.py --summarize compare.jsonl
+```
+
+### Timing Compare stages
+
+The [compare-stage patch](bench/2026-12-13-compare-stages.patch) targets
+`4ca0dc9` and adds counters to a separate diagnostic engine. Export and build
+it as for the [staging patch](#timing-individual-operations), then add
+`--profile-stages` to the harness. Each row gets a `stages` object with call
+counts and total milliseconds. `--summarize` prints a table for each phase.
+
+| Counter | Covers |
+|---|---|
+| `rpc-open` | The `open_profile` request: preferences, root connection and root checks. |
+| `rpc-scan` | The whole `scan` request up to the result object. It contains every counter below except `json-send`. |
+| `scan-connect`, `find-updates`, `reconcile`, `scan-commit` | The parts of `Uicommon.Session.scan`. A first scan commits the archive in `scan-commit`. |
+| `archive-lock`, `archive-load`, `root-check` | Per root, inside `find-updates`. Root checks run before and after scanning. |
+| `find-local` | The walk of one replica, including the counters below. |
+| `fpcache-init`, `fpcache-finish` | Loading and saving the fingerprint cache. |
+| `list-dir` | Reading one directory's entries. |
+| `stat` | `Fileinfo.get` for each scanned path. |
+| `fingerprint` | `Fpcache.fingerprint`, including cache hits. |
+| `ipc-prepare` | Filtering results, collecting the matching-file sample and building the result. It contains `json-build`. |
+| `json-build` | Converting the differences and summary to JSON values. |
+| `json-send` | Serializing and writing the result to the pipe. |
+
+Nested counters overlap. At 100,000 unchanged files the instrumented engine
+took [6.5% longer](#where-compare-spends-its-time), about 2 µs per timed
+call. Use uninstrumented builds for speed claims. The client's share is about `compare_ms` minus
+`rpc-open`, `rpc-scan` and `json-send`. That includes the pipe, JSON parsing
+and the presenter.
 
 CI runs one 201-file repetition with no timing threshold. The pre-change client
 used `std::vector` rows. To measure it, build `Compare_bench.cpp` against
@@ -328,6 +380,265 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Desktop comparison baseline at 10,000 and 100,000 files
+
+December 13, 2026, on the [reference machine](#reference-machine), not elevated,
+with Microsoft Defender real-time protection on. The engine is `4ca0dc9`, which
+has the same code as `d74a3a5` (engine SHA-256 `eb3afb39`). The client is
+`4ca0dc9` with the engine counters added to
+[`Compare_bench.cpp`](../gui/tests/Compare_bench.cpp). Both replicas were on
+the NVMe drive. The [raw records](bench/2026-12-13-compare-baseline-nvme.jsonl)
+come from one `--dense --reps 5` run per size. Warm cells show the median of
+five runs with the range in brackets. Fresh cells are the single first read of
+newly written files.
+
+| Phase | 10,000 files, ms | 100,000 files, ms |
+|---|---:|---:|
+| First comparison, fresh | 79,179 | 803,505 |
+| First comparison, warm | 3,514 [3,491, 3,680] | 34,072 [33,834, 34,153] |
+| Unchanged | 1,286 [1,254, 1,403] | 11,710 [11,660, 11,921] |
+| 1% changed, fresh | 1,800 | 16,163 |
+| 1% changed, warm | 1,241 [1,219, 1,251] | 11,477 [11,413, 11,729] |
+| All changed, fresh | 42,614 | 392,439 |
+| All changed, warm | 1,641 [1,633, 1,731] | 16,482 [16,413, 17,802] |
+
+| Peak working set, MiB | 10,000 engine | 10,000 client | 100,000 engine | 100,000 client |
+|---|---:|---:|---:|---:|
+| First comparison, warm | 39 | 9 | 231 | 9 |
+| Unchanged | 37 | 9 | 175 | 9 |
+| All changed, warm | 80 | 80 | 702 | 752 |
+
+- **Warm comparisons scale linearly and are bound by engine CPU.** Engine
+  CPU time was within 1% of the warm unchanged compare time at both sizes,
+  and 77% of it was kernel time. Most of the time goes to file system calls,
+  not to waiting for the drive.
+- **Freshly written files are 22 to 26 times slower to read** than warm files
+  when every file is hashed.
+  The engine used 67 s of CPU during the 804 s fresh first comparison, so it
+  was mostly waiting. Defender's on-access scan is the likely cause. This
+  was not isolated, because Defender stays enabled for these measurements.
+  Users meet this case when comparing right after copying a large folder in.
+- **A large result list costs memory on both sides.** 100,000 differences
+  took 702 MiB in the engine and 752 MiB in the client, about 7 KiB per row
+  in each process. Showing the presenter's first page took 173 ms.
+- Cold NTFS metadata needs an elevated `--cache cold` run and is not
+  measured yet.
+
+### Where Compare spends its time
+
+The [compare-stage patch](#timing-compare-stages) ran with the same client and
+fixture shape, `--dense --reps 3`. The [raw records](bench/2026-12-13-compare-stages.jsonl)
+hold every counter. Medians in milliseconds for warm runs at 100,000 files:
+
+| Counter | Unchanged | First comparison | All changed |
+|---|---:|---:|---:|
+| `compare_ms` (client) | 12,477 | 34,388 | 20,787 |
+| `rpc-scan` | 12,420 | 34,345 | 17,824 |
+| `stat`, 202,002 calls | 8,100 | 8,215 | 10,909 |
+| `list-dir`, 2,002 directories | 2,613 | 2,615 | 2,774 |
+| `fingerprint` | — | 20,547 | 361 |
+| `archive-load` | 496 | 0 | 530 |
+| `fpcache-init` | 481 | 0 | 573 |
+| `reconcile` | 0 | 1,596 | 694 |
+| `scan-commit` | 0 | 648 | 0 |
+| `json-build` | 0 | 0 | 1,110 |
+| `json-send` | 12 | 12 | 1,125 |
+
+- The engine accounts for all but about 45 ms of an unchanged Compare. With
+  100,000 differences, the client needs about 1.8 s after the engine has
+  sent its result, of which the presenter takes 233 ms. The rest is reading
+  and parsing the JSON.
+- **Reading each file's metadata takes 40 µs.** That is 65% of an unchanged
+  Compare. Listing directories adds 13 µs per entry, another 21%.
+- Hashing 32-byte files costs 103 µs each. That is opening, reading and
+  closing a file, not BLAKE3.
+- With 100,000 differences, building and sending the JSON result takes 2.2 s.
+- The instrumented unchanged Compare took 6.5% longer than the uninstrumented
+  baseline at 100,000 files. At 10,000 files the ranges overlapped.
+
+### Windows metadata calls
+
+[`bench_metadata.py`](../test/bench_metadata.py) walks one disposable tree with
+several Windows APIs in a shuffled order each round. It only reads. It records
+wall time and the probe's own kernel and user CPU time.
+
+```powershell
+python -B test/bench_metadata.py C:\test --target NVMe --files 10000 --rounds 5 --out metadata.jsonl
+```
+
+[Results](bench/2026-12-13-metadata-probe.jsonl) on the NVMe drive, median
+microseconds per entry. The 100,000-file run used three rounds. It predates
+the two `find-*` strategies.
+
+| Strategy | 10,100 entries | 101,000 entries |
+|---|---:|---:|
+| `os.scandir` names only | 13.8 | 14.0 |
+| `FindFirstFileW` names only, as `Unix.readdir` | 14.6 | — |
+| `FindFirstFileExW` with `FindExInfoBasic` and large fetch | 2.3 | — |
+| Enumeration plus the engine's per-file open and query | 59.4 | 61.2 |
+| Enumeration plus `GetFileInformationByName` per file | 54.3 | 53.9 |
+| `FileIdExtdDirectoryInfo` on a directory handle, with all metadata | 3.5 | 3.3 |
+
+- `FindFirstFileW` also returns each entry's 8.3 short name. Skipping it made
+  name listing six times faster. The engine listed directories this way.
+- `GetFileInformationByName` saves only 10% compared with opening each file.
+  This explains the [rejected metadata lookup](#rejected-metadata-lookup).
+- Reading all metadata through directory handles costs less than listing
+  names did. Replacing per-file queries this way could save most of the
+  `stat` time. See the [roadmap](ROADMAP.md#6-speed-up-comparison-and-review)
+  for the correctness questions.
+
+### Listing directories without short names
+
+The engine listed directories through OCaml's `Unix.readdir`, which calls
+`FindFirstFileW`. Windows now uses `FindFirstFileExW` with `FindExInfoBasic`
+and `FIND_FIRST_EX_LARGE_FETCH` ([`win_list_directory`](../src/system/system_win_stubs.c)).
+The names, order handling and validation are unchanged. Errors now use the same
+storage classification as `lstat`, so a lost drive or share during a listing
+stops the scan instead of reading as an empty folder.
+
+The [paired run](bench/2026-12-13-listdir-paired.jsonl) on December 13, 2026
+alternated the original engine (`4ca0dc9`, SHA-256 `eb3afb39`) and the new
+engine (SHA-256 `1076f6eb`) over the same NVMe fixture. Both used the same
+client. Each cell shows the median of five warm runs in milliseconds, with
+the range in brackets.
+
+| Phase | Files | Original | New | Change |
+|---|---:|---:|---:|---:|
+| Unchanged | 10,000 | 1,214.8 [1,209.7, 1,228.9] | 1,006.5 [992.4, 1,010.8] | −17.1% |
+| 1% changed | 10,000 | 1,228.9 [1,212.1, 1,451.2] | 1,007.8 [1,003.0, 1,318.7] | −18.0% |
+| All changed | 10,000 | 1,717.3 [1,689.8, 2,607.4] | 1,446.6 [1,428.8, 1,467.0] | −15.8% |
+| First comparison | 10,000 | 3,561.4 [3,446.5, 3,999.6] | 3,213.4 [3,202.5, 3,377.7] | −9.8% |
+| Unchanged | 100,000 | 11,805.4 [11,765.9, 12,196.8] | 9,687.8 [9,677.6, 10,122.2] | −17.9% |
+| 1% changed | 100,000 | 12,003.9 [11,641.7, 12,553.8] | 9,560.4 [9,550.2, 9,850.5] | −20.4% |
+| First comparison | 100,000 | 34,487.6 [34,183.3, 35,462.5] | 32,257.4 [32,054.5, 33,916.1] | −6.5% |
+
+In every phase except 1% changed at 10,000 files, the slowest new run was
+faster than the fastest original run. In that phase, one new sample of
+1,318.7 ms overlapped. The savings match the
+[profiled](#where-compare-spends-its-time) `list-dir` time. Engine and client
+memory were unchanged. Claude Code stopped the run during the 100,000-file
+all-changed phase because the computer ran low on memory. That phase is still
+missing.
+
+The same engines then ran at 10,000 files, `--dense --reps 5`, with both
+replicas on the USB HDD ([records](bench/2026-12-13-listdir-paired-usb.jsonl))
+and then on the SATA HDD ([records](bench/2026-12-13-listdir-paired-sata.jsonl)):
+
+| Phase | Drive | Original | New | Change |
+|---|---|---:|---:|---:|
+| Unchanged | USB HDD | 1,014.1 [1,004.0, 1,037.9] | 814.2 [797.8, 836.0] | −19.7% |
+| 1% changed | USB HDD | 1,023.3 [1,002.6, 1,053.2] | 817.2 [790.7, 844.0] | −20.1% |
+| All changed | USB HDD | 1,729.4 [1,575.9, 2,424.7] | 1,332.0 [1,314.9, 1,340.8] | −23.0% |
+| First comparison | USB HDD | 3,049.3 [2,862.1, 3,270.9] | 2,946.6 [2,748.0, 3,166.2] | −3.4% |
+| Unchanged | SATA HDD | 842.0 [778.2, 862.1] | 830.5 [817.0, 904.4] | −1.4% |
+| 1% changed | SATA HDD | 805.6 [801.6, 841.8] | 818.9 [772.1, 921.1] | +1.7% |
+| All changed | SATA HDD | 1,265.1 [1,208.4, 2,054.2] | 1,265.8 [1,245.0, 1,441.0] | +0.1% |
+| First comparison | SATA HDD | 3,109.9 [2,627.8, 3,257.6] | 2,945.0 [2,718.0, 3,294.7] | −5.3% |
+
+- **The saving depends on whether the volume creates 8.3 names.** The NVMe
+  system volume and the USB HDD create them. The SATA HDD volume does not, so
+  `FindFirstFileW` had no short names to return there, and the two engines
+  did not differ. `dir /x` on a new file shows which applies.
+- These are warm runs, so the drive's speed does not enter. Warm unchanged
+  comparisons on both hard drives were faster than on the NVMe system volume
+  with the same engine. Per-file opens appear to cost more on the system
+  volume. Cold runs on the hard drives still need an elevated prompt.
+
+### Reading metadata from directory entries
+
+The engine now applies the prototype
+[patch](bench/2026-12-13-directory-stats.patch) below during the scan before
+review, unless the `openeachfile` preference is set. Checks made during Sync
+still open each file. The patch adds `win_directory_stats`, which reads a
+folder's entries through one directory handle with
+`GetFileInformationByHandleEx(FileIdExtdDirectoryInfo)`. The scan then uses
+each entry's size, times, attributes and file ID instead of opening the file.
+It computes the same `lstat` fields the engine's Windows `lstat` computes
+from `FILE_ALL_INFORMATION`, except the link count, which nothing reads. It
+falls back to per-file queries for:
+
+- reparse points, so links keep lstat's tag policy and `follow`;
+- file IDs wider than 64 bits;
+- network shares, whose client may cache directory entries;
+- file systems without this query;
+- any folder whose first batch fails, where the name listing decides with
+  its established errors.
+
+A first version opened the folder without following links. The Windows
+filesystem suite caught that a followed directory link then listed as empty.
+
+#### When directory entries are stale
+
+[`check_directory_entries.py`](../test/check_directory_entries.py) changes
+files in a disposable folder and compares each directory entry with a query
+on the file. It ran on all three drives
+([records](bench/2026-12-13-directory-entries.jsonl)):
+
+```powershell
+python -B test/check_directory_entries.py C:\test --target NVMe --out entries.jsonl
+```
+
+| Case | NVMe | USB HDD | SATA HDD |
+|---|---|---|---|
+| Written and closed, truncated, times or read-only set, mapped write, replaced by rename | current | current | current |
+| Appended, writer still open and not flushed | size, mtime, ctime stale | size, mtime, ctime stale | size, mtime stale |
+| Same-size overwrite, writer still open | mtime stale | mtime stale | mtime stale |
+| Appended and flushed, writer still open | current | current | current |
+| Writer closed while another program keeps a read handle | current | current | current |
+| Hard link changed through its other name | size, mtime, ctime stale | size, mtime, ctime stale | size, mtime stale |
+| The same, after any open through this name | current | current | current |
+| Symbolic link, junction | reparse tag reported | reparse tag reported | reparse tag reported |
+
+An open writer's entry catches up when it flushes or closes. Compare would
+see such a change one Compare later. That is the same as a write made just
+after Compare, and propagation already rechecks the destination before
+replacing it. **A change made through another hard link stays invisible**
+until something opens the file by this name. The entry has no link count,
+so the scan cannot tell which files are hard-linked.
+
+#### Paired timing
+
+The [paired run](bench/2026-12-13-entries-paired.jsonl) on December 13, 2026
+alternated the listing engine (SHA-256 `1076f6eb`) and the first prototype over
+the same disposable trees, `--reps 5`, with the same client. Runs at 10,000
+files used `--dense`. The 100,000-file run omitted it to limit memory. Warm medians in milliseconds,
+range in brackets:
+
+| Phase | Drive, files | Listing engine | Prototype | Change |
+|---|---|---:|---:|---:|
+| Unchanged | NVMe, 10,000 | 1,007.0 [1,004.7, 1,038.0] | 236.5 [234.3, 236.9] | −76.5% |
+| 1% changed | NVMe, 10,000 | 1,020.2 [1,008.9, 1,104.4] | 220.9 [203.8, 222.2] | −78.3% |
+| All changed | NVMe, 10,000 | 1,476.4 [1,460.2, 2,477.9] | 677.9 [626.1, 689.2] | −54.1% |
+| First comparison | NVMe, 10,000 | 3,318.1 [3,257.6, 3,429.7] | 2,646.7 [2,546.4, 2,746.5] | −20.2% |
+| Unchanged | USB HDD, 10,000 | 786.2 [756.2, 788.9] | 219.7 [218.1, 222.9] | −72.1% |
+| 1% changed | USB HDD, 10,000 | 772.5 [768.0, 789.5] | 205.6 [204.5, 206.8] | −73.4% |
+| All changed | USB HDD, 10,000 | 1,232.1 [1,198.4, 2,027.8] | 649.0 [644.2, 671.7] | −47.3% |
+| First comparison | USB HDD, 10,000 | 2,627.9 [2,618.0, 2,740.2] | 2,142.9 [2,094.2, 2,239.0] | −18.5% |
+| Unchanged | SATA HDD, 10,000 | 754.1 [752.6, 769.9] | 219.4 [218.5, 221.6] | −70.9% |
+| 1% changed | SATA HDD, 10,000 | 754.7 [739.1, 802.8] | 205.6 [204.7, 221.3] | −72.8% |
+| All changed | SATA HDD, 10,000 | 1,222.5 [1,199.0, 1,915.6] | 675.1 [660.0, 691.9] | −44.8% |
+| First comparison | SATA HDD, 10,000 | 2,560.8 [2,439.2, 2,621.2] | 2,035.2 [2,009.8, 3,104.6] | −20.5% |
+| Unchanged | NVMe, 100,000 | 9,672.5 [9,627.7, 9,683.9] | 1,853.9 [1,848.6, 1,861.1] | −80.8% |
+| 1% changed | NVMe, 100,000 | 9,527.8 [9,511.2, 9,820.9] | 1,661.6 [1,654.8, 1,675.6] | −82.6% |
+| First comparison | NVMe, 100,000 | 31,799.4 [31,675.7, 31,930.4] | 24,652.6 [24,590.8, 26,203.6] | −22.5% |
+
+The ranges did not overlap in any phase. After the link fix, a
+[confirmation run](bench/2026-12-13-entries-confirm.jsonl) of the final
+prototype (SHA-256 `51374a5f`) on NVMe at 10,000 files, `--reps 3`, gave
+the same result: unchanged 1,036.1 → 236.9 ms and 1% changed 1,069.2 →
+222.4 ms. All runs were warm. Fresh first reads are still dominated by
+reading every file, and cold runs need an elevated prompt.
+
+The production engine (SHA-256 `17d789c3`) adds the `openeachfile`
+preference and keeps Sync's checks on per-file queries. Its
+[confirmation run](bench/2026-12-13-entries-production.jsonl) on NVMe at
+10,000 files, `--reps 3`, measured unchanged 1,210.7 [1,170.8, 1,534.4] →
+300.9 [299.2, 330.7] ms. It measured 1% changed 1,394.2 [1,212.6, 1,456.8] →
+312.6 [302.2, 312.7] ms. Other work slowed both engines during this run, so
+compare it with its own baseline only. The benchmark does not
+time `openeachfile = true`. That setting uses the listing engine's code path.
 
 ### Review rows on demand
 

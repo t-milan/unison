@@ -12,7 +12,9 @@
 #include <stdexcept>
 #include <unordered_set>
 #ifdef _WIN32
+#include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #endif
 
 using namespace unison;
@@ -24,6 +26,49 @@ static double elapsed(Clock::time_point start) {
 
 static void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
+}
+
+struct EngineUsage {
+    unsigned long long peakBytes = 0, peakPrivateBytes = 0;
+    double userMs = 0, kernelMs = 0;
+};
+
+// Read the engine's counters while it is still running. It is this
+// process's only child whose image name matches the engine path.
+static EngineUsage engineUsage(const std::string& enginePath) {
+    EngineUsage usage;
+#ifdef _WIN32
+    std::string image = enginePath.substr(enginePath.find_last_of("/\\") + 1);
+    std::wstring wide(image.size() + 1, L'\0');
+    wide.resize(MultiByteToWideChar(CP_UTF8, 0, image.c_str(), -1, wide.data(), static_cast<int>(wide.size())));
+    require(!wide.empty(), "Bad engine name");
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    require(snap != INVALID_HANDLE_VALUE, "No process snapshot");
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    DWORD pid = 0;
+    int matches = 0;
+    for (BOOL ok = Process32FirstW(snap, &entry); ok; ok = Process32NextW(snap, &entry))
+        if (entry.th32ParentProcessID == GetCurrentProcessId() && _wcsicmp(entry.szExeFile, wide.c_str()) == 0) {
+            pid = entry.th32ProcessID;
+            ++matches;
+        }
+    CloseHandle(snap);
+    require(matches == 1, "Expected one engine process named " + image);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    require(process != nullptr, "Cannot open the engine process");
+    PROCESS_MEMORY_COUNTERS memory{};
+    FILETIME created, exited, kernel, user;
+    bool ok = GetProcessMemoryInfo(process, &memory, sizeof(memory)) &&
+              GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    require(ok, "Cannot read engine counters");
+    auto ms = [](FILETIME t) {
+        return (static_cast<unsigned long long>(t.dwHighDateTime) << 32 | t.dwLowDateTime) / 1e4;
+    };
+    usage = {memory.PeakWorkingSetSize, memory.PeakPagefileUsage, ms(user), ms(kernel)};
+#endif
+    return usage;
 }
 
 int main(int argc, char** argv) try {
@@ -53,7 +98,8 @@ int main(int argc, char** argv) try {
     };
     auto start = Clock::now();
     view.onCompare();
-    require(ui.waitUntil([&] { return !presenter.isBusy(); }, 900000), "Compare timed out");
+    // The Python harness enforces its own per-run timeout.
+    require(ui.waitUntil([&] { return !presenter.isBusy(); }, 24 * 3600 * 1000), "Compare timed out");
     firstPage();
     double compare = elapsed(start);
     double present = elapsed(callbackStart);
@@ -86,6 +132,7 @@ int main(int argc, char** argv) try {
     if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
         peak = memory.PeakWorkingSetSize;
 #endif
+    const EngineUsage usage = engineUsage(argv[1]);
     // Walk the entire sorted result outside the interactive timings.
     int expected = changed;
     for (size_t i = 0; i < view.rows.size(); ++i) {
@@ -100,8 +147,11 @@ int main(int argc, char** argv) try {
     require(expected == 0, "Missing results");
     presenter.shutdown();
     std::printf("{\"compare_ms\":%.3f,\"present_ms\":%.3f,\"search_ms\":%.3f,"
-                "\"restore_ms\":%.3f,\"sort_ms\":%.3f,\"peak_bytes\":%llu}\n",
-                compare, present, search, restore, sort, static_cast<unsigned long long>(peak));
+                "\"restore_ms\":%.3f,\"sort_ms\":%.3f,\"peak_bytes\":%llu,"
+                "\"engine_peak_bytes\":%llu,\"engine_peak_private_bytes\":%llu,"
+                "\"engine_user_ms\":%.1f,\"engine_kernel_ms\":%.1f}\n",
+                compare, present, search, restore, sort, static_cast<unsigned long long>(peak),
+                usage.peakBytes, usage.peakPrivateBytes, usage.userMs, usage.kernelMs);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

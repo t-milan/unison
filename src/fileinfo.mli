@@ -23,7 +23,8 @@ val checkWindowsParents : ?rootChecked:bool -> Fspath.t -> Path.local -> unit
 val checkWindowsDirectoryCase : Fspath.t -> Path.local -> unit
 val getBasic : bool (* fromRoot *) -> Fspath.t -> Path.local -> basic
 val getBasicWithRess : bool (* fromRoot *) -> Fspath.t -> Path.local -> bress
-val get : ?archProps:Props.t -> bool (* fromRoot *) -> Fspath.t -> Path.local -> t
+val get : ?archProps:Props.t -> ?stats:Unix.LargeFile.stats ->
+          bool (* fromRoot *) -> Fspath.t -> Path.local -> t
 val getBasicFromStats : Fspath.t -> Path.local -> Unix.LargeFile.stats -> basic
 val set : Fspath.t -> Path.local ->
           [`Set of Props.basic | `Copy of Path.local | `Update of Props.t] ->

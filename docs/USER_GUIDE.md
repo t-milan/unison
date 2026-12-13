@@ -49,6 +49,8 @@ An explicit `follow` rule treats the target as part of the replica, even outside
 
 Compare reports Windows junctions and volume mount points as errors. If you [previously synchronized a junction](MIGRATION.md#windows-junctions-from-earlier-runs), review the folder on both sides before changing it. To synchronize the contents, select the actual target directory as a separate pair after checking for overlap. Otherwise exclude the link. Avoid replacing folders or reconnecting drives during a sync.
 
+Compare reads each file's size and modification time from the folder listing. Windows can leave a listing out of date in two cases. One is a file with several [hard links](https://learn.microsoft.com/en-us/windows/win32/fileio/hard-links-and-junctions) that was changed through another name. The other is a file a program is still writing. Compare then misses the change until the file is next opened through this folder, or until the program closes it. Sync still checks each file again before replacing it. If your folders contain hard-linked files that change, turn on **Check each file directly when comparing** in the settings, or set `openeachfile = true` in a CLI profile. Compare is then several times slower on large folders.
+
 ## When something goes wrong
 
 | Symptom | What to do |

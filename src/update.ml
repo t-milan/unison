@@ -1661,6 +1661,26 @@ let useFastChecking () =
       Prefs.read fastcheck = `True
    || (Prefs.read fastcheck = `Default (*&& Sys.unix*))
 
+(* Optional for a peer that predates it: such a peer always opens each file,
+   which is the safe reading of [true]. *)
+let openEachFile =
+  Prefs.createBool "openeachfile" false
+    ~category:(`Advanced `Syncprocess)
+    ~local:true
+    "open each file to read its size and time during update detection"
+    ("On Windows, Unison normally reads the size, modification time and \
+      attributes of the files in a directory from the directory listing, \
+      without opening each file. NTFS updates a directory entry lazily. \
+      If a file has several hard links and is changed through another \
+      name, its entry here can show the old size and time until something \
+      opens the file by this name, so Unison misses the change. A program \
+      that still has a file open for writing can also leave the entry \
+      behind until it flushes or closes the file. When this preference is \
+      set to {\\tt true}, Unison opens each file instead, which is slower. \
+      Unison still checks a file again just before replacing it. Network \
+      shares, links and file systems without this listing always open each \
+      file.")
+
 let immutable = Pred.create "immutable"
   ~category:(`Advanced `Sync)
   ("This preference specifies paths for directories whose \
@@ -1680,7 +1700,11 @@ type scanInfo =
       dirStamp : Props.dirChangedStamp;
       rescanProps : bool;
       archHash : string;
-      showStatus : bool }
+      showStatus : bool;
+      (* Take file details from directory listings where Windows offers
+         them. Only for a scan before review: an entry can lag behind the
+         file, so checks just before changing files must query it. *)
+      listingStats : bool }
 
 (** Status display **)
 
@@ -1987,7 +2011,7 @@ let filenameError parent name status =
            device name, invalid character, trailing dot or space. Rename it \
            and compare again." (path name))
 
-let getChildren fspath path =
+let groupChildren names =
   (* Return one entry per equivalence class in ascending NameMap order.
      Preserve a second spelling for diagnostics, even for larger groups. *)
   let rec group acc name status = function
@@ -1999,7 +2023,18 @@ let getChildren fspath path =
     | [] -> acc
     | name :: rest -> group acc name (checkFilename name) rest
   in
-  next [] (List.sort (fun a b -> Name.compare b a) (Os.childrenOf fspath path))
+  next [] (List.sort (fun a b -> Name.compare b a) names)
+
+let getChildren fspath path = groupChildren (Os.childrenOf fspath path)
+
+(* Children, and the [lstat] result the listing gave for a name. *)
+let getChildrenWithStats useListing fspath path =
+  if not useListing then (getChildren fspath path, fun _ -> None) else
+  let entries = Os.childrenWithStats fspath path in
+  let stats = Hashtbl.create (List.length entries) in
+  List.iter
+    (fun (name, st) -> Option.iter (Hashtbl.replace stats name) st) entries;
+  (groupChildren (List.map fst entries), Hashtbl.find_opt stats)
 
 let readSyncLink fspath path =
   let link = Os.readLink fspath path in
@@ -2066,7 +2101,9 @@ let rec buildUpdateChildren
       (newChiOpt, List.rev !updates, false, false)
     end
   end else
-  let curChildren = ref (getChildren fspath path) in
+  let (children, childStats) =
+    getChildrenWithStats scanInfo.listingStats fspath path in
+  let curChildren = ref children in
   let emptied = not (NameMap.is_empty archChi) && !curChildren = [] in
   let hasIgnoredChildren = ref false in
   let updates = ref [] in
@@ -2092,7 +2129,7 @@ let rec buildUpdateChildren
             archive
           end else begin
             let (arch,uiChild) =
-              buildUpdateRec archive fspath path' scanInfo in
+              buildUpdateRecWithStats (childStats nm) archive fspath path' scanInfo in
             if uiChild <> NoUpdates then
               updates := (nm, uiChild) :: !updates;
             match arch with
@@ -2141,6 +2178,9 @@ let rec buildUpdateChildren
   (newChiOpt, List.rev !updates, emptied, !hasIgnoredChildren)
 
 and buildUpdateRec archive currfspath path scanInfo =
+  buildUpdateRecWithStats None archive currfspath path scanInfo
+
+and buildUpdateRecWithStats stats archive currfspath path scanInfo =
   try
     debug (fun() ->
       Util.msg "buildUpdateRec: %s\n"
@@ -2151,7 +2191,7 @@ and buildUpdateRec archive currfspath path scanInfo =
       | true, false, ArchiveDir (archDesc, _) -> Some archDesc
       | _ -> None
     in
-    let info = Fileinfo.get ?archProps true currfspath path in
+    let info = Fileinfo.get ?archProps ?stats true currfspath path in
     match (info.Fileinfo.typ, archive) with
       (`ABSENT, NoArchive) ->
         debug (fun() -> Util.msg "  buildUpdate -> Absent and no archive\n");
@@ -2675,7 +2715,8 @@ let t1 = Unix.gettimeofday () in
          on FAT filesystems. *)
       dirFastCheck = useFastChecking () && Sys.unix;
       dirStamp; rescanProps; archHash = archiveHash fspath;
-      showStatus = not !Trace.runningasserver }
+      showStatus = not !Trace.runningasserver;
+      listingStats = not (Prefs.read openEachFile) }
   in
   let (cacheFilename, _) = archiveName fspath FPCache in
   let cacheFile = Util.fileInUnisonDir cacheFilename in
@@ -3288,7 +3329,8 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
   let scanInfo =
     { fastCheck; dirFastCheck = false;
       dirStamp = Props.changedDirStamp; rescanProps = true;
-      archHash = "" (* Not used *); showStatus = false } in
+      archHash = "" (* Not used *); showStatus = false;
+      listingStats = false } in
   let (_, uiNew) = buildUpdateRec archive fspath localPath scanInfo in
   markPossiblyUpdatedRec fspath pathInArchive uiNew;
   explainUpdate pathInArchive uiNew;

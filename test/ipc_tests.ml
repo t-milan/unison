@@ -496,6 +496,7 @@ let () =
                ("sync_mode", Json.string "update_left");
                ("sync_times", Json.bool true);
                ("ignore_archives", Json.bool false);
+               ("open_each_file", Json.bool true);
                ("min_size_value", Json.int 10);
                ("min_size_unit", Json.string "kb");
                ("max_size_value", Json.int 50);
@@ -514,6 +515,8 @@ let () =
         (Json.member "sync_mode" saved_multi = Some (Json.String "update_left"));
       check "save_profile preserved sync_times"
         (Json.member "sync_times" saved_multi = Some (Json.Bool true));
+      check "save_profile preserved open_each_file"
+        (Json.member "open_each_file" saved_multi = Some (Json.Bool true));
       check "save_profile preserved ignorenot"
         (Json.member "ignorenot" saved_multi = Some (Json.Array [Json.String "Name keep.bak"]));
       check "save_profile preserved size and time span filters"
@@ -537,6 +540,8 @@ let () =
              && Json.member "min_size_unit" p = Some (Json.String "kb")
              && Json.member "time_span_kind" p = Some (Json.String "last_days")
              && Json.member "time_span_days" p = Some (Json.int 14)
+             && Json.member "open_each_file" p = Some (Json.Bool true)
+             && Json.member "gui_compatible" p = Some (Json.Bool true)
          | None -> false);
       ignore
         (call_with_prompt_handler c "delete_profile"

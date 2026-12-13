@@ -471,6 +471,16 @@ int main() {
           engine.lastScanFilter.minSizeBytes == 4096 && engine.lastScanFilter.maxSizeBytes == 2 * 1024 * 1024 &&
               engine.lastScanFilter.minMtime.has_value());
 
+    auto sentPref = [&](const char* pref) {
+        return std::find(engine.lastOpenPrefs.begin(), engine.lastOpenPrefs.end(), pref) != engine.lastOpenPrefs.end();
+    };
+    check("directory listings are trusted by default", !sentPref("openeachfile = true"));
+    SyncSettings eachFile = presenter.settings();
+    eachFile.openEachFile = true;
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("openEachFile forwarded as openeachfile pref", sentPref("openeachfile = true"));
+
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }

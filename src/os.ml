@@ -136,8 +136,7 @@ let allChildrenOf fspath path =
 
 (* Assumes that (fspath, path) is a directory, and returns the list of       *)
 (* children, except for temporary files and AppleDouble files.               *)
-let rec childrenOf fspath path =
-  List.filter
+let rec keepChild fspath path =
     (fun filename ->
        let file = Name.toString filename in
        if isAppleDoubleFile file then
@@ -166,7 +165,24 @@ let rec childrenOf fspath path =
          false
        end else
          true)
-    (allChildrenOf fspath path)
+
+and childrenOf fspath path =
+  List.filter (keepChild fspath path) (allChildrenOf fspath path)
+
+(* Same children as [childrenOf], each with its [lstat] result where the
+   directory listing provides one. *)
+and childrenWithStats fspath path =
+  match
+    Util.convertUnixErrorsToTransient "scanning directory"
+      (fun () -> Fs.directory_stats (Fspath.concat fspath path))
+  with
+  | None -> List.map (fun name -> (name, None)) (childrenOf fspath path)
+  | Some entries ->
+      List.filter_map
+        (fun (name, stats) ->
+           let name = Name.fromString name in
+           if keepChild fspath path name then Some (name, stats) else None)
+        entries
 
 (*****************************************************************************)
 (*                        ACTIONS ON FILESYSTEM                              *)

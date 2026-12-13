@@ -14,6 +14,8 @@ val exists : Fspath.t -> Path.local -> bool
 val createUnisonDir : unit -> unit
 
 val childrenOf : Fspath.t -> Path.local -> Name.t list
+val childrenWithStats :
+  Fspath.t -> Path.local -> (Name.t * Unix.LargeFile.stats option) list
 type link = { target : string; directory : bool option }
 val mlink : link Umarshal.t
 val readLink : Fspath.t -> Path.local -> link

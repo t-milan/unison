@@ -216,6 +216,8 @@ let badFileRe =
 let winFileNsPathRe2 =
   Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[/\\][/\\][?][/\\].+"))
 
+external list_directory : string -> string -> string list = "win_list_directory"
+
 let opendir d =
   (* Windows uses wildcards to retrieve the list of files in a directory.
      It is not possible to list files in a directory when the path name
@@ -223,7 +225,27 @@ let opendir d =
   let d' = if Re.execp winFileNsPathRe2 d then String.sub d 4 (String.length d - 4) else d in
   if Re.execp badFileRe d' then
     raise (Unix.Unix_error (Unix.ENOENT, "opendir", d));
-  System_generic.opendir d
+  (* Unix.opendir would also read 8.3 names; see win_list_directory. *)
+  let remaining =
+    match list_directory d (Filename.concat d "*.*") with
+    | names -> ref (Ok (List.rev names))
+    | exception (Unix.Unix_error (_, "readdir", _) as e) -> ref (Error e)
+  in
+  { System_generic.readdir = (fun () ->
+      match !remaining with
+      | Ok (name :: rest) -> remaining := Ok rest; name
+      | Ok [] -> raise End_of_file
+      | Error e -> raise e);
+    closedir = (fun () -> remaining := Ok []) }
+
+external directory_stats_impl :
+  string -> (string * Unix.LargeFile.stats option) list option
+  = "win_directory_stats"
+
+let directory_stats d =
+  let d' = if Re.execp winFileNsPathRe2 d then String.sub d 4 (String.length d - 4) else d in
+  (* Leave opendir's error for a name with wildcards. *)
+  if Re.execp badFileRe d' then None else directory_stats_impl d
 
 (****)
 

@@ -438,6 +438,193 @@ CAMLprim value win_link_is_directory(value path)
   CAMLreturn(Val_bool((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0));
 }
 
+#ifndef FIND_FIRST_EX_LARGE_FETCH
+#define FIND_FIRST_EX_LARGE_FETCH 2
+#endif
+
+/* Read every name in a directory, in enumeration order. FindExInfoBasic
+   skips the 8.3 short names that FindFirstFileW looks up for each entry;
+   on NTFS that was most of the cost of listing a directory. Errors use the
+   same operation names as OCaml's Unix.opendir and Unix.readdir, so a
+   failure after the first entry can still be reported by readdir. */
+CAMLprim value win_list_directory(value dir, value pattern)
+{
+  CAMLparam2(dir, pattern);
+  CAMLlocal3(list, cell, name);
+  WIN32_FIND_DATAW data;
+  DWORD err = 0;
+  BOOL ok;
+  HANDLE h;
+  wchar_t *wpattern = caml_stat_strdup_to_utf16(String_val(pattern));
+
+  list = Val_emptylist;
+  caml_release_runtime_system();
+  h = FindFirstFileExW(wpattern, (FINDEX_INFO_LEVELS)1 /* FindExInfoBasic */,
+                       &data, FindExSearchNameMatch, NULL,
+                       FIND_FIRST_EX_LARGE_FETCH);
+  if (h == INVALID_HANDLE_VALUE) err = GetLastError();
+  caml_acquire_runtime_system();
+  caml_stat_free(wpattern);
+  if (h == INVALID_HANDLE_VALUE) {
+    if (err == ERROR_NO_MORE_FILES) CAMLreturn(Val_emptylist);
+    win_storage_error(err, "opendir", dir);
+  }
+  do {
+    name = caml_copy_string_of_utf16(data.cFileName);
+    cell = caml_alloc_small(2, Tag_cons);
+    Field(cell, 0) = name;
+    Field(cell, 1) = list;
+    list = cell;
+    caml_release_runtime_system();
+    ok = FindNextFileW(h, &data);
+    if (!ok) err = GetLastError();
+    caml_acquire_runtime_system();
+  } while (ok);
+  FindClose(h);
+  if (err != ERROR_NO_MORE_FILES) win_storage_error(err, "readdir", dir);
+  CAMLreturn(list);
+}
+
+/* FILE_ID_EXTD_DIR_INFO, declared here because older MinGW headers lack it. */
+typedef struct {
+  ULONG NextEntryOffset;
+  ULONG FileIndex;
+  LARGE_INTEGER CreationTime;
+  LARGE_INTEGER LastAccessTime;
+  LARGE_INTEGER LastWriteTime;
+  LARGE_INTEGER ChangeTime;
+  LARGE_INTEGER EndOfFile;
+  LARGE_INTEGER AllocationSize;
+  ULONG FileAttributes;
+  ULONG FileNameLength;
+  ULONG EaSize;
+  ULONG ReparsePointTag;
+  BYTE FileId[16];
+  WCHAR FileName[1];
+} velo_id_extd_dir_info;
+
+#define VELO_FILE_ID_EXTD_DIRECTORY_INFO 0x13
+#define VELO_FILE_ID_EXTD_DIRECTORY_RESTART_INFO 0x14
+#define VELO_FILE_REMOTE_PROTOCOL_INFO 13
+#define VELO_DIRECTORY_BUFFER (64 * 1024)
+
+/* Stats for one directory entry, computed exactly as [win_stat] computes
+   them from FILE_ALL_INFORMATION, or None when only opening the file gives
+   the same answer: reparse points (lstat applies its tag policy) and file
+   IDs wider than the 64-bit index lstat reads. The entry has no link
+   count; nlink is reported as 1 and no caller reads it. */
+static value win_entry_stats(const velo_id_extd_dir_info *e)
+{
+  CAMLparam0();
+  CAMLlocal1(stats);
+  ULONGLONG id_low, id_high;
+  LARGE_INTEGER index;
+  uintnat ino, kind, mode;
+  double atime, mtime, ctime;
+
+  memcpy(&id_low, e->FileId, 8);
+  memcpy(&id_high, e->FileId + 8, 8);
+  if ((e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || id_high != 0 || id_low == 0)
+    CAMLreturn(Val_none);
+  index.QuadPart = (LONGLONG)id_low;
+  ino = ((DWORDLONG)index.QuadPart) + 155825701*((DWORDLONG)index.HighPart);
+  kind = e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 1 : 0;
+  mode = 0000444;
+  if (!(e->FileAttributes & FILE_ATTRIBUTE_READONLY))
+    mode |= 0000222;
+  if (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+    mode |= 0000111;
+  atime = (double) FILETIME_NT_TO_TIME(e->LastAccessTime);
+  mtime = (double) FILETIME_NT_TO_TIME(e->LastWriteTime);
+  ctime = e->ChangeTime.QuadPart != 0
+    ? (double) FILETIME_NT_TO_TIME(e->ChangeTime)
+    : (double) FILETIME_NT_TO_TIME(e->CreationTime);
+  stats = win_alloc_stats(0, ino, kind, mode, 1, e->EndOfFile.QuadPart,
+                          atime, mtime, ctime);
+  CAMLreturn(caml_alloc_some(stats));
+}
+
+/* Read every entry of a local directory with its metadata through one
+   directory handle, instead of opening each file. Returns None when this
+   is unavailable, so the caller lists names and queries each file: NT API
+   missing, the folder cannot be opened this way, a network share (whose
+   client may cache directory entries) or a file system without
+   FileIdExtdDirectoryInfo. Errors after the first batch are reported like
+   [win_list_directory]'s readdir errors. */
+CAMLprim value win_directory_stats(value dir)
+{
+  CAMLparam1(dir);
+  CAMLlocal5(list, cell, name, stats, pair);
+  BYTE remote[256];
+  wchar_t namebuf[512 + 1];
+  DWORD err = ERROR_SUCCESS;
+  BOOL ok, first = TRUE, is_remote;
+  HANDLE h;
+  BYTE *buffer;
+  wchar_t *wdir;
+
+  win_init();
+  if (!nt_api_available) CAMLreturn(Val_none);
+  wdir = caml_stat_strdup_to_utf16(String_val(dir));
+  caml_release_runtime_system();
+  /* Follow a link to a directory, as FindFirstFileExW does, so that a
+     followed link lists its target's entries. */
+  h = CreateFileW(wdir, FILE_LIST_DIRECTORY,
+                  FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                  NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  is_remote = h != INVALID_HANDLE_VALUE &&
+    GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)VELO_FILE_REMOTE_PROTOCOL_INFO,
+                                 remote, sizeof remote);
+  caml_acquire_runtime_system();
+  caml_stat_free(wdir);
+  if (h == INVALID_HANDLE_VALUE) CAMLreturn(Val_none);
+  if (is_remote) { CloseHandle(h); CAMLreturn(Val_none); }
+
+  buffer = caml_stat_alloc(VELO_DIRECTORY_BUFFER);
+  list = Val_emptylist;
+  for (;;) {
+    caml_release_runtime_system();
+    ok = GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)
+                                      (first ? VELO_FILE_ID_EXTD_DIRECTORY_RESTART_INFO
+                                             : VELO_FILE_ID_EXTD_DIRECTORY_INFO),
+                                      buffer, VELO_DIRECTORY_BUFFER);
+    if (!ok) err = GetLastError();
+    caml_acquire_runtime_system();
+    if (!ok) break;
+    first = FALSE;
+    for (DWORD offset = 0;;) {
+      const velo_id_extd_dir_info *e = (const velo_id_extd_dir_info *)(buffer + offset);
+      size_t len = e->FileNameLength / sizeof(WCHAR);
+      if (len > 512) { err = ERROR_INVALID_DATA; break; }
+      memcpy(namebuf, e->FileName, len * sizeof(WCHAR));
+      namebuf[len] = 0;
+      if (!(len == 1 && namebuf[0] == L'.') &&
+          !(len == 2 && namebuf[0] == L'.' && namebuf[1] == L'.')) {
+        name = caml_copy_string_of_utf16(namebuf);
+        stats = win_entry_stats(e);
+        pair = caml_alloc_small(2, 0);
+        Field(pair, 0) = name;
+        Field(pair, 1) = stats;
+        cell = caml_alloc_small(2, Tag_cons);
+        Field(cell, 0) = pair;
+        Field(cell, 1) = list;
+        list = cell;
+      }
+      if (e->NextEntryOffset == 0) break;
+      offset += e->NextEntryOffset;
+    }
+    if (err != ERROR_SUCCESS) break;
+  }
+  caml_stat_free(buffer);
+  CloseHandle(h);
+  /* A first batch that fails never means an empty folder: an NTFS folder
+     always returns "." and "..". Let the name listing decide, with its
+     established errors, for unsupported file systems and anything else. */
+  if (first) CAMLreturn(Val_none);
+  if (err != ERROR_NO_MORE_FILES) win_storage_error(err, "readdir", dir);
+  CAMLreturn(caml_alloc_some(list));
+}
+
 CAMLprim value win_stat(value path, value lstat)
 {
   uintnat dev;

@@ -239,6 +239,7 @@ struct SyncSettings {
     bool autoAccept        = false;
     bool syncTimes         = true;
     bool ignoreArchives    = false;
+    bool openEachFile      = false;
     std::vector<std::string> ignorePatterns;
     std::vector<std::string> includePatterns;
     int64_t minSizeValue      = 0;

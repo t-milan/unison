@@ -66,7 +66,7 @@ Earlier builds could treat a junction as an ordinary directory and record its ta
 
 ## Profiles
 
-The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times and ignorearchives. GUI-specific comments store extra pairs, mode, size and date filters.
+The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times, ignorearchives and openeachfile. GUI-specific comments store extra pairs, mode, size and date filters.
 
 Profiles using directives such as `path`, `nodeletion`, `force`, `include` or `source` are CLI-only. The GUI refuses to compare these as unrestricted folders or overwrite them. An unreadable profile may be absent from the list. Run an existing named profile from the state directory containing it, for example `_build/default/src/linktext.exe -ui text work` for `work.prf`. Review its options first, especially unattended or forced synchronization settings.
 

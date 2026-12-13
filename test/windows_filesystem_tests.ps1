@@ -146,6 +146,37 @@ Test-ReplicaPair 'case-only' {
         (Get-ChildItem -LiteralPath "$right/Docs").Name -ceq 'Report.pdf') 'Changed local spelling'
 }
 
+# Compare reads file details from directory listings unless openeachfile is
+# set. NTFS leaves this name's entry stale after a change through another
+# hard link. Fail if that changes, so the preference documentation is revisited.
+Test-ReplicaPair 'hardlink-other-name' {
+    [IO.File]::WriteAllText("$left/shared.txt", 'original')
+    Sync-Change left_to_right
+    $null = New-Item -ItemType HardLink -Path "$base/outside.txt" -Target "$left/shared.txt"
+    [IO.File]::AppendAllText("$base/outside.txt", ' changed elsewhere')
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 0) 'The directory listing showed a change made through another hard link'
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', 'openeachfile = true')}
+    Sync-Change left_to_right
+    Assert-Condition ([IO.File]::ReadAllText("$right/shared.txt") -ceq 'original changed elsewhere') 'Change through another hard link lost'
+}
+
+# Listings are for the scan before review only. The checks before a copy
+# must open each file and see a change made through another hard link.
+# A refused folder copy leaves an empty destination folder, as before.
+Test-ReplicaPair 'hardlink-after-compare' {
+    [void][IO.Directory]::CreateDirectory("$left/folder")
+    [IO.File]::WriteAllText("$left/folder/shared.txt", 'original')
+    $null = New-Item -ItemType HardLink -Path "$base/outside.txt" -Target "$left/folder/shared.txt"
+    $scan = Invoke-Engine scan
+    Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].direction -eq 'left_to_right') 'Expected one new folder'
+    [IO.File]::AppendAllText("$base/outside.txt", ' changed elsewhere')
+    $sync = Invoke-Engine sync
+    Assert-Condition ($sync.transferred -eq 0 -and $sync.failed.Count -eq 1 -and
+        $sync.failed[0].error -match 'modified during synchronization' -and
+        -not [IO.File]::Exists("$right/folder/shared.txt")) 'Copied a folder whose file changed after Compare'
+}
+
 function Assert-NameProblem($Scan, [string[]] $Fragments) {
     $item = $Scan.items[0]
     Assert-Condition ($Scan.items.Count -eq 1 -and $item.direction -eq 'error' -and

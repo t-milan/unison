@@ -215,7 +215,26 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 ## Last local verification · December 13, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Production build `4576235` uses [protected staging folders](BENCHMARKING.md#unc-file-staging) for eligible UNC destinations. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) used a separate diagnostic build from `dc8f143`.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. The working tree after `4ca0dc9` lists Windows directories with [`win_list_directory`](BENCHMARKING.md#listing-directories-without-short-names).
+
+- With that engine (SHA-256 `1076f6eb`), `dune runtest test --force`, the inherited self-tests and all 83 Windows filesystem cases passed with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. The unit suite passed 394 checks. Seven new listing checks compare names with OCaml's `Unix.readdir` for 1,000 entries and Unicode names. They also cover an empty folder, a path over 260 characters, a missing folder and `readdir` after `closedir`. CTest passed all five targets, and the bundled engine matched the Dune build.
+- The [desktop comparison benchmark](BENCHMARKING.md#desktop-comparison) checked every path, order and direction for both engines at 10,000 and 100,000 files on NVMe, and at 10,000 files on the USB and SATA HDDs. A memory-pressure stop interrupted the 100,000-file all-changed phase on NVMe.
+- Compare now [reads metadata from directory entries](BENCHMARKING.md#reading-metadata-from-directory-entries) unless `openeachfile` is set. With that engine (SHA-256 `17d789c3`), all suites passed:
+  - unit: 401 checks;
+  - IPC: 273 checks;
+  - all 39 resilience cases and the inherited self-tests;
+  - Windows filesystem: all 85 cases with the same flags;
+  - CTest: all five targets, with 61 presenter checks.
+  - The bundled engine matched the Dune build, and the CI comparison smoke test passed.
+  - Seven unit checks compare 1,006 entries field by field with `lstat`. They also cover an empty folder, a symbolic link, a followed directory link, a missing folder, a file and an open writer.
+  - `hardlink-other-name` shows that the default scan misses a change made through another hard link and that `openeachfile = true` finds and syncs it. It fails if Windows starts updating the entry, so the documentation can be revisited.
+  - `hardlink-after-compare` shows that Sync refuses a folder copy when a file changed through a hard link after Compare. The original `4ca0dc9` engine also refused it and also left an empty destination folder.
+  - New IPC and presenter checks cover saving, listing and sending the preference.
+  - `symlink-follow` caught a first prototype that listed a followed directory link as empty.
+  - The settings dialog's new checkbox was not inspected in the running app.
+  - exFAT, ReFS and FAT volumes were not tested; they are expected to fall back.
+
+Earlier in the day, production build `4576235` used [protected staging folders](BENCHMARKING.md#unc-file-staging) for eligible UNC destinations. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) used a separate diagnostic build from `dc8f143`.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 387 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
 - On December 12, both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.

@@ -1130,6 +1130,143 @@ let test_set_times_perm () =
     end else
       check "set_times_perm falls back on this platform" (r = None))
 
+(* ------------------------------------------------------------------------- *)
+(* Directory listing: Windows reads names without 8.3 short names            *)
+(* ------------------------------------------------------------------------- *)
+
+let test_list_directory () =
+  with_temp_dir "unison_listdir" (fun dir ->
+    let fsp d = Fspath.canonize (Some d) in
+    let listed d =
+      List.sort compare (List.map Name.toString (Os.childrenOf (fsp d) Path.empty)) in
+    (* OCaml's own readdir, which the Windows implementation replaced. *)
+    let oracle d =
+      let h = Unix.opendir d in
+      let rec loop acc =
+        match Unix.readdir h with
+        | "." | ".." -> loop acc
+        | n -> loop (n :: acc)
+        | exception End_of_file -> Unix.closedir h; List.sort compare acc in
+      loop [] in
+    let create d n =
+      let oc = Fs.open_out_gen [Open_wronly; Open_creat; Open_binary] 0o600
+                 (Fspath.concat (fsp d) (Path.fromString n)) in
+      close_out oc in
+    let empty = Filename.concat dir "empty" in
+    Unix.mkdir empty 0o700;
+    check "list_directory: empty folder" (listed empty = []);
+    let many = Filename.concat dir "many" in
+    Unix.mkdir many 0o700;
+    for i = 1 to 1000 do create many (Printf.sprintf "file-%04d-with-a-longer-name.dat" i) done;
+    let names = listed many in
+    check "list_directory: 1,000 names in several batches"
+      (List.length names = 1000 && names = oracle many);
+    let unicode = Filename.concat dir "unicode" in
+    Unix.mkdir unicode 0o700;
+    List.iter (create unicode)
+      ["caf\xc3\xa9.txt"; "cafe\xcc\x81.txt"; "\xf0\x90\x90\x80 deseret"; ".hidden";
+       "no extension"; "UPPER.TXT"; "a b.c.d"];
+    Unix.mkdir (Filename.concat unicode "sub") 0o700;
+    check "list_directory: Unicode names match Unix.readdir"
+      (List.length (listed unicode) = 8 && listed unicode = oracle unicode);
+    if Sys.win32 then begin
+      let component = String.make 100 'd' in
+      let long = List.fold_left Filename.concat dir [component; component; component] in
+      let rec mkdirs d =
+        if d <> dir then begin
+          mkdirs (Filename.dirname d);
+          if not (Sys.file_exists (System.extendedPath d)) then Fs.mkdir (fsp d) 0o700
+        end in
+      mkdirs long;
+      check "list_directory: path is longer than MAX_PATH" (String.length long > 260);
+      List.iter (create long) ["one"; "two"; "three"];
+      check "list_directory: long path" (listed long = ["one"; "three"; "two"]);
+      List.iter (fun n -> Fs.unlink (Fspath.concat (fsp long) (Path.fromString n)))
+        ["one"; "two"; "three"];
+      let rec rmdirs d = if d <> dir then (Fs.rmdir (fsp d); rmdirs (Filename.dirname d)) in
+      rmdirs long;
+      check_raises "list_directory: missing folder raises ENOENT from opendir"
+        (function Unix.Unix_error (Unix.ENOENT, "opendir", _) -> true | _ -> false)
+        (fun () -> System.opendir (Filename.concat dir "missing"));
+      let h = System.opendir many in
+      ignore (h.System.readdir ());
+      h.System.closedir ();
+      check_raises "list_directory: readdir after closedir ends"
+        (function End_of_file -> true | _ -> false) h.System.readdir
+    end)
+
+let test_directory_stats () =
+  if Sys.win32 then
+  with_temp_dir "unison_dirstats" (fun dir ->
+    let fsp d = Fspath.canonize (Some d) in
+    let create d n contents =
+      let oc = Fs.open_out_gen [Open_wronly; Open_creat; Open_binary] 0o600
+                 (Fspath.concat (fsp d) (Path.fromString n)) in
+      output_string oc contents;
+      close_out oc in
+    let listing d = Option.get (System.directory_stats d) in
+    let same d =
+      (* Everything Compare reads from lstat except the link count. *)
+      List.for_all
+        (fun (n, st) ->
+           match st with
+           | None -> false
+           | Some (e : Unix.LargeFile.stats) ->
+               let f = System.lstat (Filename.concat d n) in
+               e.st_dev = f.st_dev && e.st_ino = f.st_ino && e.st_kind = f.st_kind
+               && e.st_perm = f.st_perm && e.st_size = f.st_size
+               && e.st_mtime = f.st_mtime && e.st_ctime = f.st_ctime
+               && e.st_atime = f.st_atime)
+        (listing d)
+      && List.sort compare (List.map fst (listing d))
+         = List.sort compare (List.map Name.toString (Os.childrenOf (fsp d) Path.empty)) in
+    let empty = Filename.concat dir "empty" in
+    Unix.mkdir empty 0o700;
+    check "directory_stats: empty folder" (System.directory_stats empty = Some []);
+    let many = Filename.concat dir "many" in
+    Unix.mkdir many 0o700;
+    for i = 1 to 1000 do
+      create many (Printf.sprintf "file-%04d-with-a-longer-name.dat" i) (String.make i 'x')
+    done;
+    Unix.mkdir (Filename.concat many "sub") 0o700;
+    create many "read-only" "r";
+    Unix.chmod (Filename.concat many "read-only") 0o444;
+    List.iter (fun n -> create many n "u")
+      ["caf\xc3\xa9.txt"; "cafe\xcc\x81.txt"; "\xf0\x90\x90\x80 deseret"; ".hidden"];
+    Unix.utimes (Filename.concat many "file-0001-with-a-longer-name.dat") 1e9 1e9;
+    check "directory_stats: 1,006 entries match lstat"
+      (same many && List.length (listing many) = 1006);
+    let linked = Filename.concat dir "linked" in
+    Unix.mkdir linked 0o700;
+    create linked "target" "t";
+    (match Unix.symlink "target" (Filename.concat linked "link") with
+     | () ->
+         check "directory_stats: a symbolic link needs lstat"
+           (List.assoc_opt "link" (listing linked) = Some None)
+     | exception Unix.Unix_error _ -> ());
+    (match Unix.symlink ~to_dir:true "many" (Filename.concat dir "folder-link") with
+     | () ->
+         check "directory_stats: a followed directory link lists its target"
+           (same (Filename.concat dir "folder-link")
+            && List.length (listing (Filename.concat dir "folder-link")) = 1006)
+     | exception Unix.Unix_error _ -> ());
+    check "directory_stats: missing folder falls back"
+      (System.directory_stats (Filename.concat dir "missing") = None);
+    check "directory_stats: a file falls back"
+      (System.directory_stats (Filename.concat many "read-only") = None);
+    Unix.chmod (Filename.concat many "read-only") 0o666;
+    let open_writer = Filename.concat dir "open" in
+    Unix.mkdir open_writer 0o700;
+    create open_writer "growing" "";
+    let fd = Unix.openfile (Filename.concat open_writer "growing") [Unix.O_WRONLY] 0 in
+    ignore (Unix.write_substring fd (String.make 4096 'w') 0 4096);
+    let size () = (Option.get (List.assoc "growing" (listing open_writer))).Unix.LargeFile.st_size in
+    (* The limit system_intf.ml documents: an open writer may not be visible yet. *)
+    let before = size () in
+    Unix.close fd;
+    check "directory_stats: entry catches up when the writer closes"
+      (before <= 4096L && size () = 4096L))
+
 let test_storage_errors () =
   let convert exn () =
     Util.convertUnixErrorsToTransient "staging a file" (fun () -> raise exn)
@@ -1185,6 +1322,8 @@ let () =
   test_json ();
   test_context_and_domains ();
   test_set_times_perm ();
+  test_list_directory ();
+  test_directory_stats ();
   test_storage_errors ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

@@ -51,6 +51,7 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("auto")) info.settings.autoAccept = b->asBool(false);
     if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(true);
     if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
+    if (auto* b = v.get("open_each_file")) info.settings.openEachFile = b->asBool(false);
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
     if (auto* x = v.get("min_size_value")) info.settings.minSizeValue = x->asInt64(0);
     if (auto* x = v.get("min_size_unit")) info.settings.minSizeUnit = sizeUnitFromString(x->asString());
@@ -767,6 +768,7 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(P
     params["auto"]                = profile.settings.autoAccept;
     params["sync_times"]          = profile.settings.syncTimes;
     params["ignore_archives"]     = profile.settings.ignoreArchives;
+    params["open_each_file"]      = profile.settings.openEachFile;
     params["sync_mode"]           = syncModeToString(profile.settings.syncMode);
     params["min_size_value"]      = profile.settings.minSizeValue;
     params["min_size_unit"]       = sizeUnitToString(profile.settings.minSizeUnit);
