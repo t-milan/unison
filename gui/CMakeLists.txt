@@ -74,6 +74,12 @@ if(UNISON_GUI_BUILD_TESTS)
     endif()
     add_test(NAME unison_presenter_tests COMMAND unison_presenter_tests)
 
+    add_executable(unison_compare_bench tests/Compare_bench.cpp)
+    target_link_libraries(unison_compare_bench PRIVATE unison_gui_core)
+    if(WIN32)
+        target_link_libraries(unison_compare_bench PRIVATE psapi)
+    endif()
+
     add_executable(unison_view_tests tests/VeloSyncView_test.cpp)
     target_link_libraries(unison_view_tests PRIVATE unison_gui_view)
     target_include_directories(unison_view_tests PRIVATE
@@ -86,6 +92,8 @@ if(UNISON_GUI_BUILD_TESTS)
         target_compile_options(unison_view_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME unison_view_tests COMMAND unison_view_tests)
+    # 100,000 results through the real view. Prints timings without a threshold.
+    add_test(NAME unison_view_large_review COMMAND unison_view_tests --large-review)
 
     add_executable(unison_engine_ipc_tests tests/EngineProcess_test.cpp)
     target_link_libraries(unison_engine_ipc_tests PRIVATE unison_gui_core)

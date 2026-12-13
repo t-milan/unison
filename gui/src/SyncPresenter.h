@@ -15,6 +15,8 @@ namespace unison {
 class SyncPresenter {
 public:
     SyncPresenter(IEngineClient& engine, ISyncView& view);
+    // Deferred review rows call back into the presenter. The view must outlive it.
+    ~SyncPresenter();
 
     bool initialize(std::string& errorOut);
     void shutdown();
@@ -123,7 +125,7 @@ private:
     std::vector<size_t> visibleToAll_;
     std::vector<VisibleRowRef> visibleRowRefs_;
     std::unordered_map<uint64_t, size_t> itemIndexMap_;
-    std::unordered_map<size_t, std::vector<size_t>> allIdxToVisRows_;
+    std::vector<std::optional<size_t>> firstVisibleRow_;
     std::vector<size_t> selectedVisibleRows_;
     std::map<std::pair<int, std::string>, std::string> prevDirBeforeSkip_;
     std::map<std::pair<int, std::string>, std::string> multiPairOverrides_;

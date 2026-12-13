@@ -1,7 +1,7 @@
 #include "SyncPresenter.h"
 
 #include <algorithm>
-#include <cctype>
+#include <string_view>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -11,16 +11,15 @@ namespace unison {
 
 namespace {
 
-std::string toLowerAscii(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
-    return out;
+char lowerAscii(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
 }
 
+// The query is folded once per filter change. Search UTF-8 paths without
+// allocating and lowercasing a copy of each filename.
 bool containsInsensitive(std::string_view haystack, std::string_view needle) {
-    if (needle.empty()) return true;
-    return toLowerAscii(haystack).find(toLowerAscii(needle)) != std::string::npos;
+    return needle.empty() || std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+        [](char c, char query) { return lowerAscii(c) == query; }) != haystack.end();
 }
 
 bool isDirItem(const ReconItem& item) {
@@ -160,6 +159,8 @@ bool SyncPresenter::initialize(std::string& errorOut) {
     return true;
 }
 
+SyncPresenter::~SyncPresenter() { view_.setRows({}); }
+
 void SyncPresenter::shutdown() { engine_.stop(); }
 
 void SyncPresenter::wireEngineCallbacks() {
@@ -207,25 +208,13 @@ void SyncPresenter::wireEngineCallbacks() {
         allItems_[i].syncStatus = ev.status;
         allItems_[i].syncError  = ev.error;
 
-        auto visIt = allIdxToVisRows_.find(i);
-        if (visIt == allIdxToVisRows_.end() || visIt->second.empty()) return;
-
-        bool hasSubItems = false;
-        for (size_t vis : visIt->second) {
-            if (vis < visibleRowRefs_.size() && visibleRowRefs_[vis].isSubItem) {
-                hasSubItems = true;
-                break;
-            }
-        }
-        if (hasSubItems) {
+        if (i >= firstVisibleRow_.size() || !firstVisibleRow_[i]) return;
+        const size_t vis = *firstVisibleRow_[i];
+        // A folder's displayed children always immediately follow its main row.
+        if (vis + 1 < visibleRowRefs_.size() && visibleRowRefs_[vis + 1].allIdx == i)
             rebuildVisibleRows();
-        } else {
-            for (size_t vis : visIt->second) {
-                if (vis < visibleRowRefs_.size()) {
-                    view_.updateRow(vis, makeDualPaneRow(allItems_[i], visibleRowRefs_[vis].indentDepth));
-                }
-            }
-        }
+        else
+            view_.refreshRow(vis);
     };
 
     engine_.onPrompt = [this](const PromptEvent& ev) {
@@ -639,13 +628,14 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                 if (res.foundArchives) foundArchives_ = true;
                 equalCount_ += res.equalCount;
                 equalBytes_ += res.equalBytes;
-                for (auto& eq : res.equalItems) {
-                    eq.pairIndex = static_cast<int>(pairIdx);
-                    equalItems_.push_back(std::move(eq));
-                }
-                for (auto& item : res.items) {
-                    item.pairIndex = static_cast<int>(pairIdx);
-                    allItems_.push_back(std::move(item));
+                for (auto& eq : res.equalItems) eq.pairIndex = static_cast<int>(pairIdx);
+                for (auto& item : res.items) item.pairIndex = static_cast<int>(pairIdx);
+                if (stepIdx == 0) {
+                    equalItems_ = std::move(res.equalItems);
+                    allItems_ = std::move(res.items);
+                } else {
+                    for (auto& eq : res.equalItems) equalItems_.push_back(std::move(eq));
+                    for (auto& item : res.items) allItems_.push_back(std::move(item));
                 }
                 if (singlePair) {
                     activeEnginePair_ = static_cast<int>(pairIdx);
@@ -976,10 +966,10 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
 void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
     if (state_ != BusyState::Idle || visibleRow >= visibleRowRefs_.size()) return;
     const auto& ref = visibleRowRefs_[visibleRow];
-    if (ref.relPath.empty()) return;
+    const std::string targetPath = ref.allIdx && !ref.isSubItem ? allItems_[*ref.allIdx].path : ref.relPath;
+    if (targetPath.empty()) return;
 
     const bool singleActivePair = (activeEnginePair_ >= 0 && validPairs().size() == 1);
-    const std::string targetPath = ref.relPath;
     engine_.ignorePath(
         targetPath, mode,
         [this, singleActivePair](IgnoreResult res) {
@@ -1091,6 +1081,11 @@ void SyncPresenter::computeStats() {
 }
 
 void SyncPresenter::rebuildAll() {
+    itemIndexMap_.clear();
+    itemIndexMap_.reserve(allItems_.size());
+    for (size_t i = 0; i < allItems_.size(); ++i) {
+        itemIndexMap_[itemLookupKey(allItems_[i].pairIndex, allItems_[i].index)] = i;
+    }
     computeStats();
     rebuildOverviewTree();
     rebuildVisibleRows();
@@ -1203,6 +1198,8 @@ void SyncPresenter::rebuildOverviewTree() {
 }
 
 void SyncPresenter::rebuildVisibleRows() {
+    std::string query = filters_.searchText;
+    std::transform(query.begin(), query.end(), query.begin(), lowerAscii);
     visibleToAll_.clear();
     visibleRowRefs_.clear();
 
@@ -1213,10 +1210,10 @@ void SyncPresenter::rebuildVisibleRows() {
         if (!matchesFolderFilter(item, filters_.folderFilter)) continue;
 
         // Text search filter (matches item path or any expanded child filename)
-        if (!filters_.searchText.empty()) {
-            bool match = containsInsensitive(item.path, filters_.searchText);
-            if (!match && item.root1 && searchMatchesChildren(item.root1->children, filters_.searchText)) match = true;
-            if (!match && item.root2 && searchMatchesChildren(item.root2->children, filters_.searchText)) match = true;
+        if (!query.empty()) {
+            bool match = containsInsensitive(item.path, query);
+            if (!match && item.root1 && searchMatchesChildren(item.root1->children, query)) match = true;
+            if (!match && item.root2 && searchMatchesChildren(item.root2->children, query)) match = true;
             if (!match) continue;
         }
 
@@ -1291,18 +1288,36 @@ void SyncPresenter::rebuildVisibleRows() {
         if (diff == 0) diff = ia.index - ib.index;
         return sortAscending_ ? (diff < 0) : (diff > 0);
     };
-    std::stable_sort(visibleToAll_.begin(), visibleToAll_.end(), cmp);
-
-    itemIndexMap_.clear();
-    itemIndexMap_.reserve(allItems_.size());
-    for (size_t i = 0; i < allItems_.size(); ++i) {
-        itemIndexMap_[itemLookupKey(allItems_[i].pairIndex, allItems_[i].index)] = i;
+    // Filtered subsequences often already have the requested path order.
+    // Pair and engine indices break ties, so reversing is also unambiguous.
+    if (!std::is_sorted(visibleToAll_.begin(), visibleToAll_.end(), cmp)) {
+        if (std::is_sorted(visibleToAll_.rbegin(), visibleToAll_.rend(), cmp))
+            std::reverse(visibleToAll_.begin(), visibleToAll_.end());
+        else
+            std::stable_sort(visibleToAll_.begin(), visibleToAll_.end(), cmp);
     }
-    allIdxToVisRows_.clear();
-    allIdxToVisRows_.reserve(visibleToAll_.size());
 
-    std::vector<DualPaneRow> rows;
-    rows.reserve(visibleToAll_.size() * 2);
+    firstVisibleRow_.assign(allItems_.size(), std::nullopt);
+    visibleRowRefs_.reserve(visibleToAll_.size());
+    ReviewRows rows(visibleToAll_.size(), [this](size_t vis) {
+        const auto& ref = visibleRowRefs_[vis];
+        return makeDualPaneRow(allItems_[*ref.allIdx], ref.indentDepth);
+    });
+
+    // Update synthetic folder headers' checked state in O(N * depth) instead of O(G * N).
+    std::unordered_set<std::string_view> checkedFolders;
+    if (groupedPathMode) for (size_t idx : visibleToAll_) {
+        const auto& item = allItems_[idx];
+        if (itemIsExcluded(item)) continue;
+        std::string_view p(item.path);
+        if (isDirItem(item)) checkedFolders.insert(p);
+        while (true) {
+            auto slash = p.rfind('/');
+            if (slash == std::string_view::npos) break;
+            p = p.substr(0, slash);
+            if (!checkedFolders.insert(p).second) break;
+        }
+    }
 
     std::string activeSyntheticFolder;
 
@@ -1311,15 +1326,13 @@ void SyncPresenter::rebuildVisibleRows() {
                                bool onRight, int depth) -> void {
         for (const auto& child : kids) {
             std::string childPath = parentRelPath.empty() ? child.name : (parentRelPath + "/" + child.name);
-            bool selfMatches      = filters_.searchText.empty() || containsInsensitive(childPath, filters_.searchText) ||
-                               containsInsensitive(parent.path, filters_.searchText);
-            bool childSubMatches = !child.children.empty() && searchMatchesChildren(child.children, filters_.searchText);
+            bool selfMatches      = query.empty() || containsInsensitive(childPath, query) ||
+                               containsInsensitive(parent.path, query);
+            bool childSubMatches = !child.children.empty() && searchMatchesChildren(child.children, query);
             if (!selfMatches && !childSubMatches) continue;
 
-            size_t visIdx = rows.size();
-            rows.push_back(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
+            rows.append(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
             visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}, childPath, depth, true});
-            allIdxToVisRows_[parentAllIdx].push_back(visIdx);
 
             if (child.type == "dir" && !child.children.empty()) {
                 self(self, parentAllIdx, parent, child.children, childPath, onLeft, onRight, depth + 1);
@@ -1329,8 +1342,8 @@ void SyncPresenter::rebuildVisibleRows() {
 
     for (size_t idx : visibleToAll_) {
         const auto& item = allItems_[idx];
-        std::string dir, name;
-        splitRelPath(item.path, dir, name);
+        std::string_view dir, name;
+        splitRelPathView(item.path, dir, name);
 
         int baseIndent = 0;
         if (groupedPathMode && !isDirItem(item) && !dir.empty()) {
@@ -1350,22 +1363,20 @@ void SyncPresenter::rebuildVisibleRows() {
                 grp.leftExists       = true;
                 grp.rightExists      = true;
                 grp.checkable        = true;
-                grp.checked          = !itemIsExcluded(item);
+                grp.checked          = checkedFolders.count(dir) > 0;
                 grp.action           = SyncActionIcon::None;
-                grp.tooltip          = dir + "  (folder group — click checkbox to toggle all items inside)";
-                rows.push_back(std::move(grp));
-                visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, dir, dir, 0, false});
+                grp.tooltip          = activeSyntheticFolder + "  (folder group — click checkbox to toggle all items inside)";
+                rows.append(std::move(grp));
+                visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, activeSyntheticFolder, activeSyntheticFolder});
             }
             baseIndent = 1;
         } else if (isDirItem(item)) {
             activeSyntheticFolder = item.path;
         }
 
-        size_t mainVisIdx = rows.size();
-        DualPaneRow mainRow = makeDualPaneRow(item, baseIndent);
-        rows.push_back(std::move(mainRow));
-        visibleRowRefs_.push_back(VisibleRowRef{idx, {}, item.path, baseIndent, false});
-        allIdxToVisRows_[idx].push_back(mainVisIdx);
+        firstVisibleRow_[idx] = rows.size();
+        rows.appendDeferred();
+        visibleRowRefs_.push_back(VisibleRowRef{idx, {}, {}, baseIndent, false});
 
         // Expand recursive children for directory ReconItems (new or deleted folders)
         if (isDirItem(item)) {
@@ -1384,7 +1395,6 @@ void SyncPresenter::rebuildVisibleRows() {
                 emitDirChildren(emitDirChildren, idx, item, *kids, item.path, onLeft, onRight, baseIndent + 1);
             }
             if (truncated > 0) {
-                size_t moreVisIdx = rows.size();
                 DualPaneRow more;
                 more.engineIndex = item.index;
                 more.pairIndex   = item.pairIndex;
@@ -1401,31 +1411,10 @@ void SyncPresenter::rebuildVisibleRows() {
                     more.rightExists = true;
                     more.rightName   = msg;
                 }
-                rows.push_back(std::move(more));
+                rows.append(std::move(more));
                 visibleRowRefs_.push_back(VisibleRowRef{idx, {}, {}, baseIndent + 1, true});
-                allIdxToVisRows_[idx].push_back(moreVisIdx);
             }
         }
-    }
-
-    // Update synthetic folder headers' checked state in O(N * depth) instead of O(G * N).
-    std::unordered_set<std::string_view> checkedFolders;
-    checkedFolders.reserve(visibleToAll_.size());
-    for (size_t idx : visibleToAll_) {
-        const auto& item = allItems_[idx];
-        if (itemIsExcluded(item)) continue;
-        std::string_view p(item.path);
-        checkedFolders.insert(p);
-        while (true) {
-            auto slash = p.rfind('/');
-            if (slash == std::string_view::npos) break;
-            p = p.substr(0, slash);
-            if (!checkedFolders.insert(p).second) break;
-        }
-    }
-    for (size_t r = 0; r < rows.size(); ++r) {
-        if (!rows[r].isSyntheticGroup) continue;
-        rows[r].checked = checkedFolders.count(visibleRowRefs_[r].syntheticFolderKey) > 0;
     }
 
     // Optionally append unchanged/equal files when the Equal (=) filter is enabled
@@ -1444,7 +1433,7 @@ void SyncPresenter::rebuildVisibleRows() {
                     }
                 }
             }
-            if (!filters_.searchText.empty() && !containsInsensitive(eq.path, filters_.searchText)) continue;
+            if (!query.empty() && !containsInsensitive(eq.path, query)) continue;
 
             std::string dir, name;
             splitRelPath(eq.path, dir, name);
@@ -1470,8 +1459,8 @@ void SyncPresenter::rebuildVisibleRows() {
                     grp.dimmed           = true;
                     grp.reason           = CompareReason::Equal;
                     grp.action           = SyncActionIcon::None;
-                    grp.tooltip          = dir + "  (matching folder)";
-                    rows.push_back(std::move(grp));
+                    grp.tooltip          = activeSyntheticFolder + "  (matching folder)";
+                    rows.append(std::move(grp));
                     visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}, dir});
                 }
                 indent = 1;
@@ -1503,7 +1492,7 @@ void SyncPresenter::rebuildVisibleRows() {
             eqRow.actionText  = "=";
             eqRow.statusText  = "Equal";
             eqRow.tooltip     = eq.path + "\nIdentical on both sides (unchanged)";
-            rows.push_back(std::move(eqRow));
+            rows.append(std::move(eqRow));
             visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}, eq.path});
         }
     }

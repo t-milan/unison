@@ -2,7 +2,7 @@
 
 veloUnison is a Windows-first file synchronizer forked from [Unison 2.54.0](https://github.com/bcpierce00/unison). It compares two folders, shows what changed on each side and lets you review what will be copied, replaced or deleted. The Windows desktop app uses VeloUI. A shared OCaml engine also provides the text interface and remote server on Windows and Linux.
 
-**Development build.** The engine still reports `2.54.0-fork`. The next milestone is a tested portable Windows preview. See the [roadmap](docs/ROADMAP.md) for current work and release criteria.
+**Development build.** The engine still reports `2.54.0-fork`. The next milestone is a portable Windows preview for folders on locally attached SSDs and hard drives. Faster repeat comparisons and responsive review of large file lists come first. See the [roadmap](docs/ROADMAP.md) for current work and release criteria.
 
 ## Try it with disposable folders
 

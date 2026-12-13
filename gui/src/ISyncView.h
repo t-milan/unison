@@ -3,6 +3,7 @@
 #include "SyncTypes.h"
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,32 @@ struct DualPaneRow {
     bool dimmed = false;
 };
 
+// List cells and tooltips return string_views. Keep each requested row stable
+// until the presenter replaces the list, even when another pane requests rows.
+class ReviewRows {
+public:
+    ReviewRows() = default;
+    ReviewRows(size_t capacity, std::function<DualPaneRow(size_t)> render)
+        : render_(std::move(render)) { rows_.reserve(capacity); }
+
+    size_t size() const { return rows_.size(); }
+    void appendDeferred() { rows_.push_back(nullptr); }
+    void append(DualPaneRow row) { rows_.push_back(std::make_unique<DualPaneRow>(std::move(row))); }
+
+    const DualPaneRow& operator[](size_t i) const {
+        auto& row = rows_[i];
+        if (!row) row = std::make_unique<DualPaneRow>(render_(i));
+        return *row;
+    }
+
+    // Only ordinary result rows are invalidated individually.
+    void invalidate(size_t i) { rows_[i].reset(); }
+
+private:
+    std::function<DualPaneRow(size_t)> render_;
+    mutable std::vector<std::unique_ptr<DualPaneRow>> rows_;
+};
+
 struct OverviewNode {
     std::string key;   // "" for All folders, "::files" for root-level files, otherwise relative folder prefix
     std::string name;  // Short display name ("All folders", "Files", "subfolder", ...)
@@ -158,8 +185,8 @@ public:
     virtual void setFolderPairs(const std::vector<FolderPair>& pairs)                           = 0;
     virtual void setSettings(const SyncSettings& settings)                                      = 0;
     virtual void setOverviewTree(const OverviewNode& root, const std::string& selectedKey)      = 0;
-    virtual void setRows(std::vector<DualPaneRow> rows)                                         = 0;
-    virtual void updateRow(size_t visibleIndex, DualPaneRow row)                                = 0;
+    virtual void setRows(ReviewRows rows)                                         = 0;
+    virtual void refreshRow(size_t visibleIndex)                                = 0;
     virtual void setSortIndicator(int pane, int column, bool ascending)                         = 0;
     virtual void setViewFilters(const ViewFilterState& filters, const ViewStats& stats)         = 0;
     virtual void setStatusText(const std::string& text)                                         = 0;

@@ -392,6 +392,21 @@ Test-ReplicaPair 'junction-scan' {
     } finally { [IO.Directory]::Delete($link) }
 }
 
+Test-ReplicaPair 'junction-replaces-archived-file' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/item", 'same') }
+    Assert-Condition ((Invoke-Engine scan).items.Count -eq 0) 'Expected matching files'
+    $outside = [IO.Directory]::CreateDirectory("$base/outside").FullName
+    [IO.File]::WriteAllText("$outside/marker", 'untouched')
+    $link = Join-Path $left item
+    [IO.File]::Delete($link)
+    $null = New-Item -ItemType Junction -Path $link -Target $outside
+    try {
+        $scan = Invoke-Engine scan
+        Assert-Condition ($scan.found_archives -and $scan.items.Count -eq 1 -and
+            $scan.items[0].problem -match 'junction' -and $scan.summary.updates_to_do -eq 0) 'Archived file bypassed junction check'
+    } finally { [IO.Directory]::Delete($link) }
+}
+
 Test-ReplicaPair 'junction-after-review' {
     $outside = [IO.Directory]::CreateDirectory("$base/outside").FullName
     [void][IO.Directory]::CreateDirectory("$left/sub")

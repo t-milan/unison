@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "FakeSyncView.h"
+
 namespace {
 
 int gPassed = 0;
@@ -193,65 +195,6 @@ public:
     void abortSync() override { ++abortCalls; }
 };
 
-class FakeSyncView : public ISyncView {
-public:
-    std::string title;
-    std::string archiveDir;
-    std::vector<ProfileInfo> configs;
-    std::string activeConfig;
-    std::vector<FolderPair> pairs;
-    SyncSettings settings;
-    OverviewNode overview;
-    std::string selectedOverview;
-    std::vector<DualPaneRow> rows;
-    ViewFilterState filters;
-    ViewStats stats;
-    std::string status;
-    double progress      = 0.0;
-    bool progressVisible = false;
-    UiCapabilities caps;
-    std::string lastError;
-    std::string lastDiffTitle;
-    int lastPromptId = -1;
-    bool askedSaveAs = false;
-
-    void setWindowTitle(const std::string& t) override { title = t; }
-    void setArchiveDir(const std::string& p) override { archiveDir = p; }
-    void setConfigurations(const std::vector<ProfileInfo>& c, const std::string& a) override {
-        configs      = c;
-        activeConfig = a;
-    }
-    void setFolderPairs(const std::vector<FolderPair>& p) override { pairs = p; }
-    void setSettings(const SyncSettings& s) override { settings = s; }
-    void setOverviewTree(const OverviewNode& r, const std::string& sel) override {
-        overview         = r;
-        selectedOverview = sel;
-    }
-    void setRows(std::vector<DualPaneRow> r) override { rows = std::move(r); }
-    void updateRow(size_t idx, DualPaneRow r) override {
-        if (idx < rows.size()) rows[idx] = std::move(r);
-    }
-    void setSortIndicator(int, int, bool) override {}
-    void setViewFilters(const ViewFilterState& f, const ViewStats& st) override {
-        filters = f;
-        stats   = st;
-    }
-    void setStatusText(const std::string& t) override { status = t; }
-    void setProgress(double f, bool v) override {
-        progress        = f;
-        progressVisible = v;
-    }
-    void setCapabilities(const UiCapabilities& c) override { caps = c; }
-    void showError(const std::string&, const std::string& msg) override { lastError = msg; }
-    void showInfo(const std::string&, const std::string&) override {}
-    void showDiffDialog(const std::string& t, const std::string&) override { lastDiffTitle = t; }
-    void showSaveConfigDialog(const std::string&, const std::string&) override { askedSaveAs = true; }
-    void showConfirmPrompt(int id, const std::string&, const std::string&, const std::string&,
-                           const std::string&) override {
-        lastPromptId = id;
-    }
-};
-
 ReconItem makeItem(int idx, const std::string& path, const std::string& dir, bool conflict, bool del, int64_t size,
                    bool hasLeft, bool hasRight) {
     ReconItem ri;
@@ -398,7 +341,7 @@ int main() {
     feq.showEqual = true;
     view.onFiltersChanged(feq);
     check("enabling showEqual appended matching file row",
-          view.rows.size() == 5 && view.rows.back().isEqual && view.rows.back().leftName == "same.png");
+          view.rows.size() == 5 && view.rows[4].isEqual && view.rows[4].leftName == "same.png");
     feq.showEqual = false;
     view.onFiltersChanged(feq);
 
@@ -429,6 +372,14 @@ int main() {
     engine.deferSync = true;
     view.onSync();
     check("during sync: busy & canAbort", presenter.isBusy() && view.caps.canAbort && !view.caps.canSync);
+    engine.onItemDone(ItemDoneEvent{1, "bee1.png", "ok", ""});
+    check("unseen row reads status at first display", view.rows[0].statusText == "Done");
+    engine.onItemDone(ItemDoneEvent{1, "bee1.png", "failed", "locked"});
+    check("displayed row refreshes in place", view.rows[0].statusText == "Failed" &&
+          view.rows[0].tooltip.find("locked") != std::string::npos);
+    engine.onItemDone(ItemDoneEvent{0, "subfolder", "ok", ""});
+    check("completed folder refreshes children and preserves other statuses",
+          view.rows[2].statusText == "Done" && view.rows[0].statusText == "Failed");
     engine.onTransferProgress(TransferProgress{0, "docs/guide.md", 512, 1024, 1, 2, 512, 5120, 50.0, 10000.0, "00:00:01"});
     check("progress bar updated to 50%", view.progressVisible && view.progress > 0.49 && view.progress < 0.51);
     engine.onPrompt(PromptEvent{9, "confirm_big_deletes", "", "Emptied", {""}});
@@ -486,6 +437,15 @@ int main() {
     check("exclude via filter on sub-item sent exact child relPath",
           engine.lastIgnoredPath == "subfolder/lightning.ico" && engine.lastIgnoredMode == "ext");
     check("exclude via filter persisted to active saved config", engine.saveCalls == prevSaves + 1);
+    // Result rows keep only an item index. Exclusions must still use the item's path.
+    for (const char* want : {"bee1.png", "subfolder"}) {
+        size_t row = view.rows.size();
+        for (size_t r = 0; r < view.rows.size(); ++r)
+            if (!view.rows[r].isSubItem && view.rows[r].relPath == want) row = r;
+        engine.lastIgnoredPath.clear();
+        if (row < view.rows.size()) view.onIgnoreItem(row, "path");
+        check("exclude via filter on a result row sent its path", engine.lastIgnoredPath == want);
+    }
 
     // 12. Friendly filter rule normalization + includePatterns (ignorenot) + size/time scan filters
     check("normalizeFilterRule converts *.tmp to Name *.tmp", normalizeFilterRule("*.tmp") == "Name *.tmp");

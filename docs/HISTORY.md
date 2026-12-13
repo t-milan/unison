@@ -144,3 +144,29 @@ Benchmarks run on SSD, SATA HDD and USB HDD with warm and cold caches; see [BENC
 - [Profiled file staging](BENCHMARKING.md#staging-and-installation-costs) across 1,800 verified updates, new files and directory installs. Added Windows CI checks for all three workloads and [read-only replacement tests](TESTING.md#windows-filesystem-tests). Two metadata prototypes showed overlapping Sync times with the production build.
 - [Tested staging suffixes](BENCHMARKING.md#testing-suffixes-in-the-engine) on disposable replicas. With 4 KiB `.dat` files on localhost SMB, using `.unison.dat` reduced median Sync time by 22% for updates and 27% for new files. The direct suffix switch could hide existing files, so it remained an experiment.
 - Implemented [protected UNC staging](BENCHMARKING.md#unc-file-staging) in `4576235`. The original temporary name now holds a directory with one `payload.dat` for eligible file copies. A Windows handle prevents renaming the folder during installation. This keeps user filenames visible and leaves previous interrupted transfers on the existing retry path. Added [UNC crash, cancellation, collision and cleanup tests](TESTING.md#unc-file-staging).
+
+## Phase 4.4 verification checklist through December 13, 2026
+
+- [x] Reproduce and fix early unlock on first comparison and on equal-update checkpoints. Test a competing engine during review, including a parked scan.
+- [x] Prevent GUI execution and replacement of CLI-only profiles. Stage profile writes atomically and report automatic save errors.
+- [x] Keep filters and lock cleanup scoped to the selected IPC comparison.
+- [x] Simulate five interrupted archive commit states in [IPC tests](../test/ipc_tests.ml). Each restarts twice and checks proposed direction, cleanup and unchanged replicas.
+- [x] Document [desktop profile compatibility](adr/0011-desktop-profile-compatibility.md) and [the limits of inline verification](adr/0012-copy-verification.md).
+- [x] Interrupt local and pipe-based RPC copies in both directions. Check cancellation, partial files, edits after comparison, conflict detection and retry in [live tests](TESTING.md#live-interruptions).
+- [x] Terminate a live process between main archive installations and verify recovery twice. Fault injection stays in the [test executable](../test/resilience_tests.ml).
+- [x] Isolate negotiated features, xattr and ACL stores, staging names, tracked handles and Lwt transfer queues. Alternate two live RPC pairs with different options and capabilities. See [ADR-0010](adr/0010-explicit-session-context.md).
+- [x] Interrupt rsync uploads and downloads over pipes. Verify block reuse, intact prefix resume and rejection of damaged partial files in [four retry cases](TESTING.md#rsync-retries).
+- [x] Scope UID/GID caches, transfer and scan callbacks, status headings and RPC forwarding to each session. Synchronize the shared archive lock table and check duplicate pairs in one engine.
+- [x] Check versioned archive names and header integrity. Reject misplaced or inconsistent archives. Validate staged generations across both roots before recovery replaces either main. See [recovery tests](TESTING.md#recovery-fixture).
+- [x] Require matching [remote compatibility declarations](adr/0013-remote-compatibility.md) before any RPC. Verify client and server rejection, optional feature differences and a production CLI transfer [over pipes](TESTING.md#remote-compatibility).
+- [x] Exercise default Windows case matching, long Unicode paths and locked replacements. Block junction traversal during comparison and recheck reviewed paths before propagation. See [Windows filesystem tests](TESTING.md#windows-filesystem-tests).
+- [x] Detect missing and replaced Windows directory roots before and during Compare, after review and during staged recovery. Verify [restoration and retry](TESTING.md#windows-filesystem-tests) with disposable local directories and a peer over pipes.
+- [x] Simulate [disk exhaustion](TESTING.md#disk-space-failures) during transfers and archive commits. Protect the original destination, stop pending deletions and verify the next comparison in the same engine and after restart.
+- [x] Reject [reserved Windows filenames and Unicode collisions](TESTING.md#windows-filesystem-tests). Block incomplete directory replacements and protect a newly occupied Unicode destination after review.
+- [x] Verify [case-sensitive NTFS directories](TESTING.md#windows-filesystem-tests) with default matching and explicit `ignorecase = false`. Reject incompatible directories before distinct names can collapse into one file.
+- [x] Verify [interrupted directory retries](TESTING.md#live-interruptions) locally and over pipes. Preserve successful children during staging cleanup.
+- [x] Test Windows symbolic links with default, disabled, preserved and explicitly followed links. Recheck reviewed paths locally and on a peer over pipes.
+- [x] Run [Unicode 16 regression checks](TESTING.md#unicode-reference) across every scalar value, adapting the upstream table tests.
+- [x] Compare [independent CLI pairs against stock Unison 2.54.0](TESTING.md#comparing-with-stock-unison) and pin intentional differences. Run inherited link tests when both hosts support creation.
+- [x] Verify [drive-letter reattachment and localhost SMB](TESTING.md#drive-and-share-disconnects). Refuse a changed root between operations and stop on recognized device or network failures before pending deletions.
+- [x] Measure individual file updates on Windows NVMe and localhost SMB. Read the [benchmark results](BENCHMARKING.md#existing-file-updates-on-windows) and preserve fresh identity checks between actions.

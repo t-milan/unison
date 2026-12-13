@@ -47,8 +47,8 @@ public:
     void setFolderPairs(const std::vector<FolderPair>& pairs) override;
     void setSettings(const SyncSettings& settings) override;
     void setOverviewTree(const OverviewNode& root, const std::string& selectedKey) override;
-    void setRows(std::vector<DualPaneRow> rows) override;
-    void updateRow(size_t visibleIndex, DualPaneRow row) override;
+    void setRows(ReviewRows rows) override;
+    void refreshRow(size_t visibleIndex) override;
     void setSortIndicator(int pane, int column, bool ascending) override;
     void setViewFilters(const ViewFilterState& filters, const ViewStats& stats) override;
     void setStatusText(const std::string& text) override;
@@ -118,7 +118,7 @@ private:
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
     ViewFilterState filters_;
-    std::vector<DualPaneRow> rows_;
+    ReviewRows rows_;
     std::vector<PairRowWidgets> pairWidgets_;
     std::vector<OverviewRow> overviewRows_;
 

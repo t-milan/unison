@@ -5,6 +5,7 @@
 
 #include <sdl_events.h>
 
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@ public:
     bool running = false;
     std::vector<ProfileInfo> profiles;
     ScanResult scanRes;
+    bool moveResult = false;
     int scanCalls = 0;
     int syncCalls = 0;
     std::string lastDir;
@@ -73,7 +75,10 @@ public:
     }
     void scan(std::function<void(ScanResult)> onOk, ErrorFn, const ScanFilterParams& = {}) override {
         ++scanCalls;
-        if (onOk) onOk(scanRes);
+        if (onOk) {
+            if (moveResult) onOk(std::move(scanRes));
+            else onOk(scanRes);
+        }
     }
     void setDirection(const std::vector<int>& indices, const std::string& dir,
                       std::function<void(DirectionResult)> onOk, ErrorFn) override {
@@ -118,7 +123,7 @@ public:
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     sdltest::AppFixture fx;
     HeadlessFakeEngine engine;
     VeloSyncView view(fx.app);
@@ -132,11 +137,20 @@ int main() {
     job.pairs = {{"C:/Left", "C:/Right"}};
     engine.profiles.push_back(job);
 
-    // Populate 60 items so vertical scrolling can be verified across all 3 panes
-    for (int i = 0; i < 60; ++i) {
+    // Optional stress run isolates review costs from disk and JSON parsing.
+    const bool large = argc == 2 && std::string(argv[1]) == "--large-review";
+    engine.moveResult = large;
+    const int files = large ? 100000 : 60;
+    engine.scanRes.items.reserve(files);
+    for (int i = 0; i < files; ++i) {
         ReconItem it;
         it.index            = i;
         it.path             = (i < 30 ? "docs/file_" : "media/pic_") + std::to_string(i) + ".txt";
+        if (large) {
+            char path[64];
+            std::snprintf(path, sizeof(path), "folder-%04d/file-%05d.txt", i / 100, i);
+            it.path = path;
+        }
         it.displayPath      = it.path;
         it.kind             = "different";
         it.direction        = (i == 0) ? "conflict" : ((i % 2 == 0) ? "left_to_right" : "right_to_left");
@@ -179,6 +193,40 @@ int main() {
               presenter.folderPairs()[0].right == "C:/DroppedRight");
     check("Compare button enabled after folder drop", btnCompare->isEnabled());
 
+    if (large) {
+        auto measure = [&](auto action) {
+            auto start = std::chrono::steady_clock::now();
+            action();
+            fx.app.processEvents();
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        };
+        const size_t rows = files + files / 100;
+        double present = measure([&] { view.onCompare(); });
+        check("large comparison", lvLeft->itemCount() == rows && lvCenter->itemCount() == rows &&
+              lvRight->itemCount() == rows && lvLeft->cellText(1, 0) == "file-00000.txt");
+        double jump = measure([&] { lvRight->scrollTo(0, 1000000, velo::ScrollViewer::Scroll::Jump); });
+        check("large scroll keeps the panes aligned", lvLeft->offset().y == 1000000 &&
+              lvLeft->offset().y == lvRight->offset().y && lvCenter->offset().y == lvRight->offset().y);
+        check("last result on both sides", lvLeft->cellText(rows - 1, 0) == "file-99999.txt" &&
+              lvRight->cellText(rows - 1, 0) == "file-99999.txt");
+        lvRight->scrollTo(0, 10000000, velo::ScrollViewer::Scroll::Jump);
+        fx.app.processEvents();
+        check("large list end keeps the panes aligned", lvRight->offset().y > 1000000 &&
+              lvLeft->offset().y == lvRight->offset().y && lvCenter->offset().y == lvRight->offset().y);
+        auto filter = presenter.filters();
+        filter.searchText = "FiLE-50000";
+        double search = measure([&] { view.onFiltersChanged(filter); });
+        check("one search result", lvLeft->itemCount() == 2 && lvLeft->cellText(1, 0) == "file-50000.txt");
+        filter.searchText.clear();
+        double restore = measure([&] { view.onFiltersChanged(filter); });
+        double sort = measure([&] { view.onHeaderClicked(0, 0); });
+        check("reversed groups", lvLeft->itemCount() == rows && lvRight->cellText(1, 0) == "file-99999.txt" &&
+              lvLeft->cellText(rows - 1, 0) == "file-00000.txt");
+        std::printf("{\"files\":%d,\"present_ms\":%.3f,\"jump_ms\":%.3f,\"search_ms\":%.3f,"
+                    "\"restore_ms\":%.3f,\"sort_ms\":%.3f}\n", files, present, jump, search, restore, sort);
+        return gFailed == 0 ? 0 : 1;
+    }
+
     // 2. Click Compare -> populates all 3 parallel panes (60 files + 2 folder headers = 62 rows) & Overview ListView
     sdltest::clickCenter(win, "btnCompare");
     fx.app.processEvents();
@@ -193,6 +241,12 @@ int main() {
     fx.app.processEvents();
     check("vertical scroll pixel-locked across Left, Center, Right",
           lvRight->offset().y > 0 && lvLeft->offset().y == lvRight->offset().y &&
+              lvCenter->offset().y == lvRight->offset().y);
+    // Only the right pane has a vertical bar. Equal viewport heights keep the last rows aligned.
+    lvRight->scrollTo(0, 1000000, velo::ScrollViewer::Scroll::Jump);
+    fx.app.processEvents();
+    check("list end pixel-locked across Left, Center, Right",
+          lvRight->offset().y > 180 && lvLeft->offset().y == lvRight->offset().y &&
               lvCenter->offset().y == lvRight->offset().y);
     lvRight->scrollTo(0, 0, velo::ScrollViewer::Scroll::Jump);
     fx.app.processEvents();

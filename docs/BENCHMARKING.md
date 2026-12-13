@@ -145,6 +145,52 @@ propagation, including commit. The IPC sample also includes message handling.
 The counters cover selected operations and can overlap, particularly
 when rename retries occur. Use uninstrumented executables for speed claims.
 
+## Desktop comparison
+
+Use [bench_compare.py](../test/bench_compare.py) to time **Compare** through
+the production engine, the C++ IPC client and the presenter.
+[`unison_compare_bench`](../gui/tests/Compare_bench.cpp) drives them with a
+headless view, so the timings exclude SDL layout and painting. CTest builds it
+next to the other GUI tests. Supply each build's Git revision as its label.
+The harness records the SHA-256 of both executables.
+
+```powershell
+python -B test/bench_compare.py --pair C:\test C:\test --target NVMe `
+    --build d74a3a5 C:\bench\d74a3a5\unison_compare_bench.exe C:\bench\unison.exe `
+    --build 1a2b3c4 gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --files 10000 --dense --reps 5 --out compare.jsonl
+```
+
+The harness writes 32-byte files, 100 per folder, to identical disposable
+trees under each `--pair` directory. Each build gets its own isolated
+`UNISON` directory. Nothing is synchronized. The phases run in this order:
+
+| Phase | Replicas |
+|---|---|
+| `initial` | No archive. One repetition. |
+| `unchanged` | Archive exists and nothing changed. |
+| `one-percent` | Every hundredth left file rewritten with a later time. |
+| `all-changed` | With `--dense`, every left file rewritten. |
+
+Build order alternates each repetition. `initial` runs once, so the first
+build reads freshly written files and the second gets warm metadata. Do not
+compare builds on `initial` or on the first `all-changed` repetition. Both
+pay for newly written files, which took 39–99 seconds here instead of 2–4.
+
+- `compare_ms` runs from **Compare** until the presenter is idle and the first
+  64 rows can be read. `present_ms` starts at the final engine callback.
+- `search_ms`, `restore_ms` and `sort_ms` time one search with a single match,
+  clearing it and reversing the path sort, each through the first page.
+- `peak_bytes` is the client's peak working set. The engine is not included.
+- After the timers, the harness checks the totals, matching count and bytes. It
+  walks every result row to check path, descending order, selection and
+  direction.
+
+CI runs one 201-file repetition with no timing threshold. The pre-change client
+used `std::vector` rows. To measure it, build `Compare_bench.cpp` against
+the exported sources of that revision. Use a copy of
+[`FakeSyncView.h`](../gui/tests/FakeSyncView.h) that stores a vector and implements `updateRow`.
+
 ## Cache modes
 
 The following modes apply to the OCaml harness.
@@ -276,6 +322,60 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Review rows on demand
+
+December 13, 2026, Windows 11, MinGW GCC 12.1 Release. The desktop client now
+formats an ordinary result row the first time a pane asks for it. It previously
+built every row whenever the list changed. Search compares a folded query
+without copying each path. An already ordered or reversed result is not sorted
+again. Both clients used the same engine (`eb3afb39`). The original client is
+`d74a3a5`.
+
+The [paired run](bench/2026-12-13-review-rows.jsonl) used 10,000 files per side
+on one NVMe drive with `--dense --reps 5`. Medians are in milliseconds. The
+all-changed rows exclude the first repetition, which read freshly written files.
+
+| Phase | Compare, original → new | First page after scan | Clear search | Reverse sort |
+|---|---:|---:|---:|---:|
+| Unchanged | 1,233.9 → 1,222.4 | 0.71 → 0.16 | 0 → 0 | 0 → 0 |
+| 1% changed | 1,222.3 → 1,220.6 | 2.08 → 1.48 | 0.42 → 0.17 | 0.42 → 0.20 |
+| All changed | 1,739.7 → 1,691.3 | 65.7 → 12.9 | 43.8 → 5.5 | 46.7 → 3.9 |
+
+Compare times overlapped in every phase. With 10,000 differences, the slowest
+new first page (15.8 ms) was faster than the fastest original (58.0 ms). The
+same held for clearing a search and sorting. Peak client memory was equal at
+79.5 MiB. Both clients passed every path, order and direction check.
+
+A [headless window test](../gui/tests/VeloSyncView_test.cpp) supplies 100,000
+differences directly to the real view and measures the time until events are
+processed. It excludes the engine and painting. Medians of three runs
+alternating with the original, before the pane layout fix below:
+
+| 100,000 rows | Original | New |
+|---|---:|---:|
+| Show results | 754.8 | 158.4 |
+| Search with one match | 97.0 | 18.4 |
+| Clear search | 600.1 | 85.0 |
+| Reverse sort | 630.6 | 90.9 |
+| Jump scroll | 5.8 | 5.7 |
+
+The same test showed that the right pane stopped 12 px lower than the others at
+the end of the list. Only that pane has a vertical bar, so it needed a horizontal
+bar while the left pane did not. All three panes now reserve a horizontal bar.
+
+#### Rejected metadata lookup
+
+An experimental Windows metadata lookup for archived files did not shorten
+repeat comparisons. In the [trial](bench/2026-12-13-metadata-trial.jsonl), the
+unchanged-tree medians over five alternating rounds were 1,334.7 ms for
+`d74a3a5` and 1,330.6 ms for the experiment. The experiment's client also had
+an earlier version of on-demand rows, so compare only its `unchanged`
+`compare_ms` values. The engine change was discarded. Its regression case,
+a junction replacing an archived file, remains in the
+[Windows filesystem tests](TESTING.md#windows-filesystem-tests). Most of the
+unchanged-tree time is spent before the client receives a response. The next
+step is to [time each engine stage](ROADMAP.md#1-measure-the-wait).
 
 ### UNC file staging
 

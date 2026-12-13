@@ -117,12 +117,14 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                     <StackPanel id="pnlPairs" orientation="vertical" padding="0" spacing="6" />
                 </Border>
 
-                <!-- Parallel Spreadsheet Panes + Central Checkbox/Reason/Arrow Column + Footer Summary -->
+                <!-- Parallel Spreadsheet Panes + Central Checkbox/Reason/Arrow Column + Footer Summary.
+                     Every pane reserves a horizontal bar so the viewports, and their largest scroll
+                     offsets, stay equal although only the right pane has a vertical bar. -->
                 <Border row="1" background="card" borderbrush="card" cornerradius="6" padding="1">
                     <Grid rows="*,auto" rowspacing="0">
                         <Grid row="0" columns="*,2,116,2,*" columnspacing="0">
                             <ListView id="lvLeft" column="0" compact="true" gridlines="true" vscroll="hidden"
-                                      hscroll="auto">
+                                      hscroll="visible">
                                 <ListViewColumn header="Relative Path" width="242" minwidth="90" />
                                 <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
                                 <ListViewColumn header="Modified" width="106" minwidth="68" />
@@ -131,7 +133,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                             <PaneDivider column="1" />
 
                             <ListView id="lvCenter" column="2" compact="true" gridlines="true" vscroll="hidden"
-                                      hscroll="disabled">
+                                      hscroll="visible">
                                 <ListViewColumn header="Action" width="116" minwidth="104" align="center"
                                                 resizable="false" />
                             </ListView>
@@ -139,7 +141,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                             <PaneDivider column="3" />
 
                             <ListView id="lvRight" column="4" compact="true" gridlines="true" vscroll="auto"
-                                      hscroll="auto">
+                                      hscroll="visible">
                                 <ListViewColumn header="Relative Path" width="242" minwidth="90" />
                                 <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
                                 <ListViewColumn header="Modified" width="106" minwidth="68" />
@@ -2182,7 +2184,7 @@ void VeloSyncView::setOverviewTree(const OverviewNode& root, const std::string& 
     updatingOverview_ = false;
 }
 
-void VeloSyncView::setRows(std::vector<DualPaneRow> rows) {
+void VeloSyncView::setRows(ReviewRows rows) {
     rows_ = std::move(rows);
     syncingSelection_ = true;
     if (lvLeft_) lvLeft_->setItemCount(rows_.size());
@@ -2191,9 +2193,9 @@ void VeloSyncView::setRows(std::vector<DualPaneRow> rows) {
     syncingSelection_ = false;
 }
 
-void VeloSyncView::updateRow(size_t visibleIndex, DualPaneRow row) {
+void VeloSyncView::refreshRow(size_t visibleIndex) {
     if (visibleIndex >= rows_.size()) return;
-    rows_[visibleIndex] = std::move(row);
+    rows_.invalidate(visibleIndex);
     if (lvLeft_) lvLeft_->refreshRow(visibleIndex);
     if (lvCenter_) lvCenter_->refreshRow(visibleIndex);
     if (lvRight_) lvRight_->refreshRow(visibleIndex);

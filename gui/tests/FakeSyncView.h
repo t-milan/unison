@@ -1,0 +1,66 @@
+#pragma once
+
+#include "ISyncView.h"
+
+namespace unison {
+
+class FakeSyncView : public ISyncView {
+public:
+    std::string title;
+    std::string archiveDir;
+    std::vector<ProfileInfo> configs;
+    std::string activeConfig;
+    std::vector<FolderPair> pairs;
+    SyncSettings settings;
+    OverviewNode overview;
+    std::string selectedOverview;
+    ReviewRows rows;
+    ViewFilterState filters;
+    ViewStats stats;
+    std::string status;
+    double progress      = 0.0;
+    bool progressVisible = false;
+    UiCapabilities caps;
+    std::string lastError;
+    std::string lastDiffTitle;
+    int lastPromptId = -1;
+    bool askedSaveAs = false;
+
+    void setWindowTitle(const std::string& t) override { title = t; }
+    void setArchiveDir(const std::string& p) override { archiveDir = p; }
+    void setConfigurations(const std::vector<ProfileInfo>& c, const std::string& a) override {
+        configs      = c;
+        activeConfig = a;
+    }
+    void setFolderPairs(const std::vector<FolderPair>& p) override { pairs = p; }
+    void setSettings(const SyncSettings& s) override { settings = s; }
+    void setOverviewTree(const OverviewNode& r, const std::string& sel) override {
+        overview         = r;
+        selectedOverview = sel;
+    }
+    void setRows(ReviewRows r) override { rows = std::move(r); }
+    void refreshRow(size_t idx) override {
+        if (idx < rows.size()) rows.invalidate(idx);
+    }
+    void setSortIndicator(int, int, bool) override {}
+    void setViewFilters(const ViewFilterState& f, const ViewStats& st) override {
+        filters = f;
+        stats   = st;
+    }
+    void setStatusText(const std::string& t) override { status = t; }
+    void setProgress(double f, bool v) override {
+        progress        = f;
+        progressVisible = v;
+    }
+    void setCapabilities(const UiCapabilities& c) override { caps = c; }
+    void showError(const std::string&, const std::string& msg) override { lastError = msg; }
+    void showInfo(const std::string&, const std::string&) override {}
+    void showDiffDialog(const std::string& t, const std::string&) override { lastDiffTitle = t; }
+    void showSaveConfigDialog(const std::string&, const std::string&) override { askedSaveAs = true; }
+    void showConfirmPrompt(int id, const std::string&, const std::string&, const std::string&,
+                           const std::string&) override {
+        lastPromptId = id;
+    }
+};
+
+} // namespace unison

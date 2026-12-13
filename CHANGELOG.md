@@ -17,6 +17,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 - Windows Sync opens an ordinary replica root once for its type and identity during each transfer path check. This reduces repeated metadata requests when updating many files.
 - Sync rechecks Windows replica identity between operations. A drive letter reassigned during Sync could previously redirect a deletion into an unrelated folder. Recognized device and network I/O failures stop pending work. Reconnect the original storage and compare again.
 - Windows pairs preserve file and directory symlinks even with missing targets. Sync rejects substituted links and changed destinations under explicit `follow` rules.
+- Large comparison results appear, filter and sort several times faster. With 10,000 differences, the [first page of results](docs/BENCHMARKING.md#review-rows-on-demand) is ready in about 13 ms instead of 66 ms.
 - Review two-way, mirror and update operations in a dual-pane desktop view. Compare up to eight folder pairs and reuse their scans during synchronization.
 - Filter by path, size and time, inspect changes, override directions and cancel operations.
 - Added integrity checks for saved archives and OS advisory locks. Buffered file transfers can hash data as it is copied.
@@ -33,6 +34,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 - Windows remote transfers can resume from a verified partial file again. A damaged prefix is discarded before retrying.
 - Cancelling a copy during its final progress update now stops the engine before it replaces the destination.
 - First comparisons and scans with identical changes retain locks while other changes await review. An idle lock file may remain after the comparison closes.
+- The three review panes stay aligned at the end of a long list. The right pane previously stopped 12 px lower than the others.
 - Switching folder pairs preserves scan filters and lock ownership. Removing the last difference through an exclusion releases the comparison locks.
 - Retained comparisons now keep their own peer capabilities, extended attributes, ACLs and temporary filenames. Closing a pair leaves other pairs' file handles and transfer queues alone.
 - Switching comparisons preserves scan and transfer progress handlers. Peer warnings and status messages follow the active connection.

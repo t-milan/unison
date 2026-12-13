@@ -85,3 +85,7 @@ jobs:
           cmake -S gui -B gui/build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
           cmake --build gui/build -j
           ctest --test-dir gui/build --output-on-failure -V
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B test/bench_compare.py --pair _build _build --target CI `
+            --build $env:GITHUB_SHA gui/build/bin/unison_compare_bench.exe gui/build/bin/unison.exe `
+            --files 201 --dense --reps 1 --out _build/compare-smoke.jsonl
