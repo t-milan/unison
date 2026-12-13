@@ -41,9 +41,13 @@ val getRootsName : unit -> string
    would like to use the external filesystem monitoring process. *)
 val findUpdates :
   ?wantWatcher:bool ->
+  ?onRoot:(Fspath.t -> unit) ->
   (Path.t list * Path.t list) option ->
   ((Path.local * Common.updateItem * Props.t list) *
       (Path.local * Common.updateItem * Props.t list)) list
+
+(* Non-ignored, non-root path visits across local replicas in this scan. *)
+val entriesExamined : unit -> int
 
 (* Take a tree of equal update contents and update the archive accordingly. *)
 val markEqual :

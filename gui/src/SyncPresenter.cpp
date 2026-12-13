@@ -4,12 +4,20 @@
 #include <string_view>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <unordered_set>
 
 namespace unison {
 
 namespace {
+
+std::string pairLabel(size_t index, size_t valid, size_t slots) {
+    if (slots <= 1) return {};
+    // Keep the number printed on the folder row even if an earlier row is incomplete.
+    const auto suffix = valid == slots ? "/" + std::to_string(valid) : "";
+    return "Pair " + std::to_string(index + 1) + suffix + "   ·   ";
+}
 
 char lowerAscii(char c) {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
@@ -181,31 +189,58 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     };
 
     engine_.onStatus = [this](const std::string& msg) {
-        if (!msg.empty()) view_.setStatusText(msg);
+        // Scan events already describe these phases and include the entry count.
+        if (msg.empty() || state_ == BusyState::Comparing || (isBusy() && abortRequested_)) return;
+        view_.setStatusText(isBusy() ? pairLabel_ + msg : msg);
     };
 
     engine_.onWarning = [this](const std::string& msg) {
         if (!msg.empty()) view_.setStatusText("Warning: " + msg);
     };
 
-    engine_.onScanProgress = [this](const std::string& path) {
-        if (state_ == BusyState::Comparing) {
-            view_.setStatusText(path.empty() ? "Comparing..." : ("Comparing: " + path));
+    engine_.onScanProgress = [this](const ScanProgress& p) {
+        if (state_ != BusyState::Comparing || abortRequested_) return;
+        std::ostringstream oss;
+        oss << pairLabel_;
+        if (p.phase == "loading") oss << "Loading sync history";
+        else if (p.phase == "reconciling") oss << "Comparing changes";
+        else if (p.phase == "saving") oss << "Saving sync history";
+        else if (p.phase == "preparing") oss << "Preparing results";
+        else oss << "Scanning";
+        if (p.examined >= 0 && p.phase != "loading")
+            oss << "   ·   " << p.examined << (p.examined == 1 ? " entry checked" : " entries checked");
+        if (!p.root.empty() || !p.path.empty()) {
+            oss << "   ·   " << p.root;
+            if (!p.root.empty() && !p.path.empty() && p.root.back() != '/' && p.root.back() != '\\')
+                oss << '/';
+            oss << p.path;
         }
+        view_.setStatusText(oss.str());
     };
 
     engine_.onTransferProgress = [this](const TransferProgress& p) {
-        if (state_ != BusyState::Syncing) return;
+        if (state_ != BusyState::Syncing || abortRequested_ || activeEnginePair_ < 0) return;
+        const double fraction = std::clamp(p.percent / 100.0, 0.0, 1.0);
+        double overall = fraction;
         std::ostringstream oss;
-        oss << "Synchronizing " << p.itemsDone << "/" << p.itemsTotal << " (" << static_cast<int>(p.percent)
-            << "%) — " << formatBytes(p.bytesDone) << " / " << formatBytes(p.bytesTotal);
+        if (stats_.pairCount > 1) {
+            const auto current = pairWork_.begin() + activeEnginePair_;
+            const double before = std::accumulate(pairWork_.begin(), current, 0.0);
+            const double total = std::accumulate(pairWork_.begin(), pairWork_.end(), 0.0);
+            if (total > 0) overall = (before + *current * fraction) / total;
+            oss << static_cast<int>(overall * 100) << "% overall   ·   ";
+        }
+        oss << pairLabel_ << "Sync " << static_cast<int>(fraction * 100) << "%   ·   " << p.itemsDone << "/"
+            << p.itemsTotal << (p.itemsTotal == 1 ? " action" : " actions");
+        if (p.bytesTotal > 0) oss << "   ·   " << formatBytes(p.bytesDone) << " / " << formatBytes(p.bytesTotal);
         if (p.rateBps > 0.0) {
             oss << "  (" << formatBytes(static_cast<int64_t>(p.rateBps)) << "/s";
             if (!p.eta.empty() && p.eta != "--:--") oss << ", ETA " << p.eta;
             oss << ")";
         }
+        if (!p.path.empty()) oss << "   ·   " << p.path;
         view_.setStatusText(oss.str());
-        view_.setProgress(std::clamp(p.percent / 100.0, 0.0, 1.0), true);
+        view_.setProgress(overall, true);
     };
 
     engine_.onItemDone = [this](const ItemDoneEvent& ev) {
@@ -581,17 +616,16 @@ void SyncPresenter::runCompare() {
         return;
     }
 
-    state_                 = BusyState::Comparing;
-    compareAbortRequested_ = false;
+    state_ = BusyState::Comparing;
+    abortRequested_ = false;
     clearResults();
-    view_.setStatusText("Comparing folders...");
     updateCapabilities();
 
     comparePairStep(0, std::move(vp));
 }
 
 void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices) {
-    if (compareAbortRequested_) {
+    if (abortRequested_) {
         cancelCompare();
         return;
     }
@@ -603,15 +637,17 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     const FolderPair& fp  = pairs_[pairIdx];
     const auto prefs      = buildPrefsList(fp);
     const bool singlePair = (validPairIndices.size() == 1);
+    pairLabel_ = pairLabel(pairIdx, validPairIndices.size(), pairs_.size());
+    view_.setStatusText(pairLabel_ + "Opening folders...");
 
     auto onOpened = [this, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
-        if (compareAbortRequested_) {
+        if (abortRequested_) {
             cancelCompare();
             return;
         }
         engine_.scan(
             [this, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
-                if (res.aborted || compareAbortRequested_) {
+                if (res.aborted || abortRequested_) {
                     cancelCompare();
                     return;
                 }
@@ -635,7 +671,7 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                 }
             },
             [this](const std::string&, const std::string& msg) {
-                if (compareAbortRequested_) {
+                if (abortRequested_) {
                     cancelCompare();
                     return;
                 }
@@ -649,7 +685,7 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     };
 
     auto onOpenErr = [this](const std::string&, const std::string& msg) {
-        if (compareAbortRequested_) {
+        if (abortRequested_) {
             cancelCompare();
             return;
         }
@@ -693,8 +729,8 @@ void SyncPresenter::clearResults() {
 
 void SyncPresenter::cancelCompare() {
     invalidateComparison();
-    state_                 = BusyState::Idle;
-    compareAbortRequested_ = false;
+    state_ = BusyState::Idle;
+    abortRequested_ = false;
     view_.setStatusText("Comparison cancelled.");
     updateCapabilities();
 }
@@ -723,6 +759,8 @@ void SyncPresenter::runSync() {
     if (vp.empty()) return;
 
     state_ = BusyState::Syncing;
+    abortRequested_ = false;
+    pairLabel_ = pairLabel(vp.front(), vp.size(), pairs_.size());
     view_.setStatusText("Starting synchronization...");
     view_.setProgress(0.0, true);
     updateCapabilities();
@@ -749,6 +787,7 @@ void SyncPresenter::runSync() {
 }
 
 void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum) {
+    if (abortRequested_ && stepIdx < validPairIndices.size()) accum.aborted = true;
     if (stepIdx >= validPairIndices.size() || accum.aborted) {
         finishSync(accum);
         return;
@@ -766,6 +805,8 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
         return;
     }
+    pairLabel_ = pairLabel(pairIdx, validPairIndices.size(), pairs_.size());
+    view_.setStatusText(pairLabel_ + "Starting synchronization...");
     auto fail = [this](const std::string&, const std::string& msg) {
         invalidateComparison();
         state_ = BusyState::Idle;
@@ -775,6 +816,10 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         view_.showError("Synchronization Failed", msg);
     };
     auto sync = [this, stepIdx, validPairIndices, accum, fail]() {
+        if (abortRequested_) {
+            syncPairStep(stepIdx, validPairIndices, accum);
+            return;
+        }
         engine_.sync(!settings_.confirmBigDeletes,
             [this, stepIdx, validPairIndices, accum](SyncResult r) mutable {
                 accum.transferred += r.transferred;
@@ -830,11 +875,12 @@ void SyncPresenter::finishSync(const SyncResult& res) {
 }
 
 void SyncPresenter::abortSync() {
+    if (!isBusy() || abortRequested_) return;
+    abortRequested_ = true;
     if (state_ == BusyState::Syncing) {
         view_.setStatusText("Aborting synchronization...");
         engine_.abortSync();
     } else if (state_ == BusyState::Comparing) {
-        compareAbortRequested_ = true;
         view_.setStatusText("Cancelling comparison...");
         engine_.abortSync();
     }
@@ -1057,6 +1103,7 @@ bool SyncPresenter::itemIsExcluded(const ReconItem& item) {
 }
 
 void SyncPresenter::computeStats() {
+    pairWork_.assign(pairs_.size(), 0.0);
     ViewStats st;
     st.totalItems    = static_cast<int>(allItems_.size());
     st.countEqual    = equalCount_;
@@ -1091,10 +1138,15 @@ void SyncPresenter::computeStats() {
         case SyncActionIcon::Error: ++st.errors; ++st.countExcluded; continue;
         case SyncActionIcon::Excluded: ++st.countExcluded; continue;
         case SyncActionIcon::Conflict: ++st.countConflicts; continue;
-        case SyncActionIcon::Merge: ++st.merges; ++st.activeItems; continue;
         default: break;
         }
         ++st.activeItems;
+        // Match Session.propagate's one unit per action plus planned bytes.
+        ++pairWork_[item.pairIndex];
+        if (action == SyncActionIcon::Merge) {
+            ++st.merges;
+            continue;
+        }
         const bool right = item.direction == "left_to_right";
         auto& dest = right ? st.toRight : st.toLeft;
         if (item.isDeletion) {
@@ -1106,6 +1158,7 @@ void SyncPresenter::computeStats() {
         ++(right ? st.countLeftToRight : st.countRightToLeft);
         (right ? st.bytesToRight : st.bytesToLeft) += item.sizeBytes;
         st.totalBytes += item.sizeBytes;
+        pairWork_[item.pairIndex] += item.sizeBytes;
         if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
         else if (propertiesOnly(item)) ++dest.properties;
         else ++dest.replaced;

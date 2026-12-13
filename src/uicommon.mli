@@ -243,6 +243,7 @@ module Session : sig
     ?wantWatcher:bool ->
     ?pathsOpt:(Path.t list * Path.t list) option ->
     ?on_status:(string -> unit) ->
+    ?on_phase:([ `Loading | `Scanning of Fspath.t | `Reconciling | `Saving ] -> unit) ->
     displayWaitMessage:(unit -> unit) ->
     unit ->
     scan_result

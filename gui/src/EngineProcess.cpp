@@ -671,7 +671,14 @@ void EngineProcess::dispatchEvent(const std::string& name, const json::Value& da
     } else if (name == "warning") {
         if (onWarning && data.get("message")) onWarning(data.get("message")->asString());
     } else if (name == "scan_progress") {
-        if (onScanProgress && data.get("path")) onScanProgress(data.get("path")->asString());
+        if (onScanProgress) {
+            ScanProgress p;
+            if (auto* x = data.get("phase")) p.phase = x->asString();
+            if (auto* x = data.get("root")) p.root = x->asString();
+            if (auto* x = data.get("path")) p.path = x->asString();
+            if (auto* x = data.get("examined")) p.examined = x->asInt64();
+            onScanProgress(p);
+        }
     } else if (name == "transfer_progress") {
         if (onTransferProgress) {
             TransferProgress p;

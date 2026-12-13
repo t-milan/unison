@@ -18,7 +18,7 @@ public:
     std::function<void(const EngineReadyInfo&)> onReady;
     std::function<void(const std::string&)> onStatus;
     std::function<void(const std::string&)> onWarning;
-    std::function<void(const std::string&)> onScanProgress;
+    std::function<void(const ScanProgress&)> onScanProgress;
     std::function<void(const TransferProgress&)> onTransferProgress;
     std::function<void(const ItemDoneEvent&)> onItemDone;
     std::function<void(const PromptEvent&)> onPrompt;

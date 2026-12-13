@@ -215,6 +215,13 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 ## Last local verification · December 13, 2026
 
+### Comparison and transfer progress
+
+Windows working tree based on `de3f9a7`. Built with Dune and Release CMake. The bundled engine and watcher matched their Dune builds (SHA-256 prefixes `2ea2326b` and `6c44892d`). Full forced Dune tests passed, including 401 unit checks, 310 [IPC checks](../test/ipc_tests.ml), Unicode, watcher, resilience and inherited self-tests.
+
+- All five CTest targets passed. The [live C++ client](../gui/tests/EngineProcess_test.cpp) passed 13 checks including scan phases, both replicas, counts resetting on rescan and transfer path. The [presenter](../gui/tests/SyncPresenter_test.cpp) passed 89 checks including revised pair weights, late events and cancellation between pairs. The [offscreen view](../gui/tests/VeloSyncView_test.cpp) passed 44 checks including clock ticks without IPC, a long path and timer shutdown. The separate 100,000-row review and 201-file dense comparison smoke test also passed.
+- A live check used the bundled engine with 800 disposable 1 KiB files and isolated state. Sent `abort` on a nonzero scan count and again during transfer after rescanning. Both Windows advisory locks could be acquired after each cancellation and after close. Both were held during review. In that run 17 files transferred before cancellation and 783 on retry. All contents matched and the next scan was clean. The `lk*` files remain on disk by design.
+
 ### Blank default profile
 
 After `8d3482b`, rebuilt the engine and Release desktop. All 306 [IPC checks](../test/ipc_tests.ml) and five CTest targets passed, including 80 presenter and 10 live C++ engine checks. The bundled engine and watcher matched the Dune executables (SHA-256 prefixes `c1307439` and `3c93e77a`).

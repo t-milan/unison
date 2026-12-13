@@ -382,6 +382,13 @@ struct DiffResult {
     std::string text;
 };
 
+struct ScanProgress {
+    std::string phase;
+    std::string root;
+    std::string path;
+    int64_t examined = -1; // Older engines only send a path.
+};
+
 struct TransferProgress {
     int index          = 0;
     std::string path;

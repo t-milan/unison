@@ -1368,16 +1368,25 @@ let handle_scan params =
       min_mtime = opt_float params "min_mtime";
     }
   in
-  let last_emit = ref 0. in
-  let on_status path =
+  let root = ref "" in
+  let report phase path =
     poll_abort_during_op "scan" ();
     Abort.checkAll ();
-    let now = Unix.gettimeofday () in
-    if path = "" || now -. !last_emit >= 0.05 then begin
-      last_emit := now;
-      emit_event "scan_progress" (Json.Object [("path", Json.string path)])
-    end
+    let examined = if phase = "loading" then 0 else Update.entriesExamined () in
+    emit_event "scan_progress"
+      (Json.Object [("path", Json.string path);
+                    ("root", Json.string (if phase = "scanning" then !root else ""));
+                    ("phase", Json.string phase);
+                    ("examined", Json.int examined)])
   in
+  let on_phase = function
+    | `Loading -> report "loading" ""
+    | `Scanning dir -> root := Fspath.toString dir; report "scanning" ""
+    | `Reconciling -> report "reconciling" ""
+    | `Saving -> report "saving" ""
+  in
+  (* Update already throttles path reports. Always send phase changes. *)
+  let on_status = report "scanning" in
   let displayWaitMessage () =
     emit_event "status"
       (Json.Object [("message", Json.string (Uicommon.contactingServerMsg ()))])
@@ -1385,7 +1394,9 @@ let handle_scan params =
   Abort.reset ();
   let scan_outcome =
     try
-      Ok (Uicommon.Session.scan ~pathsOpt ~on_status ~displayWaitMessage ())
+      let result = Uicommon.Session.scan ~pathsOpt ~on_status ~on_phase ~displayWaitMessage () in
+      report "preparing" "";
+      Ok result
     with
     | e when Abort.testException e ->
         (try Uicommon.Session.unlock_archives () with _ -> ());

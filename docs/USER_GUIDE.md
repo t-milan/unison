@@ -12,6 +12,14 @@ If **default** appears in Saved Jobs with no folders, you can use it as a starti
 4. Compare again. There should be no differences. Edit the file on both sides and compare to see how a conflict is presented. Review both versions before choosing a direction.
 5. Save the configuration under a new name to reuse the pair. For multiple pairs, add up to eight independent pairs. They run sequentially. A completed pair remains changed if a later pair fails.
 
+## Follow progress
+
+The bottom bar shows elapsed time across all pairs. Hover over the status text to read a long path.
+
+- **Compare** shows which pair and folder it is scanning, how many entries it has checked and when it is loading history, comparing changes, saving history or preparing results. The count starts over for each pair and includes both sides. A file present on both sides can count twice. The total is unknown until the scan finishes.
+- **Synchronize** shows the current path, actions, bytes, speed and estimated time remaining for the active pair when available. With several pairs, the bar tracks the whole job. Larger transfers contribute more to the overall percentage. Check the final message for any failures.
+- **Abort** requests cancellation. A long disk operation may need to finish first. The clock keeps running even when the path and counts stay still. Completed transfers remain in place.
+
 ## Choose a mode
 
 | Mode | Intended behavior |

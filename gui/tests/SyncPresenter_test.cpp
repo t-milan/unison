@@ -441,9 +441,30 @@ int main() {
     view.onSetDirection({0}, "revert");
     check("revert restores directional bytes and deletes", view.stats.bytesToLeft == 20000 &&
           !view.stats.countDeletes && !view.stats.hiddenActions);
+    engine.deferSync = true;
     view.onSync();
+    TransferProgress halfway{0, "docs/test", 0, 0, 1, 2, 8374, 16748, 50.0, 0, ""};
+    engine.onTransferProgress(halfway);
+    check("pair one contributes half its weight", view.status.find("25% overall") != std::string::npos &&
+          view.status.find("Pair 1/2") != std::string::npos && view.progress == 0.25);
+    auto finishFirst = std::move(engine.pendingSyncOk);
+    finishFirst(engine.nextSync);
+    engine.onTransferProgress(halfway);
+    check("pair two continues overall progress", view.status.find("75% overall") != std::string::npos &&
+          view.status.find("Pair 2/2") != std::string::npos && view.progress == 0.75);
+    engine.pendingSyncOk(engine.nextSync);
     check("two-pair Compare and Sync scan once per pair",
           engine.scanCalls == scansBeforePairs + 2 && engine.syncCalls == syncsBeforePairs + 2);
+    view.onCompare();
+    view.onSetDirection({0}, "left_to_right");
+    view.onSync();
+    engine.onTransferProgress(halfway);
+    check("overall progress weights revised bytes and includes deletion work",
+          view.progress == 3375.0 / 23500.0);
+    view.onAbort();
+    engine.pendingSyncOk(engine.nextSync);
+    check("abort between pairs prevents starting the next one", engine.syncCalls == syncsBeforePairs + 3 &&
+          !presenter.isBusy() && view.status.find("Sync cancelled") != std::string::npos);
     view.onRemoveFolderPair(1);
     check("removed second folder pair", view.pairs.size() == 1);
 
@@ -462,12 +483,15 @@ int main() {
           view.rows[2].statusText == "Done" && view.rows[0].statusText == "Failed");
     engine.onTransferProgress(TransferProgress{0, "docs/guide.md", 512, 1024, 1, 2, 512, 5120, 50.0, 10000.0, "00:00:01"});
     check("progress bar updated to 50%", view.progressVisible && view.progress > 0.49 && view.progress < 0.51);
+    check("sync shows the path, rate and ETA", view.status.find("docs/guide.md") != std::string::npos &&
+          view.status.find("/s") != std::string::npos && view.status.find("ETA 00:00:01") != std::string::npos);
     engine.onPrompt(PromptEvent{9, "confirm_big_deletes", "", "Emptied", {""}});
     check("confirm prompt shown", view.lastPromptId == 9);
     view.onPromptReply(9, false);
     check("prompt reply forwarded", engine.lastPromptId == 9 && !engine.lastPromptAccepted);
     view.onAbort();
-    check("abort forwarded", engine.abortCalls == 1);
+    engine.onTransferProgress(halfway);
+    check("abort forwarded and remains visible", engine.abortCalls == 2 && view.status == "Aborting synchronization...");
     engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
     check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
           view.status.find("1 not started") != std::string::npos);
@@ -491,9 +515,23 @@ int main() {
     view.lastError.clear();
     view.onCompare();
     check("during compare: busy & canAbort enabled", presenter.isBusy() && view.caps.canAbort && !view.caps.canCompare);
+    engine.onScanProgress({"scanning", "C:/NewL", "dir/a.txt", 1234});
+    check("compare shows live work without a guessed percentage",
+          view.status.find("1234 entries checked") != std::string::npos &&
+          view.status.find("C:/NewL/dir/a.txt") != std::string::npos && !view.progressVisible);
+    engine.onScanProgress({"reconciling", "", "", 2356});
+    engine.onStatus("Reconciling changes");
+    check("generic status preserves phase and count", view.status.find("Comparing changes") != std::string::npos &&
+          view.status.find("2356 entries checked") != std::string::npos);
+    engine.onScanProgress({"preparing", "", "", 2356});
+    check("result preparation clears the old path", view.status.find("Preparing results") != std::string::npos &&
+          view.status.find("dir/a.txt") == std::string::npos);
     int prevAborts = engine.abortCalls;
     view.onAbort();
     check("abort during compare forwarded to engine", engine.abortCalls == prevAborts + 1);
+    engine.onScanProgress({"scanning", "", "delayed", 3000});
+    engine.onStatus("Looking for changes");
+    check("late progress leaves cancellation visible", view.status == "Cancelling comparison...");
     ScanResult abortedScan;
     abortedScan.aborted = true;
     engine.pendingScanOk(abortedScan);

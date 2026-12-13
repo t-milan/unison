@@ -136,6 +136,8 @@ int main(int argc, char* argv[]) {
     check("openRoots succeeded", ui.waitUntil([&] { return opened; }));
 
     // Scan
+    std::vector<unison::ScanProgress> progress;
+    engine.onScanProgress = [&](const unison::ScanProgress& p) { progress.push_back(p); };
     bool scanned = false;
     unison::ScanResult scanRes;
     engine.scan(
@@ -151,7 +153,14 @@ int main(int argc, char* argv[]) {
               ((scanRes.items[0].root1 && scanRes.items[0].root1->mtime > 0.0) ||
                (scanRes.items[0].root2 && scanRes.items[0].root2->mtime > 0.0)));
 
+    check("scan reports phases, root and count before returning",
+          progress.size() >= 4 && progress.front().phase == "loading" && progress.front().examined == 0 &&
+          progress[1].phase == "scanning" && !progress[1].root.empty() &&
+          progress.back().phase == "preparing" && progress.back().examined == 2);
+
     // Sync
+    unison::TransferProgress last;
+    engine.onTransferProgress = [&](const unison::TransferProgress& p) { last = p; };
     bool synced = false;
     unison::SyncResult syncRes;
     engine.sync(
@@ -167,6 +176,15 @@ int main(int argc, char* argv[]) {
           ui.waitUntil([&] { return synced; }) && syncRes.exitCode == 0 && syncRes.transferred == 2);
     check("hello.txt synced to root2", readFile(root2 / "hello.txt") == "from cpp test\n");
     check("world.txt synced to root1", readFile(root1 / "world.txt") == "from right root\n");
+    check("transfer reports active path and final pair progress",
+          !last.path.empty() && last.itemsTotal == 2 && last.percent == 100.0);
+
+    progress.clear();
+    scanned = false;
+    engine.scan([&](unison::ScanResult r) { scanned = !r.aborted && r.items.empty(); }, nullptr);
+    check("unchanged rescan resets count and includes both replicas",
+          ui.waitUntil([&] { return scanned; }) && !progress.empty() && progress.front().examined == 0 &&
+          progress.back().examined == 4);
 
     engine.stop();
     check("engine stopped cleanly", !engine.isRunning());

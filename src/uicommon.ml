@@ -1435,13 +1435,16 @@ module Session = struct
     if prefs <> [] then Prefs.loadStrings prefs;
     finalize_roots_and_connect ~displayWaitMessage ()
 
-  let scan ?wantWatcher ?(pathsOpt = None) ?on_status ~displayWaitMessage () =
+  let scan ?wantWatcher ?(pathsOpt = None) ?on_status ?(on_phase=ignore) ~displayWaitMessage () =
     connectRoots ~displayWaitMessage ();
     Trace.status "Looking for changes";
+    on_phase `Loading;
+    let onRoot root = on_phase (`Scanning root) in
     let updates =
       Uutil.withUpdateStatusPrinter on_status
-        (fun () -> Update.findUpdates ?wantWatcher pathsOpt)
+        (fun () -> Update.findUpdates ?wantWatcher ~onRoot pathsOpt)
     in
+    on_phase `Reconciling;
     let items, any_equal_updates, dangerous_paths =
       (* A directory installed as one item can replace an existing file.
          Never install a subset after a Windows scan error, e.g. two
@@ -1450,9 +1453,10 @@ module Session = struct
       Recon.reconcileAll ~allowPartial updates
     in
     let found_archives = Update.foundArchives () in
-    if not found_archives then Update.commitUpdates ~keepLocks:(items <> []) ();
-    if items = [] && found_archives && Prefs.read repeat = `NoRepeat then
-      Update.commitUpdates ();
+    if not found_archives || (items = [] && Prefs.read repeat = `NoRepeat) then begin
+      on_phase `Saving;
+      Update.commitUpdates ~keepLocks:(items <> []) ()
+    end;
     { items; any_equal_updates; dangerous_paths; found_archives }
 
   type state_item = {

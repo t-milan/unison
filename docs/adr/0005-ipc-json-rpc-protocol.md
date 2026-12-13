@@ -67,6 +67,18 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 **Events**:
 - `ready`, `status`, `warning`, `scan_progress`, `transfer_progress`, `item_done`, `prompt`
 
+`scan_progress` retains the relative `path` string. Three optional fields extend version 1. A path-only sender remains supported.
+
+| Field | Meaning |
+|---|---|
+| `phase` | `loading` before archive lookup, `scanning` for each local root, `reconciling` before matching changes, `saving` before a final scan checkpoint when needed, `preparing` before filtering and encoding results. |
+| `root` | Local replica path while scanning, otherwise empty. The relative path can be empty at a root or phase boundary. |
+| `examined` | Non-ignored path visits, excluding the roots themselves. Starts at zero per scan and accumulates across local roots. Includes directories and checks against archived entries. A path visited on both sides counts twice. |
+
+Phase boundaries are sent even for quick scans. Intermediate path reports use the scanner's existing roughly 50 ms throttle. The event provides no denominator or promise of regular updates while a filesystem call blocks. The desktop measures elapsed time locally and prefers these events over generic scan status text.
+
+`transfer_progress` continues to describe one active session. The desktop weights its `percent` by planned bytes plus one unit per active action to estimate overall progress across retained pairs. This gives zero-byte actions weight. The path, action and byte counters, rate and ETA refer to the current pair. Only the final `sync` response reports the outcome.
+
 ## Consequences
 
 - **Positive**: Any GUI (VeloUI) or test harness can drive Unison cleanly over pipes with full progress/prompt/abort fidelity and zero OCaml↔C++ FFI coupling.

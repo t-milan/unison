@@ -200,6 +200,27 @@ int main(int argc, char** argv) {
     check("Compare button enabled after folder drop", btnCompare->isEnabled());
     check("Compare is primary during setup", btnCompare->isDefault() && title->getText() == "Ready to compare");
 
+    auto* elapsed = win.getById<velo::Label>("syncElapsed");
+    auto* status = win.getById<velo::Label>("lblStatus");
+    UiCapabilities busy;
+    busy.busy = busy.canAbort = true;
+    view.setCapabilities(busy);
+    view.setStatusText("Scanning   ·   42 entries checked   ·   C:/test/" + std::string(400, 'a'));
+    view.setProgress(0.5, true);
+    fx.app.processEvents();
+    check("busy clock and progress bar have room beside a long path",
+          elapsed->isVisible() && elapsed->nextTick() && elapsed->bounds.w > 0 &&
+          status->toolTip() == status->getText() && status->bounds.w > 0 &&
+          status->bounds.x + status->bounds.w <= win.getById<velo::ProgressBar>("progressBar")->bounds.x);
+    elapsed->tick(elapsed->nextTick() + 3660000);
+    view.setCapabilities(busy);
+    check("clock advances without IPC and survives a busy refresh", elapsed->getText() == "1:01:01");
+    view.setProgress(0.0, false);
+    UiCapabilities idle;
+    idle.canCompare = true;
+    view.setCapabilities(idle);
+    check("idle stops the clock", !elapsed->isVisible() && !elapsed->nextTick());
+
     if (large) {
         auto measure = [&](auto action) {
             auto start = std::chrono::steady_clock::now();

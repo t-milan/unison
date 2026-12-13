@@ -473,9 +473,26 @@ let () =
       check "open_profile is_remote=false"
         (Json.member "is_remote" opened = Some (Json.Bool false));
 
+      c.events <- [];
       let scan1 =
         call_with_prompt_handler c "scan" (Json.Object []) |> expect_ok "scan 1"
       in
+      let progress = List.rev c.events |> List.filter_map (function
+        | "scan_progress", data ->
+            let field name = Json.member name data |> Option.get in
+            Some (field "phase", field "root", field "path", field "examined" |> Json.as_int |> Option.get)
+        | _ -> None) in
+      check "scan begins with loading and a fresh count"
+        (match progress with (Json.String "loading", _, _, 0) :: _ -> true | _ -> false);
+      let roots = List.filter_map (function
+        | Json.String "scanning", Json.String root, Json.String _, _ when root <> "" -> Some root
+        | _ -> None) progress in
+      check "progress identifies both local roots" (List.length (List.sort_uniq String.compare roots) = 2);
+      let counts = List.map (fun (_, _, _, n) -> n) progress in
+      check "scan counts increase across both sides" (counts = List.sort Int.compare counts);
+      check "scan reports reconciliation and result preparation"
+        (List.exists (fun (phase, _, _, _) -> phase = Json.String "reconciling") progress &&
+         match List.rev progress with (Json.String "preparing", _, _, 5) :: _ -> true | _ -> false);
       let items1 =
         Json.member "items" scan1
         |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]

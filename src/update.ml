@@ -158,6 +158,7 @@ module State = struct
     heldLocks : (string, bool) Hashtbl.t;
     mutable locked : bool;
     mutable fileLength : int;
+    mutable entriesExamined : int;
     mutable t0 : float;
     previousFindOptions : (string, Props.dirChangedStamp * Path.t list) Hashtbl.t;
   }
@@ -172,6 +173,7 @@ module State = struct
     heldLocks = Hashtbl.create 4;
     locked = false;
     fileLength = 0;
+    entriesExamined = 0;
     t0 = 0.;
     previousFindOptions = Hashtbl.create 7;
   }
@@ -198,11 +200,13 @@ module State = struct
     Hashtbl.clear st.archiveDirty;
     Hashtbl.clear st.openedDirectories;
     st.fileLength <- 0;
+    st.entriesExamined <- 0;
     st.t0 <- 0.;
     Hashtbl.clear st.previousFindOptions
 end
 
 let foundArchives () = (State.current ()).foundArchives
+let entriesExamined () = (State.current ()).entriesExamined
 
 (*****************************************************************************)
 (*                           COMMON DEFINITIONS                              *)
@@ -1730,6 +1734,8 @@ let showStatusAddLength scanInfo info =
 
 let showStatus scanInfo path =
   let st = State.current () in
+  if scanInfo.showStatus && not (Path.isEmpty path) then
+    st.entriesExamined <- st.entriesExamined + 1;
   st.fileLength <- st.fileLength + smallFileLength;
   if st.fileLength >= bigFileLength then begin
     st.fileLength <- 0;
@@ -2820,7 +2826,7 @@ let mergePropsdataOnRoot =
      end;
      Lwt.return (Props.Data.extern `New))
 
-let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
+let findUpdatesOnPaths ?(wantWatcher=false) ~onRoot pathList subpaths =
   Lwt_main.run
     (lockArchives () >>= (fun () ->
      Remote.Thread.unwindProtect
@@ -2843,6 +2849,7 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
           end >>= fun () ->
           let t = Trace.startTimer "Collecting changes" in
           Globals.allRootsMapWithWaitingAction (fun r ->
+            (match r with Local, root -> onRoot root | Remote _, _ -> ());
             debug (fun() -> Util.msg "findOnRoot %s\n" (root2string r));
             findOnRoot r (wantWatcher, pathList, subpaths))
             (fun (host, _) ->
@@ -2873,7 +2880,8 @@ let findUpdatesOnPaths ?(wantWatcher=false) pathList subpaths =
           Lwt.return result))))
        (fun _ -> unlockArchives ())))
 
-let findUpdates ?wantWatcher subpaths =
+let findUpdates ?wantWatcher ?(onRoot=ignore) subpaths =
+  (State.current ()).entriesExamined <- 0;
   let compareByComponents x y =
     let rec cmp l1 l2 =
       match l1, l2 with
@@ -2909,7 +2917,7 @@ let findUpdates ?wantWatcher subpaths =
     |> List.rev
     |> List.filter notIgnored
   in
-  findUpdatesOnPaths ?wantWatcher filteredPaths subpaths
+  findUpdatesOnPaths ?wantWatcher ~onRoot filteredPaths subpaths
 
 
 (*****************************************************************************)

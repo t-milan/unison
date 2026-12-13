@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <sstream>
 #include <string_view>
 
@@ -212,10 +213,11 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                     <TransferSummary id="summaryStrip" column="2" valign="center" />
                 </Grid>
                 <HDivider row="1" />
-                <Grid row="2" columns="*,auto" columnspacing="12">
-                    <Label id="lblStatus" column="0" text="Starting Unison engine..." style="caption"
+                <Grid row="2" columns="auto,*,auto" columnspacing="8">
+                    <SyncElapsed id="syncElapsed" column="0" valign="center" visible="false" />
+                    <Label id="lblStatus" column="1" text="Starting Unison engine..." style="caption"
                            color="secondary" valign="center" />
-                    <ProgressBar id="progressBar" column="1" width="220" height="8" valign="center" visible="false" />
+                    <ProgressBar id="progressBar" column="2" width="180" height="8" valign="center" visible="false" />
                 </Grid>
             </Grid>
         </Border>
@@ -1046,10 +1048,47 @@ private:
 
 namespace {
 
+// Keep time even when a single file or archive operation produces no events.
+class SyncElapsed : public velo::Label {
+public:
+    SyncElapsed() : Label("") {
+        setTextStyle(velo::TextStyle::CaptionStrong);
+        setToolTip("Elapsed time across all folder pairs");
+    }
+
+    void setRunning(bool running) {
+        setVisible(running);
+        if (running) {
+            start_ = SDL_GetTicks();
+            tick(start_);
+            startTicking();
+        } else {
+            next_ = 0;
+        }
+    }
+
+    Uint64 nextTick() const override { return next_; }
+    bool tick(Uint64 now) override {
+        const auto seconds = (now - start_) / 1000;
+        next_ = start_ + (seconds + 1) * 1000;
+        std::ostringstream clock;
+        clock << std::setfill('0');
+        if (seconds >= 3600) clock << seconds / 3600 << ':';
+        clock << std::setw(2) << seconds / 60 % 60 << ':' << std::setw(2) << seconds % 60;
+        setText(clock.str());
+        return true;
+    }
+
+private:
+    Uint64 start_ = 0, next_ = 0;
+};
+
 void registerCustomWidgets() {
     static bool registered = false;
     if (registered) return;
     registered = true;
+    velo::UIFactory::registerElement(
+        "SyncElapsed", [] { return std::make_unique<SyncElapsed>(); }, velo::ElementContent::None);
     velo::UIFactory::registerElement(
         "PaneDivider", [] { return std::make_unique<PaneDivider>(); }, velo::ElementContent::None);
     velo::UIFactory::registerElement(
@@ -2423,7 +2462,10 @@ void VeloSyncView::requestSync() {
 }
 
 void VeloSyncView::setStatusText(const std::string& text) {
-    if (lblStatus_) lblStatus_->setText(text);
+    if (lblStatus_) {
+        lblStatus_->setText(text);
+        lblStatus_->setToolTip(text);
+    }
 }
 
 void VeloSyncView::setProgress(double fraction, bool visible) {
@@ -2433,6 +2475,7 @@ void VeloSyncView::setProgress(double fraction, bool visible) {
 }
 
 void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
+    if (busy_ != caps.busy) window_.getById<SyncElapsed>("syncElapsed")->setRunning(caps.busy);
     busy_      = caps.busy;
     auto setEn = [](velo::Widget* w, bool en) {
         if (w) w->setEnabled(en);

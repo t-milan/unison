@@ -114,7 +114,9 @@ private:
     SyncSettings settings_;
 
     BusyState state_           = BusyState::Idle;
-    bool compareAbortRequested_ = false;
+    bool abortRequested_ = false;
+    std::string pairLabel_;
+    std::vector<double> pairWork_;
     bool hasCompared_          = false;
     bool hasScanResult_    = false;
     uint64_t reviewGeneration_ = 0;

@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- The Windows [progress display](docs/USER_GUIDE.md#follow-progress) shows elapsed time, comparison phases, paths and entries checked. Sync shows the current path and pair progress alongside an overall bar for multi-pair jobs. Cancelling between pairs prevents the next transfer from starting.
 - Selecting the empty `default` profile now opens the folder chooser without a CLI-only warning. It stays empty on disk until you save a pair.
 - The Windows desktop guides folder selection and shows a [plan for each destination](docs/USER_GUIDE.md#review-changes). Search with Ctrl+F and reveal all changes with Ctrl+Shift+F. Synchronize warns about actions hidden by search, Overview or view filters. Enter in the search box no longer starts a transfer.
 - Changing folders or comparison settings clears obsolete results. Saving a configuration keeps review decisions. Launching with `--profile` waits for saved configurations to load before comparing. After Sync the center column shows outcomes and F5 compares again.

@@ -26,7 +26,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [x] Show the [sync plan](USER_GUIDE.md#review-changes) across all pairs, with counts and transfer estimates per destination. Flag hidden actions and deletions, offer **Show all changes** and require an explicit choice before including hidden actions.
 - [ ] Walk through a mixed multi-pair plan with a new user. Check whether the distinction between one folder action and its children is clear, especially when the engine limits the listing. Decide how to inspect the remaining children before accepting a large folder deletion.
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
-- [ ] Show the current comparison phase, folder, elapsed time and work examined, so a long USB HDD scan is visibly progressing. Show overall and per-pair transfer progress alongside the existing rate and ETA. Test cancellation throughout and confirm locks are released on exit.
+- [x] Show [comparison and transfer progress](USER_GUIDE.md#follow-progress), including elapsed time, phase, path, entries checked, active pair and overall transfer progress. [Cancellation and lock checks](TESTING.md#comparison-and-transfer-progress) cover live scan and transfer interruptions.
+- [ ] Walk through a slow USB HDD comparison and sync in the desktop window. Check long paths, cancellation while opening folders, waiting for a device or preparing a large result, and lock release on window close.
 
 ## 4. Make mistakes recoverable
 
