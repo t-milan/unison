@@ -4,7 +4,7 @@
 
 Focus on one Windows PC and directly attached SSDs and hard drives, including USB disks. The preview is for people who are not Unison experts. They need to install it without developer tools, see what Sync will do before it runs, recover from mistakes and understand errors without editing profiles. The time from **Compare** to an interactive review matters most when most files already match, especially on USB hard drives.
 
-The desktop app is also an early showcase for [VeloUI](https://github.com/t-milan/veloUI). Make improvements that any VeloUI app could use, such as faster list painting, accessibility, display scaling or a [shell icon cache](../gui/src/ShellIconCache.h), in VeloUI first. Then update the pinned submodule. Code specific to synchronization stays in `gui/src`.
+The desktop app is also an early showcase for [VeloUI](https://github.com/t-milan/veloUI). Make improvements that any VeloUI app could use, such as faster list painting, accessibility, display scaling or a [shell icon cache](../gui/src/ShellIconCache.h), in VeloUI first, with an API that suits any app. Then update the pinned submodule. Code specific to synchronization stays in `gui/src`.
 
 Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmarking](BENCHMARKING.md). [History](HISTORY.md) preserves the earlier phases and completed checks. The [changelog](../CHANGELOG.md) covers user-visible changes. The sections below are in priority order.
 
