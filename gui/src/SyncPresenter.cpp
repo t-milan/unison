@@ -345,6 +345,7 @@ void SyncPresenter::newConfig() {
     invalidateComparison();
     activeConfig_.clear();
     activeLabel_.clear();
+    blankDefault_ = false;
     pairs_                   = {FolderPair{"", ""}};
     settings_                = SyncSettings{};
     settings_.ignorePatterns = defaultIgnorePatterns();
@@ -374,12 +375,14 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             invalidateComparison();
             activeConfig_ = cfg.name;
             activeLabel_  = cfg.label;
+            blankDefault_ = cfg.isBlankDefault();
             pairs_        = cfg.pairs;
             if (pairs_.empty() && cfg.roots.size() >= 2) {
                 pairs_.push_back(FolderPair{cfg.roots[0], cfg.roots[1]});
             }
             if (pairs_.empty()) pairs_.push_back(FolderPair{"", ""});
             settings_ = cfg.settings;
+            if (blankDefault_) settings_.ignorePatterns = defaultIgnorePatterns();
             filters_ = {};
 
             view_.setConfigurations(configs_, activeConfig_);
@@ -387,7 +390,9 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             view_.setSettings(settings_);
             view_.setWindowTitle("Unison — " + activeConfig_);
             rebuildAll();
-            view_.setStatusText("Loaded configuration '" + activeConfig_ + "'.");
+            view_.setStatusText(blankDefault_
+                ? "Choose two folders. Save (Ctrl+S) to use them as your default pair."
+                : "Loaded configuration '" + activeConfig_ + "'.");
             updateCapabilities();
             if (andCompare && !validPairs().empty()) {
                 runCompare();
@@ -430,6 +435,7 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
         [this](ProfileInfo saved) {
             activeConfig_ = saved.name;
             activeLabel_  = saved.label;
+            blankDefault_ = false;
             view_.setWindowTitle("Unison — " + activeConfig_);
             view_.setStatusText("Saved configuration '" + activeConfig_ + "'.");
             refreshConfigs();
@@ -438,7 +444,6 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
 }
 
 void SyncPresenter::saveFilterChanges() {
-    if (activeConfig_.empty()) return;
     auto vp = validPairs();
     if (vp.empty()) return;
     ProfileInfo prof;
@@ -476,6 +481,7 @@ void SyncPresenter::deleteCurrentConfig() {
                 [this, target]() {
                     activeConfig_.clear();
                     activeLabel_.clear();
+                    blankDefault_ = false;
                     view_.setStatusText("Deleted configuration '" + target + "'.");
                     refreshConfigs();
                 },
@@ -1006,8 +1012,9 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
                 rebuildAll();
             }
             view_.setSettings(settings_);
-            if (!activeConfig_.empty()) saveFilterChanges();
-            const std::string savedNote = activeConfig_.empty() ? " (active for session)" : "";
+            const bool autoSave = !activeConfig_.empty() && !blankDefault_;
+            if (autoSave) saveFilterChanges();
+            const std::string savedNote = autoSave ? "" : " (active for session)";
             if (singleActivePair) {
                 view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote + " — " +
                                     formatSummaryBanner());

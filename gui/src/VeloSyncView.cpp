@@ -1316,6 +1316,7 @@ void VeloSyncView::wireEvents() {
         lvConfigs_->rowToolTip = [this](size_t row) -> std::string_view {
             if (row >= configs_.size()) return {};
             if (!configs_[row].guiCompatible) return "CLI-only profile. Use the command line to preserve its settings.";
+            if (configs_[row].isBlankDefault()) return "Empty default configuration. Choose two folders to get started.";
             return configs_[row].label;
         };
         lvConfigs_->onSelectionChanged = [this]() {

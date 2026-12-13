@@ -269,6 +269,10 @@ struct ProfileInfo {
     std::vector<FolderPair> pairs;
     SyncSettings settings;
     bool guiCompatible = false;
+
+    bool isBlankDefault() const {
+        return guiCompatible && name == "default" && roots.empty() && pairs.empty();
+    }
 };
 
 struct OpenProfileResult {

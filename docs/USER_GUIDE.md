@@ -4,6 +4,8 @@ Start with [a local build](../INSTALL.md) and two disposable directories. If you
 
 ## First comparison
 
+If **default** appears in Saved Jobs with no folders, you can use it as a starting point. Opening it leaves the file alone. Even if you add an exclusion, the blank profile stays unchanged until you save. Use **Save As** (Ctrl+Shift+S) to keep your job separate from the command-line default.
+
 1. Put a small text file in the left folder. Leave the right folder empty. Use **Choose left folder** and **Choose right folder**, or drop a folder on each half of the workspace.
 2. Leave **Two-way** selected. Choose **Compare** (F5). Expect one proposed copy to the right. Compare can write synchronization history and hold locks while you review.
 3. Check the center column and the **Sync plan** under the two lists. Choose **Synchronize** (F9). Check the result in the center column and confirm that each folder now contains the same file.

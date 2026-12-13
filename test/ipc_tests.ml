@@ -391,6 +391,44 @@ let () =
       check "simple profiles are editable in the GUI"
         (Json.member "gui_compatible" (List.hd profiles) = Some (Json.Bool true));
 
+      let default = Filename.concat unison_dir "default.prf" in
+      let list_default () =
+        let result = call_with_prompt_handler c "list_profiles" (Json.Object [])
+          |> expect_ok "list default" in
+        Json.member "profiles" result |> Option.get |> Json.as_list |> Option.get
+        |> List.find (fun p -> Json.member "name" p = Some (Json.String "default"))
+      in
+      let save_default = Json.Object [
+        "name", Json.string "default"; "root1", Json.string root1;
+        "root2", Json.string root2; "overwrite", Json.bool true] in
+      List.iter (fun contents ->
+        write_text default contents;
+        let entry = list_default () in
+        check "blank default opens without folders or a rewrite"
+          (Json.member "gui_compatible" entry = Some (Json.Bool true) &&
+           Json.member "pairs" entry = Some (Json.Array []) &&
+           Json.member "roots" entry = Some (Json.Array []) &&
+           read_text default = contents))
+        [""; "\n# Unison preferences file\n"; "  \r\n# comment\r\n"];
+      List.iter (fun directive ->
+        let contents = "# Unison preferences file\n" ^ directive ^ "\n" in
+        write_text default contents;
+        check ("default with settings is not blank: " ^ directive)
+          (Json.member "gui_compatible" (list_default ()) = Some (Json.Bool false));
+        expect_err "recheck default before saving" "invalid_params"
+          (call_with_prompt_handler c "save_profile" save_default);
+        check "preserve configured default" (read_text default = contents))
+        ["root = " ^ root1; "ignore = Name *.tmp"; "path = inside.txt";
+         "include? optional"; "# unison-gui-mode = mirror_left";
+         "# unison-gui-pair = left|right"];
+      write_text default "# Unison preferences file\n";
+      ignore (call_with_prompt_handler c "save_profile" save_default |> expect_ok "save first default pair");
+      let saved_default = list_default () in
+      check "saved default reloads as a normal job"
+        (Json.member "gui_compatible" saved_default = Some (Json.Bool true) &&
+         Json.member "roots" saved_default = Some (Json.Array [Json.string root1; Json.string root2]));
+      Unix.unlink default;
+
       (* Saving via either IPC entry point must never discard a CLI restriction,
          even if the caller sends overwrite=true or the file changed after listing. *)
       let restricted = Filename.concat unison_dir "restricted.prf" in

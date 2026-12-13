@@ -418,6 +418,9 @@ let parse_extra_profile_metadata name =
   (* The GUI reconstructs prefs from this subset. Reject the entire profile
      if doing so would silently change the scope or direction of a sync. *)
   let compatible = ref true and roots = ref 0 in
+  (* Unison creates default.prf with just a comment. A profile with no
+     roots can still contain real preferences, including GUI comments. *)
+  let blank_default = ref (name = "default") in
   let unsupported () = compatible := false in
   let extra_pairs = ref [] in
   let ignores = ref [] in
@@ -455,6 +458,9 @@ let parse_extra_profile_metadata name =
            while true do
              let raw = input_line ic in
              let line = String.trim raw in
+             if !blank_default && line <> "" &&
+                (line.[0] <> '#' || Util.startswith line "# unison-gui-")
+             then blank_default := false;
              let pair_prefix = "# unison-gui-pair =" in
              let mode_prefix = "# unison-gui-mode =" in
              let minsz_prefix = "# unison-gui-minsize =" in
@@ -550,7 +556,9 @@ let parse_extra_profile_metadata name =
            done
          with End_of_file -> ())
    with Sys_error _ | Unix.Unix_error _ -> unsupported ());
-  let gui_compatible = !compatible && !roots = 2 && List.length !extra_pairs < 8 in
+  let gui_compatible =
+    !compatible && (!blank_default || (!roots = 2 && List.length !extra_pairs < 8))
+  in
   gui_compatible,
   ( List.rev !extra_pairs,
     List.rev !ignores,

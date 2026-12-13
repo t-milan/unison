@@ -66,6 +66,8 @@ Earlier builds could treat a junction as an ordinary directory and record its ta
 
 ## Profiles
 
+Unison can create an empty `default.prf` containing just a comment. Selecting **default** in this case starts a blank configuration with the usual desktop exclusions. No comparison starts until you choose folders and click **Compare**. Press **Ctrl+S** to save your pair as `default`, or **Ctrl+Shift+S** to save under another name. The first save can affect future command-line runs that use the default profile.
+
 The GUI lists `.prf` files from the Unison directory. Profiles with exactly two roots and supported settings can be loaded into the editor. These settings include label, ignore and ignorenot rules, confirmbigdel, confirmmerge, auto, times, ignorearchives and openeachfile. GUI-specific comments store extra pairs, mode, size and date filters.
 
 Profiles using directives such as `path`, `nodeletion`, `force`, `include` or `source` are CLI-only. The GUI refuses to compare these as unrestricted folders or overwrite them. An unreadable profile may be absent from the list. Run an existing named profile from the state directory containing it, for example `_build/default/src/linktext.exe -ui text work` for `work.prf`. Review its options first, especially unattended or forced synchronization settings.

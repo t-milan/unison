@@ -36,6 +36,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 ## 5. Explain errors without jargon
 
+- [x] Open the [blank default profile](MIGRATION.md#profiles) as a new folder pair. Keep real profile restrictions in place.
+- [ ] For other profiles the desktop cannot open, identify the unsupported setting or incomplete folder pair in the warning. Keep the [profile compatibility checks](adr/0011-desktop-profile-compatibility.md) on load and save.
 - [ ] Rewrite common desktop errors to say what happened, whether anything changed and what to do next. Cover locks, identity changes, disconnected drives, full disks, locked files, Windows name problems, collisions and archive checks. Keep the technical detail available for bug reports.
 - [ ] List the settings a desktop user needs that are currently [CLI-only](MIGRATION.md#profiles), such as case sensitivity, links and `follow`. Decide which belong in the desktop and how each applies to multiple pairs. Update [ADR-0011](adr/0011-desktop-profile-compatibility.md) for any change.
 - [ ] Walk through the [user guide](USER_GUIDE.md) as a first-time user and remove steps that require knowing Unison terms such as archives or `lk*` files.

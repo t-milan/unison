@@ -215,6 +215,12 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 ## Last local verification · December 13, 2026
 
+### Blank default profile
+
+After `8d3482b`, rebuilt the engine and Release desktop. All 306 [IPC checks](../test/ipc_tests.ml) and five CTest targets passed, including 80 presenter and 10 live C++ engine checks. The bundled engine and watcher matched the Dune executables (SHA-256 prefixes `c1307439` and `3c93e77a`).
+
+Selecting **default** in the running Windows app with an isolated comment-only profile showed two empty fields and no warning. The file hash was unchanged after closing. The tests also cover explicit first save, suppression of automatic saves until then, and rejection of incomplete profiles with directives or desktop metadata. The separate manual startup check with `--profile default` was interrupted before verification.
+
 ### Windows desktop review
 
 The [review workflow](USER_GUIDE.md#review-changes) was checked in the working tree based on `bdcb818`. Built the engine with Dune and the Release desktop with CMake. The bundled engine and watcher matched the Dune executables (SHA-256 prefixes `17d789c3` and `1f1ae52d`). All five CTest targets passed.

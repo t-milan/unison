@@ -107,15 +107,21 @@ int main(int argc, char* argv[]) {
     const auto roots = "root = " + root1.string() + "\nroot = " + root2.string() + "\n";
     writeFile(unisonHome / "simple.prf", roots);
     writeFile(unisonHome / "restricted.prf", roots + "path = hello.txt\n");
+    const std::string placeholder = "\n# Unison preferences file\n";
+    writeFile(unisonHome / "default.prf", placeholder);
+    bool blankDefault = false;
     bool listed = false, simple = false, restricted = false;
     engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
         for (const auto& profile : profiles) {
             if (profile.name == "simple") simple = profile.guiCompatible;
             if (profile.name == "restricted") restricted = !profile.guiCompatible;
+            if (profile.name == "default") blankDefault = profile.isBlankDefault();
         }
         listed = true;
     }, nullptr);
     check("profile compatibility reaches the GUI", ui.waitUntil([&] { return listed; }) && simple && restricted);
+    check("blank default is selectable without changing its file",
+          blankDefault && readFile(unisonHome / "default.prf") == placeholder);
 
     // Open ad-hoc roots
     bool opened = false;

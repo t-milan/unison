@@ -109,6 +109,7 @@ private:
     std::vector<ProfileInfo> configs_;
     std::string activeConfig_;
     std::string activeLabel_;
+    bool blankDefault_ = false; // Don't auto-save exclusions until the user saves the pair.
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
 

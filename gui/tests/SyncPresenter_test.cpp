@@ -262,6 +262,43 @@ int main() {
           view.lastError.find("CLI") != std::string::npos);
     view.lastError.clear();
 
+    {
+        FakeEngineClient blankEngine;
+        ProfileInfo empty;
+        empty.name = "default";
+        empty.guiCompatible = true;
+        blankEngine.profiles = {saved, empty};
+        FakeSyncView blankView;
+        SyncPresenter blankPresenter(blankEngine, blankView);
+        blankEngine.emitReady();
+        blankView.onSelectConfig("work", false);
+        blankView.onSelectConfig("default", true);
+        check("blank default clears old paths and waits for a pair",
+              blankView.activeConfig == "default" && blankView.lastError.empty() &&
+              blankView.pairs == std::vector<FolderPair>{{"", ""}} &&
+              blankView.settings.ignorePatterns == defaultIgnorePatterns() &&
+              !blankView.caps.canCompare && !blankView.caps.canSaveConfig &&
+              blankEngine.scanCalls == 0 && blankEngine.saveCalls == 0);
+        blankView.onFolderPathChanged(0, false, "C:/Left");
+        blankView.onFolderPathChanged(0, true, "C:/Right");
+        blankEngine.nextScan.items = {makeItem(0, "a", "left_to_right", false, false, 42, true, false)};
+        blankView.onCompare();
+        blankView.onIgnoreItem(0, "path");
+        check("exclusion leaves blank default untouched before explicit save", blankEngine.saveCalls == 0);
+        blankView.onSaveConfig();
+        check("explicit save configures default", blankEngine.saveCalls == 1 &&
+              blankEngine.profiles[1].pairs == blankPresenter.folderPairs());
+        blankView.onIgnoreItem(0, "path");
+        check("saved default resumes normal auto-save", blankEngine.saveCalls == 2);
+        blankEngine.profiles[1] = empty;
+        blankEngine.profiles[1].guiCompatible = false;
+        blankView.onRefreshConfigs();
+        blankView.onSelectConfig("work", false);
+        blankView.onSelectConfig("default", true);
+        check("name and missing roots alone never bypass compatibility",
+              !blankView.lastError.empty() && blankView.activeConfig == "work");
+    }
+
     // 2. Selecting config populates folder pair & enables Compare
     view.onSelectConfig("work", false);
     check("selecting config populated folder pair",
