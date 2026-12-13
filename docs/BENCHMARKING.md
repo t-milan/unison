@@ -145,6 +145,12 @@ propagation, including commit. The IPC sample also includes message handling.
 The counters cover selected operations and can overlap, particularly
 when rename retries occur. Use uninstrumented executables for speed claims.
 
+The [December 13 destination recheck patch](bench/2026-12-13-check-dest.patch)
+targets `40bf210` and contains every earlier counter. Use the same steps
+with that commit and patch. It also [splits the destination recheck](#splitting-the-destination-recheck).
+The nested counters run only inside `check-dest`, so other scans during
+Sync don't add to them.
+
 ## Desktop comparison
 
 Use [bench_compare.py](../test/bench_compare.py) to time **Compare** through
@@ -532,6 +538,51 @@ The prototype source changes were discarded.
 
 Every pair of Sync ranges overlapped. The median changes were too small
 to justify the extra code. Keep the existing checks and exclusive create.
+
+#### Splitting the destination recheck
+
+Before installing a staged file, `Update.checkNoUpdates` checks that
+the destination still matches what was reviewed. The
+[diagnostic patch](bench/2026-12-13-check-dest.patch) splits its
+`check-dest` counter into these parts:
+
+- `check-dest-root`: root identity, directory case and parent checks
+  (`checkReplicaRoot`).
+- `check-dest-scan`: the rescan of the destination path
+  (`buildUpdateRec`). It contains the next two counters.
+- `check-dest-stat`: the metadata lookup (`Fileinfo.get`).
+- `check-dest-hash`: the fingerprint of the existing destination
+  (`Fpcache.fingerprint`). The recheck uses `fastCheck=false`, so every
+  update reads the file again. A new file is absent and isn't hashed.
+- `check-dest-report`: marks files and explains any change.
+
+On December 13, 2026, three rounds of 100 actions with 4 KiB per file
+ran on NVMe, source and destination on the same drive. The
+[raw records](bench/2026-12-13-check-dest.jsonl) hold every counter.
+The table shows median milliseconds per action.
+
+| Part of the recheck | Local update | Local new file |
+|---|---:|---:|
+| Root validation | 0.109 | 0.108 |
+| Metadata lookup | 0.046 | 0.034 |
+| Content verification | 0.124 | — |
+| Rest of the rescan | 0.003 | 0.001 |
+| Archive lookup, report and timer overhead | 0.006 | 0.006 |
+| Entire destination recheck | 0.288 | 0.149 |
+| Entire propagation | 2.266 | 1.954 |
+
+The recheck costs 0.139 ms more for an update than for a new file.
+Hashing the existing destination accounts for 0.124 ms of that. Root
+validation costs the same in both workloads. It makes up 72% of the
+recheck for a new file. Archive work and reporting are negligible.
+
+Skipping the hash would leave only size and modification time to
+detect an edit made after Compare. That is the case the
+[next regression](TESTING.md#next-regression) must exercise first.
+The totals are lower than the 0.374 and 0.203 ms in the
+[earlier profile](#staging-and-installation-costs) from the same day.
+Compare counters within one run, not across sessions. Loopback SMB
+wasn't rerun.
 
 ### Existing file updates on Windows
 

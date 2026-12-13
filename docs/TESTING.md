@@ -231,7 +231,7 @@ Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Production build `4576235` us
 
 ## Next regression
 
-The [staging profile](BENCHMARKING.md#staging-and-installation-costs) put the destination recheck at 5.52 ms per update and 1.62 ms per new file on loopback SMB. Split the `check-dest` counter in [`Update.checkNoUpdates`](../src/update.ml) into root validation, metadata lookup and content verification. Compare existing and new files on NVMe and SMB with the same 4 KiB workload.
+The [staging profile](BENCHMARKING.md#staging-and-installation-costs) put the destination recheck at 5.52 ms per update and 1.62 ms per new file on loopback SMB. The [split recheck](BENCHMARKING.md#splitting-the-destination-recheck) on NVMe attributes most of the gap to hashing the existing destination: 0.124 ms of the 0.139 ms difference. Root validation took about 0.11 ms per action in both workloads. The SMB split and the HDD and USB drive classes are not measured yet.
 
 Before reusing any metadata, edit a destination after Compare while preserving its size and modification time. Require Sync to refuse replacement and preserve the new bytes. Repeat the locked-file, substituted parent, interrupted transfer and storage failure cases. Keep exclusive creation, stale staging checks and per-operation identity checks. Measure any candidate with uninstrumented builds.
 

@@ -1,0 +1,266 @@
+diff --git a/src/copy.ml b/src/copy.ml
+index f4ae059..3d6464b 100644
+--- a/src/copy.ml
++++ b/src/copy.ml
+@@ -110,8 +110,8 @@ let checkForChangesToSourceOnRoot =
+     mcheckForChangesToSource Umarshal.unit
+     (fun (fspathFrom,
+           ((pathFrom, archDesc, archFp, archStamp), (archRess, newFpOpt, paranoid))) ->
+-      checkForChangesToSourceLocal
+-        fspathFrom pathFrom archDesc archFp archStamp archRess newFpOpt paranoid;
++      Stage_time.measure "post-source" (fun () -> checkForChangesToSourceLocal
++        fspathFrom pathFrom archDesc archFp archStamp archRess newFpOpt paranoid);
+       Lwt.return ())
+ 
+ let checkForChangesToSource
+@@ -265,7 +265,7 @@ let saveTempFileOnRoot =
+ (****)
+ 
+ let removeOldTempFile fspathTo pathTo =
+-  if Os.exists fspathTo pathTo then begin
++  if Stage_time.measure "old-stage" (fun () -> Os.exists fspathTo pathTo) then begin
+     debug (fun() -> Util.msg "Removing old %s / %s\n"
+            (Fspath.toDebugString fspathTo) (Path.toString pathTo));
+     Os.delete fspathTo pathTo
+@@ -564,10 +564,10 @@ let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
+     None
+   end else
+   (* Open fds only if copying by path did not work *)
+-  let inFd = openFileIn fspathFrom pathFrom fileKind in
++  let inFd = Stage_time.measure "open-source" (fun () -> openFileIn fspathFrom pathFrom fileKind) in
+   protect
+     (fun () ->
+-       let outFd = openFileOut fspathTo pathTo fileKind fileLength in
++       let outFd = Stage_time.measure "exclusive-create" (fun () -> openFileOut fspathTo pathTo fileKind fileLength) in
+        protect
+          (fun () ->
+             let showProgress l =
+@@ -579,11 +579,11 @@ let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
+             let fallback () = Uutil.readWriteBounded inFd outFd fileLength
+               (fun l -> showProgress (Uutil.Filesize.ofInt l)) in
+             let fp_opt =
+-              copyFile ~cacheKey:(fspathFrom, fspathTo)
+-                inFd outFd fileKind fileLength fallback showProgress
++              Stage_time.measure "copy" (fun () -> copyFile ~cacheKey:(fspathFrom, fspathTo)
++                inFd outFd fileKind fileLength fallback showProgress)
+             in
+             closeFileIn inFd;
+-            closeFileOut outFd;
++            Stage_time.measure "close-stage" (fun () -> closeFileOut outFd);
+ (* ignore (Sys.command ("ls -l " ^ (Fspath.toString (Fspath.concat fspathTo pathTo)))) *)
+             fp_opt
+          )
+@@ -616,7 +616,7 @@ let localFileWithFp ?fresh
+       localFileContents ?fresh fspathFrom pathFrom fspathTo pathTo desc ressLength ido
+     in
+     let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
+-    let destStats = setFileinfo fspathTo pathTo realPathTo update desc in
++    let destStats = Stage_time.measure "set-props" (fun () -> setFileinfo fspathTo pathTo realPathTo update desc) in
+     (fp_opt, destStats))
+ 
+ let localFile
+@@ -1343,7 +1343,7 @@ let file ?fresh rootFrom pathFrom rootTo fspathTo pathTo realPathTo
+           fspathFrom pathFrom fspathTo pathTo realPathTo
+           update desc (Osx.ressLength ress) (Some id)
+       in
+-      paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress
++      Stage_time.measure "verify-stage" (fun () -> paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress)
+   | _ ->
+       transferFile
+         rootFrom pathFrom rootTo fspathTo pathTo realPathTo
+diff --git a/src/files.ml b/src/files.ml
+index 4b39159..036ffdf 100644
+--- a/src/files.ml
++++ b/src/files.ml
+@@ -349,13 +349,13 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
+       debugverbose (fun() ->
+         Util.msg "calling Fileinfo.getType from renameLocal\n");
+       let filetypeFrom =
+-        Fileinfo.getType false source Path.empty in
++        Stage_time.measure "stage-type" (fun () -> Fileinfo.getType false source Path.empty) in
+       debugverbose (fun() ->
+         Util.msg "back from Fileinfo.getType from renameLocal\n");
+       if filetypeFrom = `ABSENT then raise (Util.Transient (Printf.sprintf
+            "Error while renaming %s to %s -- source file has disappeared!"
+            (Fspath.toPrintString source) (Fspath.toPrintString target)));
+-      let filetypeTo = Fileinfo.getType false target Path.empty in
++      let filetypeTo = Stage_time.measure "dest-type" (fun () -> Fileinfo.getType false target Path.empty) in
+       if prevArch = Update.NoArchive && filetypeTo <> `ABSENT then appeared target;
+ 
+        (* Windows and Unix operate differently if the target path of a
+@@ -440,7 +440,7 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
+       end else begin
+         debug (fun() -> Util.msg "rename: moveFirst=false\n");
+         Stasher.backup fspathTo localPathTo `ByCopying prevArch;
+-        Os.rename "renameLocal(3)" ?exdev source Path.empty target Path.empty;
++        Stage_time.measure "install" (fun () -> Os.rename "renameLocal(3)" ?exdev source Path.empty target Path.empty);
+         debug (fun() ->
+           if filetypeFrom = `FILE then
+             Util.msg
+@@ -467,7 +467,7 @@ let renameLocal
+   let copyInfo = prepareCopy workingDir pathTo notDefault in
+   (* Make sure the target is unchanged, then do the rename.
+      (Note that there is an unavoidable race condition here...) *)
+-  let prevArch = Update.checkNoUpdates fspathTo localPathTo ui in
++  let prevArch = Stage_time.within "check-dest" (fun () -> Update.checkNoUpdates fspathTo localPathTo ui) in
+   (* Create a conflict copy if the file was modified in one replica
+      and deleted in the other replica. *)
+   let pathTo = match finishCopy copyInfo with
+@@ -550,7 +550,7 @@ let rec createDirectories fspath localPath props =
+           Fileinfo.checkWindowsDirectoryCase fspath parentPath
+ 
+ let setupTargetPathsAndCreateParentDirectoryLocal (fspath, (path, props)) =
+-  let localPath = Update.translatePathLocal fspath path in
++  let localPath = Stage_time.measure "dest-parents" (fun () -> Update.translatePathLocal fspath path) in
+   Util.convertUnixErrorsToTransient
+     "creating parent directories"
+     (fun () -> createDirectories fspath localPath props);
+@@ -757,7 +757,7 @@ let copy
+   let rootLocal = List.hd (Globals.rootsInCanonicalOrder ()) in
+   let localArch = Update.updateArchive (snd rootLocal) localPathFrom uiFrom in
+   begin match rootFrom with
+-  | Common.Local, fspath when Sys.win32 -> checkSourceTree fspath localPathFrom localArch
++  | Common.Local, fspath when Sys.win32 -> Stage_time.measure "pre-source" (fun () -> checkSourceTree fspath localPathFrom localArch)
+   | _ -> ()
+   end;
+   (* Calculate target paths *)
+diff --git a/src/stage_time.ml b/src/stage_time.ml
+new file mode 100644
+index 0000000..0e38db9
+--- /dev/null
++++ b/src/stage_time.ml
+@@ -0,0 +1,22 @@
++external now : unit -> float = "stage_now"
++let times = Hashtbl.create 24
++let measure key f =
++  let t = now () in
++  let r = f () in
++  let dt = now () -. t in
++  let n, sec = Option.value ~default:(0,0.) (Hashtbl.find_opt times key) in
++  Hashtbl.replace times key (n+1,sec+.dt);
++  r
++let dump () =
++  let oc = open_out_gen [Open_creat; Open_append; Open_text] 0o600 (Sys.getenv "STAGE_PROFILE") in
++  Hashtbl.iter (fun k (n,sec) -> Printf.fprintf oc "%s %d %.6f\n" k n sec) times;
++  output_string oc "end\n";
++  close_out oc
++(* Nested counters run only inside a [within] call. This keeps scans for
++   Compare and other propagation steps out of the split. *)
++let scope = ref false
++let within key f =
++  let outer = !scope in
++  scope := true;
++  Fun.protect ~finally:(fun () -> scope := outer) (fun () -> measure key f)
++let inner key f = if !scope then measure key f else f ()
+diff --git a/src/system/system_win.ml b/src/system/system_win.ml
+index 949833f..c92d967 100644
+--- a/src/system/system_win.ml
++++ b/src/system/system_win.ml
+@@ -143,7 +143,7 @@ let rename f1 f2 =
+     with
+     | Unix.Unix_error ((Unix.EACCES | Unix.EUNKNOWNERR (-32)), _, _) when delay < 1. ->
+                                        (* ERROR_SHARING_VIOLATION *)
+-        Unix.sleepf delay;
++        Stage_time.measure "retry-delay" (fun () -> Unix.sleepf delay);
+         ren_aux (delay *. 2.)
+   in
+   ren_aux 0.01
+diff --git a/src/system/system_win_stubs.c b/src/system/system_win_stubs.c
+index 0fe5c49..11fa346 100644
+--- a/src/system/system_win_stubs.c
++++ b/src/system/system_win_stubs.c
+@@ -23,6 +23,14 @@
+ #include <caml/osdeps.h>
+ #include "../win_storage.h"
+ 
++CAMLprim value stage_now(value unit) {
++  static LARGE_INTEGER hz;
++  LARGE_INTEGER t;
++  if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
++  QueryPerformanceCounter(&t);
++  return caml_copy_double((double)t.QuadPart / hz.QuadPart);
++}
++
+ #if OCAML_VERSION_MAJOR < 5
+ #define caml_uerror uerror
+ #define caml_win32_maperr win32_maperr
+diff --git a/src/uiipc.ml b/src/uiipc.ml
+index 4be23f5..e3b26bb 100644
+--- a/src/uiipc.ml
++++ b/src/uiipc.ml
+@@ -1721,13 +1721,15 @@ let handle_sync params =
+               (try Uicommon.Session.unlock_archives () with _ -> ());
+               current_state := Open { profile = s.profile; ctx = s.ctx })
+             (fun () ->
+-              Uicommon.Session.propagate
++              Hashtbl.clear Stage_time.times;
++              Stage_time.measure "sync" (fun () -> Uicommon.Session.propagate
+                 ~on_progress
+                 ~on_item_done
+                 ~verify_merge
+                 ~commit_archive:true
+-                items_list)
++                items_list))
+         in
++        Stage_time.dump ();
+         let any_skipped =
+           res.skipped > 0 || res.partial_paths <> [] || res.not_started > 0 || res.aborted
+         in
+diff --git a/src/update.ml b/src/update.ml
+index 318dbe9..7da9f72 100644
+--- a/src/update.ml
++++ b/src/update.ml
+@@ -1893,8 +1893,8 @@ let checkContentsChange
+     debugverbose (fun() -> Util.msg "  Double-check possibly updated file\n");
+     showStatusAddLength scanInfo info;
+     let (newDesc, newFp, newStamp, newRess) =
+-      Fpcache.fingerprint fastCheck currfspath path info
+-        (if dataClearlyUnchanged then Some archFp else None) in
++      Stage_time.inner "check-dest-hash" (fun () -> Fpcache.fingerprint fastCheck currfspath path info
++        (if dataClearlyUnchanged then Some archFp else None)) in
+     Xferhint.insertEntry currfspath path newFp;
+     debug (fun() -> Util.msg "  archive digest = %s   current digest = %s\n"
+              (Os.fullfingerprint_to_string archFp)
+@@ -2151,7 +2151,7 @@ and buildUpdateRec archive currfspath path scanInfo =
+       | true, false, ArchiveDir (archDesc, _) -> Some archDesc
+       | _ -> None
+     in
+-    let info = Fileinfo.get ?archProps true currfspath path in
++    let info = Stage_time.inner "check-dest-stat" (fun () -> Fileinfo.get ?archProps true currfspath path) in
+     match (info.Fileinfo.typ, archive) with
+       (`ABSENT, NoArchive) ->
+         debug (fun() -> Util.msg "  buildUpdate -> Absent and no archive\n");
+@@ -2170,8 +2170,8 @@ and buildUpdateRec archive currfspath path scanInfo =
+         begin
+           showStatusAddLength scanInfo info;
+           let (desc, fp, stamp, ress) =
+-            Fpcache.fingerprint ~newfile:true
+-              scanInfo.fastCheck currfspath path info None in
++            Stage_time.inner "check-dest-hash" (fun () -> Fpcache.fingerprint ~newfile:true
++              scanInfo.fastCheck currfspath path info None) in
+           Xferhint.insertEntry currfspath path fp;
+           Updates (File (desc, ContentsUpdated (fp, stamp, ress)),
+                    oldInfoOf archive)
+@@ -3280,7 +3280,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
+   let (localPath, archive) =
+     getPathInArchive archive Path.empty pathInArchive in
+   (* Staging may have taken a long time since path translation. *)
+-  checkReplicaRoot ~path:localPath fspath;
++  Stage_time.inner "check-dest-root" (fun () -> checkReplicaRoot ~path:localPath fspath);
+   (* Update the original archive to reflect what we believe is the current
+      state of the replica... *)
+   let archive = updateArchiveRec ui archive in
+@@ -3289,9 +3289,10 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
+     { fastCheck; dirFastCheck = false;
+       dirStamp = Props.changedDirStamp; rescanProps = true;
+       archHash = "" (* Not used *); showStatus = false } in
+-  let (_, uiNew) = buildUpdateRec archive fspath localPath scanInfo in
+-  markPossiblyUpdatedRec fspath pathInArchive uiNew;
+-  explainUpdate pathInArchive uiNew;
++  let (_, uiNew) = Stage_time.inner "check-dest-scan" (fun () -> buildUpdateRec archive fspath localPath scanInfo) in
++  Stage_time.inner "check-dest-report" (fun () ->
++    markPossiblyUpdatedRec fspath pathInArchive uiNew;
++    explainUpdate pathInArchive uiNew);
+   archive
+ 
+ (*****************************************************************************)
