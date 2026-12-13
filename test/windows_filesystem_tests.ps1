@@ -335,6 +335,32 @@ Test-ReplicaPair 'long-path' {
     Assert-Condition (-not [IO.File]::Exists("$right/$sub/marker.txt")) 'Long deletion failed'
 }
 
+Test-ReplicaPair 'staging-readonly-source' {
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/item", 'original') }
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$left/item", 'read-only update')
+    [IO.File]::SetAttributes("$left/item", 'ReadOnly')
+    Sync-Change left_to_right
+    Assert-Condition ((Get-Item -LiteralPath "$right/item").IsReadOnly -and
+        [IO.File]::ReadAllText("$right/item") -ceq 'read-only update') 'Lost source read-only bit'
+    [IO.File]::SetAttributes("$left/item", 'Normal')
+    [IO.File]::WriteAllText("$left/item", 'writable again')
+    Sync-Change left_to_right
+    Assert-Condition (-not (Get-Item -LiteralPath "$right/item").IsReadOnly -and
+        [IO.File]::ReadAllText("$right/item") -ceq 'writable again') 'Failed to clear the read-only bit'
+}
+
+Test-ReplicaPair 'staging-inherit-mode' {
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', 'perms = 0')}
+    foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/item", 'original') }
+    [IO.File]::SetAttributes("$right/item", 'ReadOnly')
+    $null = Invoke-Engine scan
+    [IO.File]::WriteAllText("$left/item", 'new content')
+    Sync-Change left_to_right
+    Assert-Condition ((Get-Item -LiteralPath "$right/item").IsReadOnly -and
+        [IO.File]::ReadAllText("$right/item") -ceq 'new content') 'Lost unsynchronised destination permissions'
+}
+
 Test-ReplicaPair 'locked-destination' {
     foreach ($root in $left, $right) { [IO.File]::WriteAllText("$root/held.txt", 'original') }
     $null = Invoke-Engine scan

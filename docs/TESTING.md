@@ -166,6 +166,7 @@ The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. I
 - Create both spellings of `café.txt` (NFC and NFD) or a pair of Deseret letters that fold together. Require both names and distinguishing Unicode values in Compare. Check that Sync skips the collision, still copies independent siblings and preserves previous history for a retry in both directions. Cover restricted paths, atomic directories and replacing a file with a directory.
 - After Compare, create the alternate spelling at the destination. Check both directions, the original bytes and retry. Verify first-copy root spelling, a type change on a decomposed name and an NFC filename whose decomposed spelling exceeds the [usual component length limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation).
 - Copy, update and delete a Unicode filename under a path longer than 260 characters. Check the actual results and a clean scan after each operation.
+- Update a writable file from a read-only source and then clear the bit on the next update. With `perms = 0`, preserve the destination’s read-only bit across content replacement.
 - Hold a read handle denying replacement after Compare. Require a failed item, retry guidance and the original bytes. Release the handle, retry and check contents and staging cleanup.
 - Check link text and file versus directory kind with default settings, disabled links, forced preservation and a Windows peer. Change just the kind of a dangling link. Verify explicit `follow` on files, directories and missing targets. Substitute a link before a copy or deletion, change a followed destination, and verify refusal, untouched targets and retry after restoration.
 - Reject a junction at Compare. Substitute a junction after Compare for a destination parent during a copy or deletion, or a nested source directory during a tree copy. Verify the target stays unchanged, no partial tree is installed and the original operation succeeds after restoring the directory.
@@ -197,24 +198,34 @@ Dune includes the mid-sync cases. The fault callbacks run in the test worker onl
 
 For hardware validation, use a dedicated removable volume and a separate test server with disposable replicas. Record filesystem, IDs and archive hashes. Repeat the copy and deletion scenarios across a safe eject and remount or a server disconnect. Test loss of the dedicated SMB connection with a transfer in progress. Check the surviving files, staging, locks, retry and next comparison. Record ID stability before changing [identity policy](adr/0014-windows-root-identity.md).
 
-## Last local verification · December 12, 2026
+## Last local verification · December 13, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Tested engine `82dc703` with the [existing-file benchmark](BENCHMARKING.md#existing-file-updates-on-windows).
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Production source remains at `82dc703`. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) used a separate diagnostic build from `dc8f143`.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 387 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
-- Both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.
-- Built stock Unison from the local `v2.54.0` tag. Both CLIs passed the 11 shared checks. Verified the expected dangling directory link difference with symlinks required. The updated hosted workflow and Linux runs remain unverified locally.
+- On December 12, both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.
+- On December 12, built stock Unison from the local `v2.54.0` tag. Both CLIs passed the 11 shared checks. Verified the expected dangling directory link difference with symlinks required. The updated hosted workflow and Linux runs remain unverified locally.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
 - All 38 resilience cases passed, including the production CLI check and seven new [mid-sync storage cases](#drive-and-share-disconnects).
-- All 76 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
+- All 78 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
-- The [individual update harness](../test/bench_updates.py) checked the exact reviewed paths, transfer count, file lists, contents and clean rescan for each sample on NVMe and loopback SMB. The 51-file Windows CI command and a separate 2,000-file local run both passed. Neither is used for timing claims. The CI check spans two directories and has no timing threshold.
+- The [individual update harness](../test/bench_updates.py) checked the exact reviewed paths, transfer count, file lists, contents and clean rescan for each sample on NVMe and loopback SMB. The rebuilt production engine passed two 51-action rounds each of existing updates, new files under existing parents and new directories. Windows CI runs one round of each with no timing threshold. A separate 2,000-file update check passed on December 12.
 - Outstanding verification includes Linux owner/group mapping, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
 
-Use the [individual update workload](BENCHMARKING.md#individual-file-updates) to profile time spent checking for existing staging files, creating a file exclusively, rechecking the source and installing the destination. Measure these operations separately on local storage and SMB. Count calls in a diagnostic build and compare timings with uninstrumented production builds. Preserve exclusive creation, stale staging checks and per-operation identity checks. Repeat the locked-file, substituted parent, interrupted transfer and storage failure cases before accepting a change.
+The [suffix prototype](BENCHMARKING.md#testing-suffixes-in-the-engine) changes one constant in an exported source tree. Keep it off real replicas. The same name pattern controls scanning, recovery and deletion of staging entries in [`Os`](../src/os.ml).
+
+1. Seed ordinary files and folders resembling the proposed names, including a file already tracked in an archive. Verify that a switch cannot silently hide, replace or expire user data. Test both fresh and 30-day-old entries, matching and foreign archive hashes, and case variants.
+2. Interrupt file and tree copies with the original suffix. Retry with the candidate, then interrupt the candidate and retry again. Check both replicas, staging cleanup, history and a clean rescan. Preserve exclusive creation, long names and session isolation. Include the peer over pipes.
+3. Repeat alternating uninstrumented runs with several file sizes on NVMe and an independent SMB server. Include existing and new files. Check Compare and Sync separately.
+
+### Destination rechecks
+
+The [staging profile](BENCHMARKING.md#staging-and-installation-costs) put the destination recheck at 5.52 ms per update and 1.62 ms per new file on loopback SMB. Split the `check-dest` counter in [`Update.checkNoUpdates`](../src/update.ml) into root validation, metadata lookup and content verification. Compare existing and new files on NVMe and SMB with the same 4 KiB workload.
+
+Before reusing any metadata, edit a destination after Compare while preserving its size and modification time. Require Sync to refuse replacement and preserve the new bytes. Repeat the locked-file, substituted parent, interrupted transfer and storage failure cases. Keep exclusive creation, stale staging checks and per-operation identity checks. Measure any candidate with uninstrumented builds.
 
 ## Deferred SSH verification
 

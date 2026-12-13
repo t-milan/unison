@@ -42,13 +42,16 @@ jobs:
         shell: pwsh
         run: ./test/windows_filesystem_tests.ps1 -DriveTests
 
-      - name: Verify existing-file updates through desktop IPC
+      - name: Verify file and directory installs through desktop IPC
         if: startsWith(matrix.job.os, 'windows')
         shell: pwsh
         run: |
-          python -B test/bench_updates.py --pair _build _build --target CI `
-            --engine $env:GITHUB_SHA _build/default/src/linktext.exe `
-            --files 51 --reps 1 --out _build/updates-smoke.jsonl
+          foreach ($kind in 'updates', 'new-files', 'directories') {
+            python -B test/bench_updates.py --pair _build _build --target CI `
+              --engine $env:GITHUB_SHA _build/default/src/linktext.exe `
+              --workload $kind --files 51 --reps 1 --out _build/updates-smoke.jsonl
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run self-tests over local socket RPC
         run: python test/socket_tests.py

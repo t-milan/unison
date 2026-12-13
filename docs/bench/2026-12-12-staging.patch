@@ -1,0 +1,187 @@
+--- /dev/null
++++ b/src/stage_time.ml
+@@ -0,0 +1,14 @@
++external now : unit -> float = "stage_now"
++let times = Hashtbl.create 24
++let measure key f =
++  let t = now () in
++  let r = f () in
++  let dt = now () -. t in
++  let n, sec = Option.value ~default:(0,0.) (Hashtbl.find_opt times key) in
++  Hashtbl.replace times key (n+1,sec+.dt);
++  r
++let dump () =
++  let oc = open_out_gen [Open_creat; Open_append; Open_text] 0o600 (Sys.getenv "STAGE_PROFILE") in
++  Hashtbl.iter (fun k (n,sec) -> Printf.fprintf oc "%s %d %.6f\n" k n sec) times;
++  output_string oc "end\n";
++  close_out oc
+--- a/src/system/system_win_stubs.c
++++ b/src/system/system_win_stubs.c
+@@ -22,6 +22,14 @@
+ #endif
+ #include <caml/osdeps.h>
+ #include "../win_storage.h"
++
++CAMLprim value stage_now(value unit) {
++  static LARGE_INTEGER hz;
++  LARGE_INTEGER t;
++  if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
++  QueryPerformanceCounter(&t);
++  return caml_copy_double((double)t.QuadPart / hz.QuadPart);
++}
+
+ #if OCAML_VERSION_MAJOR < 5
+ #define caml_uerror uerror
+--- a/src/uiipc.ml
++++ b/src/uiipc.ml
+@@ -1721,13 +1721,15 @@
+               (try Uicommon.Session.unlock_archives () with _ -> ());
+               current_state := Open { profile = s.profile; ctx = s.ctx })
+             (fun () ->
+-              Uicommon.Session.propagate
++              Hashtbl.clear Stage_time.times;
++              Stage_time.measure "sync" (fun () -> Uicommon.Session.propagate
+                 ~on_progress
+                 ~on_item_done
+                 ~verify_merge
+                 ~commit_archive:true
+-                items_list)
++                items_list))
+         in
++        Stage_time.dump ();
+         let any_skipped =
+           res.skipped > 0 || res.partial_paths <> [] || res.not_started > 0 || res.aborted
+         in
+--- a/src/copy.ml
++++ b/src/copy.ml
+@@ -110,8 +110,8 @@
+     mcheckForChangesToSource Umarshal.unit
+     (fun (fspathFrom,
+           ((pathFrom, archDesc, archFp, archStamp), (archRess, newFpOpt, paranoid))) ->
+-      checkForChangesToSourceLocal
+-        fspathFrom pathFrom archDesc archFp archStamp archRess newFpOpt paranoid;
++      Stage_time.measure "post-source" (fun () -> checkForChangesToSourceLocal
++        fspathFrom pathFrom archDesc archFp archStamp archRess newFpOpt paranoid);
+       Lwt.return ())
+
+ let checkForChangesToSource
+@@ -265,7 +265,7 @@
+ (****)
+
+ let removeOldTempFile fspathTo pathTo =
+-  if Os.exists fspathTo pathTo then begin
++  if Stage_time.measure "old-stage" (fun () -> Os.exists fspathTo pathTo) then begin
+     debug (fun() -> Util.msg "Removing old %s / %s\n"
+            (Fspath.toDebugString fspathTo) (Path.toString pathTo));
+     Os.delete fspathTo pathTo
+@@ -564,10 +564,10 @@
+     None
+   end else
+   (* Open fds only if copying by path did not work *)
+-  let inFd = openFileIn fspathFrom pathFrom fileKind in
++  let inFd = Stage_time.measure "open-source" (fun () -> openFileIn fspathFrom pathFrom fileKind) in
+   protect
+     (fun () ->
+-       let outFd = openFileOut fspathTo pathTo fileKind fileLength in
++       let outFd = Stage_time.measure "exclusive-create" (fun () -> openFileOut fspathTo pathTo fileKind fileLength) in
+        protect
+          (fun () ->
+             let showProgress l =
+@@ -579,11 +579,11 @@
+             let fallback () = Uutil.readWriteBounded inFd outFd fileLength
+               (fun l -> showProgress (Uutil.Filesize.ofInt l)) in
+             let fp_opt =
+-              copyFile ~cacheKey:(fspathFrom, fspathTo)
+-                inFd outFd fileKind fileLength fallback showProgress
++              Stage_time.measure "copy" (fun () -> copyFile ~cacheKey:(fspathFrom, fspathTo)
++                inFd outFd fileKind fileLength fallback showProgress)
+             in
+             closeFileIn inFd;
+-            closeFileOut outFd;
++            Stage_time.measure "close-stage" (fun () -> closeFileOut outFd);
+ (* ignore (Sys.command ("ls -l " ^ (Fspath.toString (Fspath.concat fspathTo pathTo)))) *)
+             fp_opt
+          )
+@@ -616,7 +616,7 @@
+       localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido
+     in
+     let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
+-    let destStats = setFileinfo fspathTo pathTo realPathTo update desc in
++    let destStats = Stage_time.measure "set-props" (fun () -> setFileinfo fspathTo pathTo realPathTo update desc) in
+     (fp_opt, destStats))
+
+ let localFile
+@@ -1343,7 +1343,7 @@
+           fspathFrom pathFrom fspathTo pathTo realPathTo
+           update desc (Osx.ressLength ress) (Some id)
+       in
+-      paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress
++      Stage_time.measure "verify-stage" (fun () -> paranoidCheck ?inlineDataFp ~destStats fspathTo pathTo realPathTo desc fp ress)
+   | _ ->
+       transferFile
+         rootFrom pathFrom rootTo fspathTo pathTo realPathTo
+--- a/src/files.ml
++++ b/src/files.ml
+@@ -349,13 +349,13 @@
+       debugverbose (fun() ->
+         Util.msg "calling Fileinfo.getType from renameLocal\n");
+       let filetypeFrom =
+-        Fileinfo.getType false source Path.empty in
++        Stage_time.measure "stage-type" (fun () -> Fileinfo.getType false source Path.empty) in
+       debugverbose (fun() ->
+         Util.msg "back from Fileinfo.getType from renameLocal\n");
+       if filetypeFrom = `ABSENT then raise (Util.Transient (Printf.sprintf
+            "Error while renaming %s to %s -- source file has disappeared!"
+            (Fspath.toPrintString source) (Fspath.toPrintString target)));
+-      let filetypeTo = Fileinfo.getType false target Path.empty in
++      let filetypeTo = Stage_time.measure "dest-type" (fun () -> Fileinfo.getType false target Path.empty) in
+       if prevArch = Update.NoArchive && filetypeTo <> `ABSENT then appeared target;
+
+        (* Windows and Unix operate differently if the target path of a
+@@ -440,7 +440,7 @@
+       end else begin
+         debug (fun() -> Util.msg "rename: moveFirst=false\n");
+         Stasher.backup fspathTo localPathTo `ByCopying prevArch;
+-        Os.rename "renameLocal(3)" ?exdev source Path.empty target Path.empty;
++        Stage_time.measure "install" (fun () -> Os.rename "renameLocal(3)" ?exdev source Path.empty target Path.empty);
+         debug (fun() ->
+           if filetypeFrom = `FILE then
+             Util.msg
+@@ -467,7 +467,7 @@
+   let copyInfo = prepareCopy workingDir pathTo notDefault in
+   (* Make sure the target is unchanged, then do the rename.
+      (Note that there is an unavoidable race condition here...) *)
+-  let prevArch = Update.checkNoUpdates fspathTo localPathTo ui in
++  let prevArch = Stage_time.measure "check-dest" (fun () -> Update.checkNoUpdates fspathTo localPathTo ui) in
+   (* Create a conflict copy if the file was modified in one replica
+      and deleted in the other replica. *)
+   let pathTo = match finishCopy copyInfo with
+@@ -550,7 +550,7 @@
+           Fileinfo.checkWindowsDirectoryCase fspath parentPath
+
+ let setupTargetPathsAndCreateParentDirectoryLocal (fspath, (path, props)) =
+-  let localPath = Update.translatePathLocal fspath path in
++  let localPath = Stage_time.measure "dest-parents" (fun () -> Update.translatePathLocal fspath path) in
+   Util.convertUnixErrorsToTransient
+     "creating parent directories"
+     (fun () -> createDirectories fspath localPath props);
+@@ -724,7 +724,7 @@
+   let rootLocal = List.hd (Globals.rootsInCanonicalOrder ()) in
+   let localArch = Update.updateArchive (snd rootLocal) localPathFrom uiFrom in
+   begin match rootFrom with
+-  | Common.Local, fspath when Sys.win32 -> checkSourceTree fspath localPathFrom localArch
++  | Common.Local, fspath when Sys.win32 -> Stage_time.measure "pre-source" (fun () -> checkSourceTree fspath localPathFrom localArch)
+   | _ -> ()
+   end;
+   (* Calculate target paths *)
+--- a/src/system/system_win.ml
++++ b/src/system/system_win.ml
+@@ -141,7 +141,7 @@
+     with
+     | Unix.Unix_error ((Unix.EACCES | Unix.EUNKNOWNERR (-32)), _, _) when delay < 1. ->
+                                        (* ERROR_SHARING_VIOLATION *)
+-        Unix.sleepf delay;
++        Stage_time.measure "retry-delay" (fun () -> Unix.sleepf delay);
+         ren_aux (delay *. 2.)
+   in
+   ren_aux 0.01

@@ -83,7 +83,9 @@ python -B test/bench_updates.py --pair C:\test C:\test --target NVMe `
 ```
 
 For SMB, replace the second scratch path with a writable UNC test folder
-and change `--target`. Use an output file per experiment. Each invocation
+and change `--target`. Use `--extension txt` to vary the final filename
+extension. Earlier records without an extension field used `dat`.
+Use an output file per experiment. Each invocation
 appends separate rows per executable and phase. The older OCaml
 `--compare` command expects one build per input file.
 
@@ -101,6 +103,46 @@ OCaml storage suites, this warm workload does not request a device flush.
   including archive commit. Require a successful transfer for every file.
 - Outside the timers, require a clean rescan with history, a clean engine
   exit, matching file lists and the expected bytes on both sides.
+
+### New files and directory installs
+
+Use `--workload new-files` to create individual files in existing folders.
+It uses the same names and layout as `updates`, with empty parent
+directories on both sides at the baseline scan.
+
+Add `--workload directories` for one new folder per 4 KiB file. Each sample starts
+with two fresh empty replicas and requires one reviewed directory action
+per folder. Only the source can be warmed. The same byte, count, history
+and clean rescan checks apply. This exercises the rename of a staged tree.
+
+### Timing individual operations
+
+The [December 12 diagnostic patch](bench/2026-12-12-staging.patch)
+targets `dc8f143`. It adds Windows performance counters to a separate
+engine. The production engine has no staging counters. Reproduce from the
+repository root using PowerShell 7 and a new directory under `_build`.
+The example assumes an existing scratch folder `C:\test`.
+
+```powershell
+$diag = '_build/profile-' + [guid]::NewGuid().ToString('N')
+New-Item -ItemType Directory -Path $diag -ErrorAction Stop | Out-Null
+git archive --format=zip -o "$diag/src.zip" dc8f143 src dune-project unison.opam
+Expand-Archive -LiteralPath "$diag/src.zip" -DestinationPath $diag
+git apply --directory=$diag docs/bench/2026-12-12-staging.patch
+opam exec -- dune build --root $diag src/linktext.exe
+python -B test/bench_updates.py --pair C:\test C:\test --target NVMe `
+    --engine dc8f143+profile "$diag/_build/default/src/linktext.exe" `
+    --files 100 --reps 3 --profile-stages --out "$diag/results.jsonl"
+```
+
+Repeat with `--workload new-files` and `--workload directories`. Run all
+three again with a UNC destination and a distinct target label. The
+harness sets `STAGE_PROFILE` inside the isolated state
+directory for each diagnostic process. The Sync row contains arrays of
+call counts and elapsed milliseconds per round. The `sync` counter covers
+propagation, including commit. The IPC sample also includes message handling.
+The counters cover selected operations and can overlap, particularly
+when rename retries occur. Use uninstrumented executables for speed claims.
 
 ## Cache modes
 
@@ -233,6 +275,128 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Staging and installation costs
+
+On December 13, 2026 the [diagnostic engine](#timing-individual-operations)
+ran three rounds per workload on Windows 11. Each round had 100 actions
+and 4 KiB per file. The source was on NVMe. The destination was on the
+same drive, accessed locally or through localhost SMB. The [raw profile](bench/2026-12-13-staging.jsonl)
+includes every phase and call count.
+
+Results below are median milliseconds per action, calculated by dividing
+each round's elapsed time by 100 before taking the median.
+
+| Operation | Local update | Local new file | Local folder | SMB update | SMB new file | SMB folder |
+|---|---:|---:|---:|---:|---:|---:|
+| Check source before copying | 0.068 | 0.072 | 0.187 | 0.066 | 0.060 | 0.173 |
+| Check for stale staging entry | 0.052 | 0.053 | 0.050 | 0.224 | 0.223 | 0.217 |
+| Create staging file exclusively | 0.322 | 0.352 | 0.335 | 1.749 | 1.750 | 1.829 |
+| Copy data | 0.148 | 0.158 | 0.171 | 0.221 | 0.216 | 0.226 |
+| Close staging file | 0.073 | 0.079 | 0.071 | 6.395 | 6.279 | 0.826 |
+| Set and verify properties | 0.186 | 0.124 | 0.132 | 3.029 | 2.277 | 2.078 |
+| Recheck source | 0.070 | 0.076 | 0.072 | 0.095 | 0.098 | 0.092 |
+| Recheck destination | 0.374 | 0.203 | 0.143 | 5.521 | 1.615 | 0.911 |
+| Install by rename | 0.909 | 0.809 | 2.168 | 4.803 | 4.610 | 6.001 |
+| Sleep during rename retries | 0.000 | 0.000 | 0.248 | 0.000 | 0.000 | 0.000 |
+| Entire propagation | 2.983 | 2.743 | 4.899 | 26.344 | 20.648 | 19.327 |
+
+For updates, the stale-file check took less than 2% of propagation time
+on either path. On NVMe the largest measured cost was the rename. On
+loopback SMB the three largest costs were closing the staging file,
+rechecking the destination and renaming. Creating a new file in an
+existing folder reduced the destination check by 3.9 ms, but closing
+the file still took over 6 ms. Inside a newly staged directory it
+took 0.83 ms.
+
+Only local directory installs recorded rename retries. The engine
+slept five times across 300 installs, for 76.8 ms in total. The rename
+counter already includes these waits.
+
+#### Does the filename affect close time?
+
+The [standalone probe](../test/bench_stage_close.py) varies the leaf
+name, whether the parent has a staging name, and whether each file
+gets a fresh folder. It shuffles the 16 combinations, creates each
+file exclusively, writes 4 KiB once and times only Python's `os.close`.
+It reads all files back before removing the private tree. Supply an
+existing scratch directory. Repeat with a UNC path and a distinct label.
+
+```powershell
+python -B test/bench_stage_close.py C:\test --target NVMe
+```
+
+[Results](bench/2026-12-13-close.jsonl) for a shared, ordinary parent,
+in median milliseconds per close across three rounds of 50 files per
+case. The two long controls differ only in their final extension and
+match the length of the staging name.
+
+| Filename | NVMe | Loopback SMB |
+|---|---:|---:|
+| Short `.dat` | 0.065 | 0.756 |
+| Long `.dat` | 0.072 | 0.761 |
+| Long `.tmp` | 0.074 | 6.159 |
+| Unison-style `.unison.f000.dat.<hash>.unison.tmp` | 0.070 | 6.239 |
+
+The delay followed the file extension across all four parent layouts
+on loopback SMB. This test does not identify the responsible Windows
+component or measure the subsequent rename.
+
+#### Testing suffixes in the engine
+
+For the [suffix trials](bench/2026-12-13-suffix.jsonl), export `dc8f143`
+as above and change only `tempFileSuffixFixed` in `src/os.ml` from
+`.unison.tmp` to `.unison.stg` or `.unison.dat`. Skip the diagnostic
+patch for the alternating production comparisons. Use only disposable
+replicas. A changed suffix can hide unrelated files and expose old
+staging entries to sync.
+
+Median Sync times in milliseconds for three alternating rounds of
+100 actions per build. Final files used `.dat` unless marked otherwise.
+The new-file comparison for `.stg` was repeated
+after a concurrent build finished. The table and records use the repeat.
+
+| Destination | Workload | Original | Candidate | Candidate suffix |
+|---|---|---:|---:|---|
+| NVMe | Updates | 328.4 | 313.6 | `.stg` |
+| Loopback SMB | Updates | 2,611.6 | 2,612.4 | `.stg` |
+| Loopback SMB | New files | 2,138.0 | 2,140.3 | `.stg` |
+| Loopback SMB | Updates | 2,630.6 | 2,044.9 | `.dat` |
+| Loopback SMB | New files | 2,091.1 | 1,525.0 | `.dat` |
+| NVMe | Updates | 326.7 | 291.1 | `.dat` |
+| Loopback SMB | Updates to `.txt` files | 2,659.2 | 2,018.3 | `.dat` |
+
+Changing to `.stg` produced overlapping Sync ranges in all three
+comparisons. A separate diagnostic build with the same suffix still
+spent 6.43 ms closing each file during SMB updates.
+
+With `.unison.dat`, median loopback SMB Sync time fell **22.3% for
+updates** and **27.1% for new files**. It fell **24.1% for updates
+to `.txt` files**. In all three comparisons the slowest prototype Sync
+beat the fastest original Sync. NVMe Sync ranges overlapped. SMB
+Compare for new files rose from 32.4 to 39.2 ms, including a 198.4 ms
+sample. Repeat that comparison before drawing conclusions.
+
+These are warm, local loopback results on one Windows machine.
+Production still uses `.unison.tmp`. The [next tests](TESTING.md#next-regression)
+cover collisions, old staging entries and interrupted copies before any
+change to the naming rules.
+
+#### Two metadata experiments
+
+The [uninstrumented trials](bench/2026-12-12-staging-trials.jsonl) alternated
+production build `82dc703` and one prototype on the same fixture. Both
+prototypes used working copies of `dc8f143`, which has the same production
+source as `82dc703`. The records identify each executable by SHA-256.
+The prototype source changes were discarded.
+
+| Experiment | Workload | NVMe Sync, median ms | Loopback SMB Sync, median ms |
+|---|---|---:|---:|
+| `type1` used Windows attributes for ordinary file type checks during source review and rename | 100 updates × 3 rounds | 332.2 → 321.5 | 2,928.1 → 2,926.4 |
+| `props3` skipped reading old properties when the source supplied the Windows write bit and extended metadata was disabled | 200 updates × 5 rounds | 693.5 → 677.3 | 5,549.5 → 5,535.8 |
+
+Every pair of Sync ranges overlapped. The median changes were too small
+to justify the extra code. Keep the existing checks and exclusive create.
 
 ### Existing file updates on Windows
 

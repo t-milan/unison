@@ -1,8 +1,8 @@
 # Roadmap
 
-**December 12, 2026 · Development build · Working toward a Windows preview candidate**
+**December 13, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows performance is the current priority.** Next, [profile staging and replacement of existing files](TESTING.md#next-regression) on local storage and SMB. Keep the filesystem reliability checks in place. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows performance is the current priority.** Next, [validate faster staging names](TESTING.md#next-regression) without risking user files or interrupted transfers. Keep the filesystem reliability checks in place. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -62,7 +62,9 @@ The [December 12 workload](BENCHMARKING.md#existing-file-updates-on-windows) rec
 [Benchmarking](BENCHMARKING.md) also records the December 11 results. The Windows one-handle metadata change reduced warm small-file sync time by 12% on NVMe and 9% on USB HDD in those runs. The records identify dirty trees, so repeat with pinned builds before using them as release evidence.
 
 - [ ] Repeat the December 11 file property measurements on pinned builds across NVMe and both HDDs. Keep the harness, [C stubs](../test/bench_stubs.c), measurements and build instructions together. Verify expected file counts and contents alongside timings.
-- [ ] Profile temporary-file creation (~290 µs per file in the NVMe sample), existence checks, source rechecks and directory rename retries (~3.6 ms per affected directory). Preserve exclusive creation and stale-file checks.
+- [x] [Profile temporary-file creation, existence checks, source rechecks and rename retries](BENCHMARKING.md#staging-and-installation-costs) on NVMe and localhost SMB. Keep exclusive creation and stale-file checks.
+- [ ] Validate the [`.unison.dat` staging experiment](BENCHMARKING.md#testing-suffixes-in-the-engine). It cut median Sync time by 22% for updates and 27% for new files on loopback SMB with 4 KiB `.dat` files. Check ordinary user files, interrupted transfers, cleanup and a separate SMB server before changing the production suffix.
+- [ ] Break down `Update.checkNoUpdates` before rename. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) measured 5.52 ms per existing file on loopback SMB. Check for repeated metadata reads while retaining full detection of edits after Compare.
 - [ ] Measure remaining primitive allocations in `Umarshal`, sorted `NameMap` loading, sequential read hints and buffer sizes. Keep changes only when end-to-end measurements justify them.
 - [ ] Collect cold **metadata** measurements on a dedicated test machine. Existing `cold-file` runs leave NTFS metadata cached. Alternate binaries over one fixture on spinning disks.
 
