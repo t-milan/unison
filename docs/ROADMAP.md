@@ -2,58 +2,77 @@
 
 **December 13, 2026 · Local Windows desktop preview**
 
-Focus on one Windows PC and directly attached SSDs and hard drives, including USB disks. The first priority is the time from **Compare** to an interactive review, especially when most files already match. Keep the application responsive during a long scan and make it clear what will change before Sync.
+Focus on one Windows PC and directly attached SSDs and hard drives, including USB disks. The preview is for people who are not Unison experts. They need to install it without developer tools, see what Sync will do before it runs, recover from mistakes and understand errors without editing profiles. The time from **Compare** to an interactive review matters most when most files already match, especially on USB hard drives.
 
-Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmarking](BENCHMARKING.md). [History](HISTORY.md) preserves the earlier phases and completed checks. The [changelog](../CHANGELOG.md) covers user-visible changes.
+The desktop app is also an early showcase for [VeloUI](https://github.com/t-milan/veloUI). Make improvements that any VeloUI app could use, such as faster list painting, accessibility, display scaling or a [shell icon cache](../gui/src/ShellIconCache.h), in VeloUI first. Then update the pinned submodule. Code specific to synchronization stays in `gui/src`.
 
-## 1. Measure the wait
+Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmarking](BENCHMARKING.md). [History](HISTORY.md) preserves the earlier phases and completed checks. The [changelog](../CHANGELOG.md) covers user-visible changes. The sections below are in priority order.
+
+## 1. Finish the current measurements
 
 - [x] Build a repeatable [desktop comparison benchmark](BENCHMARKING.md#desktop-comparison) using the production engine, C++ IPC client and presenter. Verify matching totals, changed paths, directions and review order.
-- [ ] Establish local baselines at 10,000 and 100,000 files per side, then stress-test one million. Include first comparison, unchanged, 1% changed and a separate large result list. Distinguish fresh writes, warm rereads and cold NTFS metadata.
-- [ ] Cover NVMe, SATA HDD and USB HDD, same-drive and cross-drive pairs. Alternate pinned builds over the same disposable trees. Keep Defender and ordinary drive policies enabled. Record hashes, memory, medians and spread.
-- [ ] Time archive load, enumeration, file queries, reconciliation, JSON generation, pipe transfer and parsing separately. Measure first paint, scrolling, input latency and cancellation in the actual window.
-
-## 2. Speed up repeat comparisons
-
 - [ ] Follow the [next regression](TESTING.md#next-regression) before changing more filesystem calls. Preserve file identity, timestamps, attributes, link handling, Windows name rules and the detection of changes after review.
-- [ ] An unchanged 10,000-file NVMe comparison takes about 1.2 s, almost all before the desktop receives the result. A [faster per-file metadata lookup](BENCHMARKING.md#rejected-metadata-lookup) made no difference. Investigate batched Windows enumeration if metadata dominates. Check stale directory entries, hard links, open writers, reparse points, case-sensitive directories and disconnects against per-file queries before trusting an enumeration result.
-- [ ] Profile archive loading, sorted name maps, allocations and matching-file summaries. Keep changes that improve the full comparison and verify each affected drive class.
+- [ ] Establish local baselines at 10,000 and 100,000 files per side. Include first comparison, unchanged, 1% changed and a separate large result list. Distinguish fresh writes, warm rereads and cold NTFS metadata. Keep Defender and ordinary drive policies enabled. Record hashes, memory, medians and spread.
 
-## 3. Keep review responsive
+## 2. Distribute a preview build
 
-- [ ] Make filtering, sorting and scrolling responsive with 100,000 differences. Rows are now [formatted on demand](BENCHMARKING.md#review-rows-on-demand). The headless view shows 100,000 results in about 160 ms and sorts them in about 90 ms. Next, measure painting, scrolling and input latency in the actual window. Include grouped paths, subfolders, matching files, conflicts, multiple pairs and decisions made while filters are active.
-- [ ] Show the current comparison phase, folder, elapsed time and work examined. Show overall and per-pair transfer progress alongside the existing rate and ETA. Test cancellation throughout and confirm locks are released on exit.
-- [ ] Decide how to expose matching files beyond the current 5,000-entry IPC sample. Keep totals accurate. Any wire change needs both clients, live tests and [ADR-0005](adr/0005-ipc-json-rpc-protocol.md).
+- [ ] Choose a release identifier distinct from the inherited engine version. Show it in the window and in bug reports.
+- [ ] Produce a portable bundle from a clean checkout in CI. Verify engine, watcher, icons and runtime DLLs on a PC without developer tools.
+- [ ] Sign the executables so that Windows identifies the publisher instead of showing an unrecognized app warning. Decide who holds the certificate and how CI signs without exposing it. Record the SmartScreen behavior of a fresh download.
+- [ ] Decide whether the preview needs an installer, Start menu entry or winget package, or whether a portable folder is enough. Settings and state must survive replacing the folder with a newer build.
 
-## 4. Make the plan and outcome clear
+## 3. Make the plan clear before Sync
 
-- [ ] Summarize new files, replacements, deletions, conflicts, skipped work and bytes by direction across all pairs. Flag operations hidden by filters and provide a way to review them.
+- [ ] Summarize new files, replacements, deletions, conflicts, skipped work and bytes by direction across all pairs. Flag operations hidden by filters and provide a way to review them. The [user guide](USER_GUIDE.md#review-changes) currently warns that hidden rows can still synchronize.
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
+- [ ] Show the current comparison phase, folder, elapsed time and work examined, so a long USB HDD scan is visibly progressing. Show overall and per-pair transfer progress alongside the existing rate and ETA. Test cancellation throughout and confirm locks are released on exit.
+
+## 4. Make mistakes recoverable
+
+- [ ] Keep files that Sync deletes or overwrites, in the Recycle Bin or a version folder on the same volume, and make this the desktop default. Decide retention, space limits, behavior on drives without a Recycle Bin and how the user restores a file. Check how the inherited `backup` preferences interact with [desktop profile support](adr/0011-desktop-profile-compatibility.md). Keeping a copy must not weaken staging, identity checks or archive commit.
+- [ ] Test physical USB unplug and reattachment during Compare and Sync, including a different drive assigned the original letter. Exercise volume mount points, sleep, hibernation, abrupt exit and locked files.
 - [ ] Keep a completion report with completed, failed and unstarted work per pair, actionable errors and a safe path to compare again. Show recent configurations and their last outcome.
 
-## 5. Improve local transfers
+## 5. Explain errors without jargon
+
+- [ ] Rewrite common desktop errors to say what happened, whether anything changed and what to do next. Cover locks, identity changes, disconnected drives, full disks, locked files, Windows name problems, collisions and archive checks. Keep the technical detail available for bug reports.
+- [ ] List the settings a desktop user needs that are currently [CLI-only](MIGRATION.md#profiles), such as case sensitivity, links and `follow`. Decide which belong in the desktop and how each applies to multiple pairs. Update [ADR-0011](adr/0011-desktop-profile-compatibility.md) for any change.
+- [ ] Walk through the [user guide](USER_GUIDE.md) as a first-time user and remove steps that require knowing Unison terms such as archives or `lk*` files.
+
+## 6. Speed up comparison and review
+
+- [ ] An unchanged 10,000-file NVMe comparison takes about 1.2 s, almost all before the desktop receives the result. A [faster per-file metadata lookup](BENCHMARKING.md#rejected-metadata-lookup) made no difference. Investigate batched Windows enumeration if metadata dominates. Check stale directory entries, hard links, open writers, reparse points, case-sensitive directories and disconnects against per-file queries before trusting an enumeration result.
+- [ ] Cover NVMe, SATA HDD and USB HDD, same-drive and cross-drive pairs. Alternate pinned builds over the same disposable trees. Stress-test one million files per side.
+- [ ] Time archive load, enumeration, file queries, reconciliation, JSON generation, pipe transfer and parsing separately. Profile archive loading, sorted name maps, allocations and matching-file summaries. Keep changes that improve the full comparison and verify each affected drive class.
+- [ ] Make filtering, sorting and scrolling responsive with 100,000 differences. Rows are now [formatted on demand](BENCHMARKING.md#review-rows-on-demand). The headless view shows 100,000 results in about 160 ms and sorts them in about 90 ms. Next, measure first paint, painting, scrolling, input latency and cancellation in the actual window. Include grouped paths, subfolders, matching files, conflicts, multiple pairs and decisions made while filters are active.
+- [ ] Decide how to expose matching files beyond the current 5,000-entry IPC sample. Keep totals accurate. Any wire change needs both clients, live tests and [ADR-0005](adr/0005-ipc-json-rpc-protocol.md).
+
+## 7. Improve local transfers and storage coverage
 
 - [ ] Repeat the [file property measurements](BENCHMARKING.md#fewer-path-lookups-when-setting-file-properties-2026-12-11) on pinned builds. Profile local rename and destination rechecks. Include same-size edits with restored modification times. Preserve exclusive staging and fresh identity checks.
 - [ ] Measure locality, buffers, sequential reads and unnecessary rereads. Include device flush time. Compare same-spindle work, two independent HDDs, both SSD/HDD directions, SSD pairs and USB devices.
 - [ ] Resolve shared logging and callback scheduling before adding workers. Test bounded hashing, then independent root scans and copies. Keep comparison sessions sequential. Decide how to identify shared physical storage and handle unknown devices. Change defaults only with repeatable gains and no material regression on slower drives.
-
-## 6. Prove local-drive resilience
-
-- [ ] Test physical USB unplug and reattachment during Compare and Sync, including a different drive assigned the original letter. Exercise volume mount points, sleep, hibernation, abrupt exit and locked files.
 - [ ] Run real exhaustion tests on a size-limited disposable volume, including directory replacement and archive commit. Check retry, preservation of originals and suppression of pending deletions.
 - [ ] Publish verified NTFS and exFAT behavior, including timestamp precision and directory identity across remounts. Decide whether to offer independent read-back verification given the [limits of inline hashing](adr/0012-copy-verification.md).
 
 Keep review-time locks, profile restrictions, root checks, stale destination checks and coherent archive recovery throughout. Use disposable replicas and isolated state for every experiment.
 
-## 7. Windows preview acceptance criteria
+## 8. Accessibility and display
 
-- [ ] Choose a release identifier distinct from the inherited engine version. Produce a portable bundle from a clean checkout in CI. Verify engine, watcher, icons and runtime DLLs on a PC without developer tools.
+Most of this work belongs in VeloUI, because its controls are shared by every app built on it. Test the fixes here as their first real-world use.
+
+- [ ] Check whether Narrator and NVDA can read the window. The desktop draws its controls through SDL and VeloUI, and no UI Automation provider has been found. Decide whether the preview requires screen reader support or documents it as a limitation.
+- [ ] Verify keyboard-only use of every command, including folder selection, review, filters, conflicts and confirmation prompts. Check visible focus.
+- [ ] Verify 100–200% display scaling, moving between monitors with different scaling, Windows contrast themes and text size settings.
+
+## 9. Windows preview acceptance criteria
+
 - [ ] Pass Windows engine, recovery, profile, filesystem, desktop and live IPC tests. Publish tested storage, performance results and remaining limitations.
-- [ ] Walk through the [user guide](USER_GUIDE.md) and [migration guide](MIGRATION.md) on disposable data. Verify large-tree responsiveness, direction changes, filtered and hidden actions, conflict and deletion prompts, cancellation, partial completion and retry.
+- [ ] Install the signed portable bundle on a clean PC. Walk through the [user guide](USER_GUIDE.md) and [migration guide](MIGRATION.md) on disposable data. Verify large-tree responsiveness, direction changes, filtered and hidden actions, conflict and deletion prompts, restoring a deleted file, cancellation, partial completion and retry.
 
-## 8. Later options
+## 10. Later options
 
-Consider recoverable file versions, history, drive-arrival triggers, Task Scheduler, watcher-assisted comparisons and the NTFS USN Journal. Any incremental scan needs a full-scan fallback when history is incomplete or identity changes. Decide how unattended jobs would handle conflicts and deletions before enabling automation.
+Consider history, drive-arrival triggers, Task Scheduler, watcher-assisted comparisons and the NTFS USN Journal. Any incremental scan needs a full-scan fallback when history is incomplete or identity changes. Decide how unattended jobs would handle conflicts and deletions before enabling automation. Recoverable deletions from section 4 are a prerequisite.
 
 ## Deferred beyond the local preview
 

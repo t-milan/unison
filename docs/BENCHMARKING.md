@@ -375,7 +375,7 @@ an earlier version of on-demand rows, so compare only its `unchanged`
 a junction replacing an archived file, remains in the
 [Windows filesystem tests](TESTING.md#windows-filesystem-tests). Most of the
 unchanged-tree time is spent before the client receives a response. The next
-step is to [time each engine stage](ROADMAP.md#1-measure-the-wait).
+step is to [time each engine stage](ROADMAP.md#6-speed-up-comparison-and-review).
 
 ### UNC file staging
 
