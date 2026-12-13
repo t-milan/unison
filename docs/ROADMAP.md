@@ -2,7 +2,7 @@
 
 **December 13, 2026 · Development build · Working toward a Windows preview candidate**
 
-The Windows desktop application and shared OCaml engine work end to end. **Windows performance is the current priority.** Next, [validate faster staging names](TESTING.md#next-regression) without risking user files or interrupted transfers. Keep the filesystem reliability checks in place. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
+The Windows desktop application and shared OCaml engine work end to end. **Windows performance is the current priority.** Next, [measure the destination recheck before replacement](TESTING.md#next-regression) on local storage and SMB. Keep the filesystem reliability checks in place. The Windows-to-Linux SSH run is deferred. Parallel scanning and copying come after the correctness work.
 
 Start with [Architecture](ARCHITECTURE.md) for code ownership, [Testing](TESTING.md) for commands and [History](HISTORY.md) for completed work. The [changelog](../CHANGELOG.md) describes user-visible changes.
 
@@ -63,7 +63,8 @@ The [December 12 workload](BENCHMARKING.md#existing-file-updates-on-windows) rec
 
 - [ ] Repeat the December 11 file property measurements on pinned builds across NVMe and both HDDs. Keep the harness, [C stubs](../test/bench_stubs.c), measurements and build instructions together. Verify expected file counts and contents alongside timings.
 - [x] [Profile temporary-file creation, existence checks, source rechecks and rename retries](BENCHMARKING.md#staging-and-installation-costs) on NVMe and localhost SMB. Keep exclusive creation and stale-file checks.
-- [ ] Validate the [`.unison.dat` staging experiment](BENCHMARKING.md#testing-suffixes-in-the-engine). It cut median Sync time by 22% for updates and 27% for new files on loopback SMB with 4 KiB `.dat` files. Check ordinary user files, interrupted transfers, cleanup and a separate SMB server before changing the production suffix.
+- [x] [Stage individual UNC copies inside the existing temporary name](BENCHMARKING.md#unc-file-staging). The implementation keeps `.unison.dat` user files visible and passed [retry, collision, expiry and interruption checks](TESTING.md#unc-file-staging). Median Sync time fell 16–23% across four localhost SMB workloads.
+- [ ] Repeat staging measurements on an independent SMB server. Verify permission inheritance, file-only write access and recovery after an actual connection outage.
 - [ ] Break down `Update.checkNoUpdates` before rename. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) measured 5.52 ms per existing file on loopback SMB. Check for repeated metadata reads while retaining full detection of edits after Compare.
 - [ ] Measure remaining primitive allocations in `Umarshal`, sorted `NameMap` loading, sequential read hints and buffer sizes. Keep changes only when end-to-end measurements justify them.
 - [ ] Collect cold **metadata** measurements on a dedicated test machine. Existing `cold-file` runs leave NTFS metadata cached. Alternate binaries over one fixture on spinning disks.

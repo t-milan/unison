@@ -84,14 +84,15 @@ python -B test/bench_updates.py --pair C:\test C:\test --target NVMe `
 
 For SMB, replace the second scratch path with a writable UNC test folder
 and change `--target`. Use `--extension txt` to vary the final filename
-extension. Earlier records without an extension field used `dat`.
+extension. Use `--bytes-per-file 65536` to test 64 KiB files instead of
+the default 4 KiB. Earlier records without an extension field used `dat`.
 Use an output file per experiment. Each invocation
 appends separate rows per executable and phase. The older OCaml
 `--compare` command expects one build per input file.
 
 Each round rotates the order of the engines over the same two disposable
 trees, with 50 files per directory. Every sample opens a private archive,
-scans the matching replicas, rewrites all source files with new 4 KiB
+scans the matching replicas, rewrites all source files with new
 contents and advances their modification times by ten seconds. It reads
 both sides before timing to remove first-read variability. Unlike the
 OCaml storage suites, this warm workload does not request a device flush.
@@ -276,6 +277,41 @@ What the baseline shows:
 
 ## Results log
 
+### UNC file staging
+
+December 13, 2026, Windows 11. The [suffix prototype](#testing-suffixes-in-the-engine)
+would have reserved names that previously belonged to users. The production
+engine creates a folder with the original temporary name for an individual
+file on a UNC destination, then writes `payload.dat` inside. It holds the
+folder open through installation and removes it by handle. This adds folder
+operations to the cost of closing the file. The [architecture guide](ARCHITECTURE.md)
+describes when the ordinary file staging path still applies.
+
+The [paired measurements](bench/2026-12-13-unc.jsonl) used the same
+NVMe disk for source and destination. The destination was accessed
+directly or through the existing localhost share. The original engine
+is `82dc703` and the new engine is `4576235`. Both were uninstrumented.
+Run [the IPC benchmark](#individual-file-updates)
+with `--files 100 --reps 3`. Use `--workload new-files`, `--extension txt`
+or `--bytes-per-file 65536` individually for the extra rows. Each sample
+verified the plan, installed contents and clean rescan. Times below are
+medians in milliseconds for 100 actions. Each round reversed engine order.
+
+| Destination | Files | Compare, original → new | Sync, original → new | Sync time reduction |
+|---|---|---:|---:|---:|
+| NVMe | 4 KiB `.dat` updates | 39.6 → 45.9 | 305.1 → 287.8 | Overlap |
+| Loopback SMB | 4 KiB `.dat` updates | 101.0 → 111.3 | 2,698.8 → 2,068.5 | 23.4% |
+| Loopback SMB | 4 KiB `.dat` new files | 32.4 → 43.8 | 2,013.3 → 1,606.5 | 20.2% |
+| Loopback SMB | 4 KiB `.txt` updates | 119.7 → 104.7 | 2,599.2 → 2,182.6 | 16.0% |
+| Loopback SMB | 64 KiB `.dat` updates | 134.0 → 115.4 | 3,101.8 → 2,605.1 | 16.0% |
+
+For every loopback SMB workload, the slowest new Sync finished before
+the fastest original Sync. Compare ranges overlapped in every workload,
+as did NVMe Sync. In particular, the new-file Compare median rose by
+11.4 ms with high variability. The timing results cover warm transfers
+on this host. An independent SMB server, different share permissions
+and a physical network still need [verification](TESTING.md#unc-file-staging).
+
 ### Staging and installation costs
 
 On December 13, 2026 the [diagnostic engine](#timing-individual-operations)
@@ -378,9 +414,8 @@ Compare for new files rose from 32.4 to 39.2 ms, including a 198.4 ms
 sample. Repeat that comparison before drawing conclusions.
 
 These are warm, local loopback results on one Windows machine.
-Production still uses `.unison.tmp`. The [next tests](TESTING.md#next-regression)
-cover collisions, old staging entries and interrupted copies before any
-change to the naming rules.
+The [production implementation](#unc-file-staging) keeps the reserved
+`.unison.tmp` suffix and uses a `.dat` payload inside it.
 
 #### Two metadata experiments
 

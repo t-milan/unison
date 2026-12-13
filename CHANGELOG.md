@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- Windows can stage individual files in a protected temporary folder when copying to UNC shares. Sync took [16–23% less time](docs/BENCHMARKING.md#unc-file-staging) in four localhost SMB tests.
 - Windows Sync opens an ordinary replica root once for its type and identity during each transfer path check. This reduces repeated metadata requests when updating many files.
 - Sync rechecks Windows replica identity between operations. A drive letter reassigned during Sync could previously redirect a deletion into an unrelated folder. Recognized device and network I/O failures stop pending work. Reconnect the original storage and compare again.
 - Windows pairs preserve file and directory symlinks even with missing targets. Sync rejects substituted links and changed destinations under explicit `follow` rules.

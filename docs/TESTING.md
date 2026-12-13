@@ -198,30 +198,37 @@ Dune includes the mid-sync cases. The fault callbacks run in the test worker onl
 
 For hardware validation, use a dedicated removable volume and a separate test server with disposable replicas. Record filesystem, IDs and archive hashes. Repeat the copy and deletion scenarios across a safe eject and remount or a server disconnect. Test loss of the dedicated SMB connection with a transfer in progress. Check the surviving files, staging, locks, retry and next comparison. Record ID stability before changing [identity policy](adr/0014-windows-root-identity.md).
 
+### UNC file staging
+
+Run these opt-in checks with the same localhost share access as the drive tests.
+
+```powershell
+./test/windows_filesystem_tests.ps1 -Case 'storage-smb-staging-*' -LoopbackSmb
+opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
+```
+
+- Check that matching and foreign archive hashes, case variants, aged files, a tracked file and a directory resembling the [experimental suffix](BENCHMARKING.md#testing-suffixes-in-the-engine) stay visible and intact. Only expired staging under the current archive hash may be removed. Check long read-only names.
+- Lock the destination and inspect the pending payload inside the reserved folder. Retry after releasing the lock, then seed a partial file at the original staging path and retry again. Verify both replicas and a clean rescan.
+- Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
+- Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
+
 ## Last local verification · December 13, 2026
 
-Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Production source remains at `82dc703`. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) used a separate diagnostic build from `dc8f143`.
+Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. Production build `4576235` uses [protected staging folders](BENCHMARKING.md#unc-file-staging) for eligible UNC destinations. The [staging profile](BENCHMARKING.md#staging-and-installation-costs) used a separate diagnostic build from `dc8f143`.
 
 - Dune build, internal synchronization self-tests and watcher integration passed. The expanded suite passed 387 unit/property and 272 IPC checks. The Unicode 16 sweep matched the Python 3.14.8 reference on all 17 planes.
 - On December 12, both inherited link tests passed locally and over a private Windows socket. All five RPC-specific cases passed and both peers exited successfully. The production engine rejected `-selftest` with code 3. The new capability command was present only in the test executable.
 - On December 12, built stock Unison from the local `v2.54.0` tag. Both CLIs passed the 11 shared checks. Verified the expected dangling directory link difference with symlinks required. The updated hosted workflow and Linux runs remain unverified locally.
 - CTest passed all four targets with 15 JSON, 54 presenter, 26 headless view and 9 live engine checks. Both bundled executable hashes matched their Dune counterparts.
-- All 38 resilience cases passed, including the production CLI check and seven new [mid-sync storage cases](#drive-and-share-disconnects).
-- All 78 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
+- All 38 standard resilience cases passed, including the production CLI check and seven [mid-sync storage cases](#drive-and-share-disconnects). Five additional [UNC cases](#unc-file-staging) passed on localhost SMB.
+- All 82 Windows filesystem cases passed against the production engine with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. Physical remounts, remote SMB outages, real volume mount points and cloud placeholders remain unverified.
 - During the earlier directory identity work, a manual CLI trial seeded a disposable pair using the previous bundled engine. The new build rejected a missing root, loaded the previous format 25 pair after restoration and recorded IDs. The previous engine then refused the new feature without changing either archive. The new build rejected a replacement containing identical files and accepted the original on retry.
 - An earlier manual [named-profile connection check](MIGRATION.md#upgrading-a-remote-pair) over pipes returned 3 for the upstream greeting and 0 for the production server. With logging disabled, it left only the original profile in the state directory and the pending file uncopied.
 - The [individual update harness](../test/bench_updates.py) checked the exact reviewed paths, transfer count, file lists, contents and clean rescan for each sample on NVMe and loopback SMB. The rebuilt production engine passed two 51-action rounds each of existing updates, new files under existing parents and new directories. Windows CI runs one round of each with no timing threshold. A separate 2,000-file update check passed on December 12.
+- After the full run, limited the new staging path to profiles using default case handling or case-insensitive matching and no resource forks. Rebuilt the engine, reran the five UNC resilience cases and four staging filesystem cases, rebuilt the bundle and repeated CTest and both hash checks.
 - Outstanding verification includes Linux owner/group mapping, Windows-to-Linux SSH, manual desktop use, a clean machine bundle and new multi-device performance measurements.
 
 ## Next regression
-
-The [suffix prototype](BENCHMARKING.md#testing-suffixes-in-the-engine) changes one constant in an exported source tree. Keep it off real replicas. The same name pattern controls scanning, recovery and deletion of staging entries in [`Os`](../src/os.ml).
-
-1. Seed ordinary files and folders resembling the proposed names, including a file already tracked in an archive. Verify that a switch cannot silently hide, replace or expire user data. Test both fresh and 30-day-old entries, matching and foreign archive hashes, and case variants.
-2. Interrupt file and tree copies with the original suffix. Retry with the candidate, then interrupt the candidate and retry again. Check both replicas, staging cleanup, history and a clean rescan. Preserve exclusive creation, long names and session isolation. Include the peer over pipes.
-3. Repeat alternating uninstrumented runs with several file sizes on NVMe and an independent SMB server. Include existing and new files. Check Compare and Sync separately.
-
-### Destination rechecks
 
 The [staging profile](BENCHMARKING.md#staging-and-installation-costs) put the destination recheck at 5.52 ms per update and 1.62 ms per new file on loopback SMB. Split the `check-dest` counter in [`Update.checkNoUpdates`](../src/update.ml) into root validation, metadata lookup and content verification. Compare existing and new files on NVMe and SMB with the same 4 KiB workload.
 
