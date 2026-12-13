@@ -15,6 +15,9 @@ val init : bool -> bool -> string -> unit
 (* Close the cache file and clear the in-memory cache *)
 val finish : unit -> unit
 
+(* Only read ahead for new files with no cached or pseudo fingerprint. *)
+val canPrefetch : Path.local -> bool
+
 (* Get the fingerprint of a file, possibly from the cache *)
 val fingerprint :
   ?newfile:bool ->

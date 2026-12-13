@@ -1685,6 +1685,28 @@ let openEachFile =
       shares, links and file systems without this listing always open each \
       file.")
 
+let parallelHash =
+  Prefs.createBoolWithDefault "parallelhash" ~local:true
+    ~category:(`Advanced `Syncprocess)
+    "read small new files in parallel during Windows comparison \
+     (true/false/default)"
+    "Use up to four simultaneous reads for new files up to 1 MiB on local \
+     Windows volumes with directory metadata. With {\\tt default}, each \
+     replica gets parallel reads only if Windows reports that its volume has \
+     no seek penalty, as for an SSD. Hard drives, network and removable \
+     drives and unidentified devices are read one file at a time. On a cold \
+     USB hard drive, parallel reads made a first comparison 67% slower. \
+     {\\tt true} forces parallel reads and {\\tt false} disables them. \
+     Sync checks are always serial."
+
+(* Decided per replica, since a pair can join an SSD and a hard drive. *)
+let parallelReads fspath =
+  match Prefs.read parallelHash with
+  | `True -> true
+  | `False -> false
+  | `Default ->
+      System.windows_no_seek_penalty (System.extendedPath (Fspath.toString fspath))
+
 let immutable = Pred.create "immutable"
   ~category:(`Advanced `Sync)
   ("This preference specifies paths for directories whose \
@@ -1700,6 +1722,7 @@ let immutablenot = Pred.create "immutablenot"
 
 type scanInfo =
     { fastCheck : bool;
+      hashPool : Fingerprint.pool option;
       dirFastCheck : bool;
       dirStamp : Props.dirChangedStamp;
       rescanProps : bool;
@@ -2114,6 +2137,12 @@ let rec buildUpdateChildren
   let hasIgnoredChildren = ref false in
   let updates = ref [] in
   let children = ref archChi in
+  (* The only deferred case is a new regular file, which cannot update
+     [children]. Finish visits in enumeration order before processing
+     anything else, especially before descending into a subdirectory. *)
+  let pending = Queue.create () in
+  let finishOne () = (Queue.take pending) () in
+  let drain () = while not (Queue.is_empty pending) do finishOne () done in
   let handleChild nm archive status =
     let path' = Path.child path nm in
     if Globals.shouldIgnore path' then begin
@@ -2134,15 +2163,29 @@ let rec buildUpdateChildren
             end;
             archive
           end else begin
-            let (arch,uiChild) =
-              buildUpdateRecWithStats (childStats nm) archive fspath path' scanInfo in
-            if uiChild <> NoUpdates then
-              updates := (nm, uiChild) :: !updates;
-            match arch with
-              None      -> archive
-            | Some arch -> arch
+            let stats = childStats nm in
+            let visit read =
+              let (arch,uiChild) =
+                buildUpdateRecWithStats ?read stats archive fspath path' scanInfo in
+              if uiChild <> NoUpdates then updates := (nm, uiChild) :: !updates;
+              match arch with None -> archive | Some arch -> arch
+            in
+            match scanInfo.hashPool, archive, status, stats with
+            | Some pool, NoArchive, `Ok, Some st
+              when st.Unix.LargeFile.st_kind = Unix.S_REG &&
+                   st.st_size <= 1048576L &&
+                   st.st_mtime < Unix.gettimeofday () -. 2. &&
+                   not (Path.followLink path') && Fpcache.canPrefetch path' ->
+                if Queue.length pending >= 16 then finishOne ();
+                let read = Fingerprint.submit pool fspath path' in
+                Queue.add (fun () -> let a = visit (Some read) in assert (a = NoArchive)) pending;
+                NoArchive
+            | _ ->
+                drain ();
+                visit None
           end
       | (`Dup _ | `BadEnc | `BadName) as problem ->
+          drain ();
           updates := (nm, filenameError path nm problem) :: !updates;
           archive
     end
@@ -2179,6 +2222,7 @@ let rec buildUpdateChildren
        let arch = handleChild nm NoArchive st in
        assert (arch = NoArchive))
     !curChildren;
+  drain ();
   let newChiOpt = if !children == archChi then None else Some !children in
   (* The Recon module relies on the updates to be sorted *)
   (newChiOpt, List.rev !updates, emptied, !hasIgnoredChildren)
@@ -2186,8 +2230,9 @@ let rec buildUpdateChildren
 and buildUpdateRec archive currfspath path scanInfo =
   buildUpdateRecWithStats None archive currfspath path scanInfo
 
-and buildUpdateRecWithStats stats archive currfspath path scanInfo =
+and buildUpdateRecWithStats ?read stats archive currfspath path scanInfo =
   try
+    let data = Option.map (fun await -> await ()) read in
     debug (fun() ->
       Util.msg "buildUpdateRec: %s\n"
         (Fspath.toDebugString (Fspath.concat currfspath path)));
@@ -2215,9 +2260,14 @@ and buildUpdateRecWithStats stats archive currfspath path scanInfo =
         None,
         begin
           showStatusAddLength scanInfo info;
+          (* The listing predates the read. Reuse only the data digest.
+             Os.safeFingerprint still opens the file to recheck metadata
+             and retries with a fresh digest if anything changed. *)
+          let fp = Option.map (fun digest ->
+              Os.fullfingerprint_of_data digest currfspath path info.typ) data in
           let (desc, fp, stamp, ress) =
             Fpcache.fingerprint ~newfile:true
-              scanInfo.fastCheck currfspath path info None in
+              scanInfo.fastCheck currfspath path info fp in
           Xferhint.insertEntry currfspath path fp;
           Updates (File (desc, ContentsUpdated (fp, stamp, ress)),
                    oldInfoOf archive)
@@ -2715,7 +2765,7 @@ let findLocal wantWatcher fspath pathList subpaths :
 let t1 = Unix.gettimeofday () in
 *)
   let scanInfo =
-    { fastCheck = useFastChecking ();
+    { fastCheck = useFastChecking (); hashPool = None;
       (* Directory optimization is disabled under Windows,
          as Windows does not update directory modification times
          on FAT filesystems. *)
@@ -2784,8 +2834,7 @@ let t1 = Unix.gettimeofday () in
           Hashtbl.remove prevOpts scanInfo.archHash;
         List.map (fun p -> (p, Some PathTreeLeaf)) pathList
   in
-  let (archive, updates) =
-    Fun.protect ~finally:Fpcache.finish (fun () ->
+  let scan scanInfo =
       List.fold_left
         (fun (arch, upd) (path, pathTreeOpt) ->
            Abort.checkAll ();
@@ -2797,7 +2846,18 @@ let t1 = Unix.gettimeofday () in
                (arch', (localPath, ui, props) :: upd)
            | _ ->
                (arch, (archivePathLocal fspath path, NoUpdates, []) :: upd))
-        (archive, []) (List.rev paths))
+        (archive, []) (List.rev paths)
+  in
+  let (archive, updates) =
+    Fun.protect ~finally:Fpcache.finish (fun () ->
+        let parallel =
+          Sys.win32 && scanInfo.showStatus && scanInfo.listingStats &&
+          not (Prefs.read Osx.rsrc) && parallelReads fspath in
+        debug (fun () -> Util.msg "parallel reads %s for %s\n"
+                           (if parallel then "on" else "off") (Fspath.toDebugString fspath));
+        if parallel then
+          Fingerprint.with_pool (fun pool -> scan {scanInfo with hashPool = Some pool})
+        else scan scanInfo)
   in
 (*
 let t2 = Unix.gettimeofday () in
@@ -3335,7 +3395,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
   let archive = updateArchiveRec ui archive in
   (* ...and check that this is a good description of what's out in the world *)
   let scanInfo =
-    { fastCheck; dirFastCheck = false;
+    { fastCheck; dirFastCheck = false; hashPool = None;
       dirStamp = Props.changedDirStamp; rescanProps = true;
       archHash = "" (* Not used *); showStatus = false;
       listingStats = false } in

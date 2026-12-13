@@ -431,6 +431,7 @@ let parse_extra_profile_metadata name =
   let sync_times = ref true in
   let ignore_archives = ref false in
   let open_each_file = ref false in
+  let parallel_hash = ref "default" in
   let sync_mode = ref "two_way" in
   let min_size_val = ref 0L in
   let min_size_unit = ref "none" in
@@ -550,6 +551,10 @@ let parse_extra_profile_metadata name =
                     | "times" -> boolean sync_times
                     | "ignorearchives" -> boolean ignore_archives
                     | "openeachfile" -> boolean open_each_file
+                    | "parallelhash" -> (
+                        match String.lowercase_ascii v with
+                        | ("default" | "true" | "false") as m -> parallel_hash := m
+                        | _ -> unsupported ())
                     | _ -> unsupported ())
                | None -> unsupported ()
              end
@@ -569,6 +574,7 @@ let parse_extra_profile_metadata name =
     !sync_times,
     !ignore_archives,
     !open_each_file,
+    !parallel_hash,
     !sync_mode,
     !min_size_val,
     !min_size_unit,
@@ -587,6 +593,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
         sync_times,
         ignore_archives,
         open_each_file,
+        parallel_hash,
         sync_mode,
         min_size_val,
         min_size_unit,
@@ -624,6 +631,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("open_each_file", Json.bool open_each_file);
+      ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
       ("min_size_unit", Json.string min_size_unit);
@@ -1035,6 +1043,11 @@ let handle_save_profile params =
   let sync_times = opt_bool params "sync_times" true in
   let ignore_archives = opt_bool params "ignore_archives" false in
   let open_each_file = opt_bool params "open_each_file" false in
+  let parallel_hash =
+    match opt_string params "parallel_hash" with
+    | Some (("default" | "true" | "false") as m) -> m
+    | _ -> "default"
+  in
   let sync_mode =
     match opt_string params "sync_mode" with
     | Some (("two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right") as m) -> m
@@ -1098,7 +1111,8 @@ let handle_save_profile params =
       if auto_pref then output_string ch "auto = true\n";
       Printf.fprintf ch "times = %b\n" sync_times;
       if ignore_archives then output_string ch "ignorearchives = true\n";
-      if open_each_file then output_string ch "openeachfile = true\n");
+      if open_each_file then output_string ch "openeachfile = true\n";
+      if parallel_hash <> "default" then Printf.fprintf ch "parallelhash = %s\n" parallel_hash);
   let pairs_json =
     List.map
       (fun (l, r) ->
@@ -1121,6 +1135,7 @@ let handle_save_profile params =
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("open_each_file", Json.bool open_each_file);
+      ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
       ("min_size_unit", Json.string min_size_unit);

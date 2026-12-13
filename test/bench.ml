@@ -13,7 +13,7 @@
                        (e.g. SSD -> USB HDD). Repeatable.
      --reps N          Repetitions per measurement (default 3).
      --cache MODE      warm | cold | both (default both).
-     --suites LIST     Comma-separated: micro,hash,small,large (default all).
+     --suites LIST     Default micro,hash,small,large. Also accepts workers.
      --scale F         Multiply fixture sizes by F (default 1.0: 2,000 small
                        files, 4 x 16 MiB, 64 MiB hash file).
      --out FILE        Append results as JSON lines to FILE.
@@ -420,6 +420,50 @@ let bench_hash t caches reps =
     caches;
   fixture_done dir
 
+(* Isolate file opening and hashing from mutable scan state. Each domain
+   owns a contiguous range. Include startup and joins in the timing. *)
+let bench_workers t caches reps =
+  let dir, needs_build = fixture_dir t "workers" in
+  let n = scaled 4000 in
+  let paths = Array.init n (fun i ->
+      let name = Printf.sprintf "file_%06d.dat" i in
+      if needs_build then write_file (Filename.concat dir name) 32 i ~mtime:fixture_time;
+      Path.fromString name) in
+  if needs_build then fixture_built dir;
+  let root = Fspath.canonize (Some dir) in
+  let hash workers =
+    let results = Array.make n Fingerprint.dummy in
+    let run k =
+      for i = k * n / workers to (k + 1) * n / workers - 1 do
+        results.(i) <- Fingerprint.file root paths.(i)
+      done
+    in
+    let rec fork k =
+      if k = 0 then run 0 else
+        let worker = Domain.spawn (fun () -> run k) in
+        Fun.protect ~finally:(fun () -> Domain.join worker) (fun () -> fork (k - 1))
+    in
+    fork (workers - 1);
+    results
+  in
+  let reference = hash 1 in
+  List.iter (fun cache ->
+      let ph = Phases.create () in
+      for rep = 1 to reps do
+        let order = match rep mod 3 with 1 -> [1; 2; 4] | 2 -> [2; 4; 1] | _ -> [4; 1; 2] in
+        List.iter (fun workers ->
+            settle cache [dir];
+            let results, dt = time_it (fun () -> hash workers) in
+            if results <> reference then failwith "fingerprints changed";
+            Phases.add ph (Printf.sprintf "%d-domains-%dx32B" workers n) dt
+              ~extra:[("files/s", Json.Float (float n /. dt))])
+          order
+      done;
+      Phases.report ph ~target:t.name ~media:t.media ~cache_mode:(cache_name cache)
+        ~suite:"workers")
+    caches;
+  fixture_done dir
+
 (* An end-to-end scenario: build a source tree once, then for each
    repetition sync it into a fresh destination (initial compare + sync),
    re-compare with no changes, modify some files and sync again. *)
@@ -693,6 +737,7 @@ let () =
     (fun t ->
       Printf.printf "\n== %s  [%s] ==\n%!" t.name t.media;
       if List.mem "hash" suites && t.src_root = t.dst_root then bench_hash t caches reps;
+      if List.mem "workers" suites && t.src_root = t.dst_root then bench_workers t caches reps;
       if List.mem "small" suites then bench_scenario t caches reps (small_scenario ());
       if List.mem "large" suites then bench_scenario t caches reps (large_scenario ()))
     targets

@@ -213,7 +213,27 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
-## Last local verification · December 13, 2026
+## Last local verification · December 14, 2026
+
+### Automatic parallel reads on SSDs
+
+Same working tree, with `parallelhash` changed to true/false/default and per-root SSD detection. Built with Dune and Release CMake. The bundled engine and watcher matched their Dune builds (SHA-256 prefixes `4be50404` and `63c3d48c`). Full forced Dune tests passed, including 408 unit checks and 322 [IPC checks](../test/ipc_tests.ml). All five CTest targets passed, including 93 presenter, 47 view and 15 live C++ engine checks.
+
+- A standalone probe queried `StorageDeviceSeekPenaltyProperty` without elevation on each volume and on the physical disk behind it. Both agreed: no seek penalty for the C: NVMe drive (bus type NVMe), a seek penalty for the D: SATA HDD and the E: USB HDD (WD Elements, bus type USB). An extended `\\?\C:\` path resolved to the same volume. A UNC path reported a remote drive and no volume name.
+- Unit checks cover a missing drive and a missing network share, which must give false without raising, and a query on the working directory. The IPC test compares the mixed fixture with `parallelhash = false`, `true` and `default` and requires identical results. It saves `parallel_hash = "false"`, checks that the profile file contains `parallelhash = false` and that `list_profiles` reports it.
+- The presenter test checks that the automatic default sends no `parallelhash` preference and that turning it off sends `parallelhash = false` and survives auto-save. The view test checks that the checkbox starts checked, keeps an unchecked choice while **Check each file directly** disables it, and that Apply saves Off. The live C++ client saves and reloads a profile with parallel reads off.
+- [Benchmarks](BENCHMARKING.md#automatic-detection) confirmed the decision on real drives. Automatic timed like forced reads on NVMe and like serial reads on both HDDs.
+- USB SSDs, SD card readers, Storage Spaces, BitLocker volumes and a desktop walkthrough remain unverified for this change.
+
+### Parallel reads during Compare
+
+Windows working tree based on `de3f9a7`, with the progress changes below. Built with Dune and Release CMake. The bundled engine and watcher matched their Dune builds (SHA-256 prefixes `42610186` and `284bc8ad`). Full forced Dune tests passed, including 405 unit checks and 318 [IPC checks](../test/ipc_tests.ml). All five CTest targets passed, including 92 presenter, 47 view and 15 live C++ engine checks.
+
+- The [unit test](../test/unit_tests.ml) `test_parallel_hash` checks that a worker read failure reaches the caller as a file error, that worker digests match serial ones, that a change after the read forces a new hash even with a restored modification time, and that an exception with 16 outstanding reads still joins the pool.
+- The IPC test compares the same mixed fixture serially and in parallel: 70 names with equal, different and one-sided files, a nested folder and an ignored file. The scan results, order and summaries were identical.
+- The live C++ client saves and reloads `parallelhash = true` and compares with it. The presenter and view tests cover the default, saving, the profile preference, the checkbox and its disabled state when **Check each file directly** is on. The view test checked the disabled state before processing the clicks. It now processes them first.
+- [Benchmarks](BENCHMARKING.md#parallel-reads-during-compare) cover warm NVMe, SATA HDD and USB HDD replicas. Cold HDD reads, network or removable media with a slow first read, cancellation during a blocking read and a desktop walkthrough with the setting on remain unverified.
+- The first elevated `bench_compare.py --cache cold` run failed before purging the cache. It passed the privilege structure where a LUID was expected, with 8-byte instead of 4-byte packing. After the fix the structures match `winnt.h` (12 and 16 bytes, privileges at offset 4). A non-elevated call now reports that elevation is needed. An elevated USB HDD run then purged before every repetition without error. Cold runs were slower than warm ones (686 against 499 ms first, 110 against 63 ms unchanged), which shows the purge took effect. It does not clear the drive's own cache.
 
 ### Comparison and transfer progress
 
@@ -221,6 +241,7 @@ Windows working tree based on `de3f9a7`. Built with Dune and Release CMake. The 
 
 - All five CTest targets passed. The [live C++ client](../gui/tests/EngineProcess_test.cpp) passed 13 checks including scan phases, both replicas, counts resetting on rescan and transfer path. The [presenter](../gui/tests/SyncPresenter_test.cpp) passed 89 checks including revised pair weights, late events and cancellation between pairs. The [offscreen view](../gui/tests/VeloSyncView_test.cpp) passed 44 checks including clock ticks without IPC, a long path and timer shutdown. The separate 100,000-row review and 201-file dense comparison smoke test also passed.
 - A live check used the bundled engine with 800 disposable 1 KiB files and isolated state. Sent `abort` on a nonzero scan count and again during transfer after rescanning. Both Windows advisory locks could be acquired after each cancellation and after close. Both were held during review. In that run 17 files transferred before cancellation and 783 on retry. All contents matched and the next scan was clean. The `lk*` files remain on disk by design.
+- The [worker measurements](BENCHMARKING.md#parallel-file-fingerprinting) cover warm NVMe reads. Cold drives, full comparisons with workers, a manual desktop walkthrough and cancellation during a blocking device call remain unverified.
 
 ### Blank default profile
 

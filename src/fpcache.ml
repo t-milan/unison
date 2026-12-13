@@ -338,6 +338,11 @@ let fastercheckUNSAFE =
        ^ "that this flag be set only for the initial run of Unison, so that new archives "
        ^ "can be created quickly, and then turned off for normal use.")
 
+(* Leave even potentially stale cache entries to the normal lookup. *)
+let canPrefetch path =
+  not (Prefs.read fastercheckUNSAFE) &&
+  not (PathTbl.mem (State.current ()).tbl (Path.toString path))
+
 let fingerprint ?(newfile=false) fastCheck currfspath path info optFp =
   let res =
     try

@@ -919,6 +919,51 @@ let test_session_callbacks () =
     Context.with_context b report;
     check "reset drops peer forwarders" (!seen = ["warning"; "message"]))
 
+let test_parallel_hash () =
+  with_temp_dir "unison_hash_pool" (fun dir ->
+    let root = Fspath.canonize (Some dir) in
+    let path = Path.fromString "test.dat" in
+    let write text =
+      let name = Filename.concat dir "test.dat" in
+      let oc = open_out_bin name in
+      output_string oc text;
+      close_out oc;
+      Unix.utimes name 1700000000. 1700000000.
+    in
+    write "before";
+    let info = Fileinfo.get true root path in
+    let original = Fingerprint.file root path in
+    Fingerprint.with_pool (fun pool ->
+      let missing = Fingerprint.submit pool root (Path.fromString "missing") in
+      let reads = Array.init 15 (fun _ -> Fingerprint.submit pool root path) in
+      check_raises "worker read failure reaches the caller as a file error"
+        (function Util.Transient s -> Util.findsubstring "missing" s <> None | _ -> false) missing;
+      let digests = Array.map (fun read -> read ()) reads in
+      check "workers return the serial digest after a read failure"
+        (Array.for_all (Fingerprint.equal original) digests);
+      let stale = Os.fullfingerprint_of_data digests.(0) root path info.typ in
+      write "edited after the read";
+      let _, fresh, _, _ = Fpcache.fingerprint ~newfile:true false root path info (Some stale) in
+      check "post-read metadata change forces a new hash even with restored time"
+        (not (Os.fullfingerprintEqual stale fresh) &&
+         Os.fullfingerprintEqual fresh (Os.fingerprint root path `FILE)));
+    check_raises "scan exception with outstanding reads survives pool cleanup"
+      (function Exit -> true | _ -> false)
+      (fun () -> Fingerprint.with_pool (fun pool ->
+         let _pending = Array.init 16 (fun _ -> Fingerprint.submit pool root path) in
+         raise Exit));
+    Unix.unlink (Filename.concat dir "test.dat"));
+  if Sys.win32 then begin
+    (* Unknown storage must read as a hard disk, never as an error. *)
+    let no_penalty p = System.windows_no_seek_penalty (System.extendedPath p) in
+    check "seek penalty query treats a missing path as a hard disk"
+      (not (no_penalty "Q:\\unison-missing\\folder") || Sys.file_exists "Q:\\");
+    check "seek penalty query treats a network path as a hard disk"
+      (not (no_penalty "\\\\localhost\\unison-missing-share\\folder"));
+    check "seek penalty query answers for a local folder"
+      (ignore (no_penalty (Sys.getcwd ())); true)
+  end
+
 let test_context_and_domains () =
   test_session_callbacks ();
   (* 9a. Single-domain isolation between two independent Context.t sessions *)
@@ -1321,6 +1366,7 @@ let () =
   test_lock_fsync_fpcache ();
   test_json ();
   test_context_and_domains ();
+  test_parallel_hash ();
   test_set_times_perm ();
   test_list_directory ();
   test_directory_stats ();

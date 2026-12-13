@@ -226,6 +226,26 @@ inline std::string normalizeFilterRule(const std::string& raw) {
     return "Name " + norm;
 }
 
+// The engine's parallelhash preference. Automatic reads several new files
+// at once only on replicas whose drive reports no seek penalty, i.e. SSDs.
+// Forced is CLI-only. The desktop keeps it but offers Automatic and Off.
+enum class ParallelReads { Automatic, Off, Forced };
+
+inline std::string parallelReadsToString(ParallelReads p) {
+    switch (p) {
+    case ParallelReads::Off:    return "false";
+    case ParallelReads::Forced: return "true";
+    case ParallelReads::Automatic:
+    default:                    return "default";
+    }
+}
+
+inline ParallelReads parallelReadsFromString(const std::string& s) {
+    if (s == "false") return ParallelReads::Off;
+    if (s == "true") return ParallelReads::Forced;
+    return ParallelReads::Automatic;
+}
+
 struct ScanFilterParams {
     std::optional<int64_t> minSizeBytes;
     std::optional<int64_t> maxSizeBytes;
@@ -240,6 +260,7 @@ struct SyncSettings {
     bool syncTimes         = true;
     bool ignoreArchives    = false;
     bool openEachFile      = false;
+    ParallelReads parallelReads = ParallelReads::Automatic;
     std::vector<std::string> ignorePatterns;
     std::vector<std::string> includePatterns;
     int64_t minSizeValue      = 0;

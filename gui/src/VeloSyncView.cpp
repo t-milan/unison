@@ -388,7 +388,7 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                 <Grid rows="auto,auto,auto,*" padding="10" rowspacing="10">
                     <!-- Card 1: Mode & Archive -->
                     <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
-                        <Grid rows="auto,auto,auto,auto,auto" rowspacing="8">
+                        <Grid rows="auto,auto,auto,auto,auto,auto" rowspacing="6">
                             <Grid row="0" columns="*,auto" columnspacing="6">
                                 <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
                                 <InfoBadge id="infoSyncMode" column="1" valign="center" />
@@ -410,6 +410,12 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                                           text="Check each file directly when comparing (slower)"
                                           checked="false" valign="center" />
                                 <InfoBadge id="infoOpenEachFile" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="5" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkParallelHash" column="0"
+                                          text="Read new files in parallel on SSDs during Compare"
+                                          checked="true" valign="center" />
+                                <InfoBadge id="infoParallelHash" column="1" valign="center" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -1701,6 +1707,8 @@ void VeloSyncView::updateModeIndicators() {
         if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
         if (settings_.openEachFile) txt += "  |  Each file checked";
+        else if (settings_.parallelReads == ParallelReads::Off) txt += "  |  No parallel reads";
+        else if (settings_.parallelReads == ParallelReads::Forced) txt += "  |  Parallel reads forced";
         if (settings_.hasSizeFilter()) txt += "  |  Size filter";
         if (settings_.hasTimeFilter()) txt += "  |  Time filter";
         lblModeBadge_->setText(txt);
@@ -2580,7 +2588,7 @@ void VeloSyncView::openSettingsDialog() { openUnifiedSettingsDialog(1); }
 
 void VeloSyncView::openFilterDialog() { openUnifiedSettingsDialog(0); }
 
-void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
+velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     velo::Window& dlg = window_.openDialog(kSettingsDialogMarkup);
     if (auto* tabs = dlg.getById<velo::TabControl>("settingsTabs")) {
         tabs->setSelectedIndex(std::clamp(initialTab, 0, std::max(0, tabs->tabCount() - 1)));
@@ -2650,6 +2658,16 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "Windows can leave a listing out of date in two cases: a file with several hard links that was changed through another name, "
         "and a file that a program is still writing. Turn this on if your folders contain hard-linked files that change. "
         "Files are always checked again before Sync replaces them.");
+
+    wireInfo(
+        "infoParallelHash",
+        "Compare reads up to four new files of up to 1 MiB at a time from folders on SSDs. "
+        "This made a first comparison of freshly copied files about four times as fast.\n\n"
+        "Each folder is checked separately. Hard drives, network shares, removable drives and drives that "
+        "Windows cannot identify are read one file at a time, because parallel reads made a hard drive "
+        "about 67% slower.\n\n"
+        "Turn this off if Compare uses too much CPU or Windows misreports a drive. "
+        "Checking each file directly takes priority. Sync still checks files before replacing them.");
 
     wireInfo(
         "infoBigDel",
@@ -3015,6 +3033,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     auto* chkSyncTimes      = dlg.getById<velo::CheckBox>("chkSyncTimes");
     auto* chkIgnoreArch     = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
     auto* chkOpenEachFile   = dlg.getById<velo::CheckBox>("chkOpenEachFile");
+    auto* chkParallelHash   = dlg.getById<velo::CheckBox>("chkParallelHash");
     auto* chkBigDel         = dlg.getById<velo::CheckBox>("chkBigDel");
     auto* chkMerge          = dlg.getById<velo::CheckBox>("chkConfirmMerge");
     auto* chkAuto           = dlg.getById<velo::CheckBox>("chkAutoAccept");
@@ -3045,6 +3064,15 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
     if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
     if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
+    if (chkParallelHash) {
+        chkParallelHash->setChecked(settings_.parallelReads != ParallelReads::Off);
+        if (chkOpenEachFile) {
+            chkOpenEachFile->onChanged = [chkOpenEachFile, chkParallelHash]() {
+                chkParallelHash->setEnabled(!chkOpenEachFile->isChecked());
+            };
+            chkOpenEachFile->onChanged();
+        }
+    }
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
     if (chkMerge) chkMerge->setChecked(settings_.confirmMerge);
     if (chkAuto) chkAuto->setChecked(settings_.autoAccept);
@@ -3062,7 +3090,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
         btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkOpenEachFile, chkBigDel,
-                          chkMerge, chkAuto, txtNewExcl, txtNewIncl]() {
+                          chkParallelHash, chkMerge, chkAuto, txtNewExcl, txtNewIncl]() {
             // If user typed a rule without clicking Add, capture it automatically so nothing is lost
             if (txtNewExcl && !txtNewExcl->getText().empty()) {
                 std::string pat = normalizeFilterRule(txtNewExcl->getText());
@@ -3092,6 +3120,12 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
             next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
             next.openEachFile      = chkOpenEachFile ? chkOpenEachFile->isChecked() : false;
+            // Unchecking turns parallel reads off. Checking keeps a forced
+            // CLI setting and otherwise restores automatic detection.
+            if (chkParallelHash && !chkParallelHash->isChecked())
+                next.parallelReads = ParallelReads::Off;
+            else if (next.parallelReads == ParallelReads::Off)
+                next.parallelReads = ParallelReads::Automatic;
             next.confirmBigDeletes = chkBigDel ? chkBigDel->isChecked() : true;
             next.confirmMerge      = chkMerge ? chkMerge->isChecked() : false;
             next.autoAccept        = chkAuto ? chkAuto->isChecked() : false;
@@ -3107,6 +3141,7 @@ void VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
             if (onSettingsChanged) onSettingsChanged(next);
         };
     }
+    return dlg;
 }
 
 void VeloSyncView::showConfirmPrompt(int promptId, const std::string& title, const std::string& message,

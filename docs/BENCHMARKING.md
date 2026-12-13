@@ -20,7 +20,7 @@ opam exec -- dune exec test/bench.exe -- --compare base.jsonl new.jsonl
 | `--pair SRC DST` | Sync from a replica on `SRC` to one on `DST`, e.g. SSD to USB disk. |
 | `--reps N` | Repetitions per measurement (default 3). |
 | `--cache warm\|cold\|both` | Cache state before each timed phase (default both). |
-| `--suites LIST` | Any of `micro,hash,small,large` (default all). |
+| `--suites LIST` | Defaults to `micro,hash,small,large`. Request `workers` explicitly for the parallel fingerprint test. |
 | `--scale F` | Multiply fixture sizes by `F`. |
 | `--out FILE` | Append one JSON line per measurement. |
 | `--label TEXT` | Free-form label stored with each result. |
@@ -38,6 +38,7 @@ normal Windows user.
   `Umarshal` serialization of 40,000 nodes, and rsync checksum arrays.
 - **hash**: `Fingerprint.file` on one 64 MiB file and on 500 4 KiB files,
   read from the volume.
+- **workers**: [parallel file fingerprinting](#parallel-file-fingerprinting) on 4,000 small files per `--dir` target.
 - **small**: 2,000 4 KiB files in 40 directories. Per-file overhead and
   metadata cost dominate.
 - **large**: four 16 MiB files. Copy and hash throughput dominate.
@@ -168,7 +169,14 @@ python -B test/bench_compare.py --pair C:\test C:\test --target NVMe `
 ```
 
 The harness writes 32-byte files, 100 per folder, to identical disposable
-trees under each `--pair` directory. Each build gets its own isolated
+trees under each `--pair` directory. NTFS keeps files this small inside their
+MFT records, so reading them costs no separate seek. Use `--file-size BYTES`
+(up to 64 MiB) to place file data outside the MFT. Rows record `file_size`, and
+the summary shows sizes other than 32 bytes in the Files column.
+`--parallel-hash LABEL MODE` sets parallel reads for one build: `on` forces
+them, `off` disables them and `auto`, the default, sends no preference so the
+engine detects SSDs. Rows record the mode as `parallel_hash`. Use `auto` for
+engines that predate `parallelhash`. Each build gets its own isolated
 `UNISON` directory. Nothing is synchronized. The phases run in this order:
 
 | Phase | Replicas |
@@ -380,6 +388,160 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Parallel file fingerprinting
+
+On December 13, 2026, two six-round trials ran on the Windows CT1000P1SSD8
+NVMe drive with warm NTFS data. Both used the working tree based on
+`de3f9a7`. The repeat used the rebuilt benchmark (SHA-256 prefix
+`fca51614`). [Samples](bench/2026-12-13-workers.jsonl) list the first
+trial followed by the repeat. The target path is abbreviated to NVMe.
+
+```powershell
+opam exec -- dune exec test/bench.exe -- --dir C:\test --suites workers --cache warm --reps 6 --out workers.jsonl
+```
+
+Each [trial](../test/bench.ml) creates 4,000 files of 32 bytes and
+computes a serial reference. Workers each take a contiguous range and
+call the engine's [Fingerprint.file](../src/fingerprint.ml). The timing
+includes worker creation, file opens, reads, BLAKE3, closes and joins.
+The order rotates each round. Every timed pass matched every reference
+fingerprint. The table uses median milliseconds [minimum, maximum].
+
+| Workers including the caller | First trial | Repeat |
+|---:|---:|---:|
+| 1 | 282.8 [269.8, 311.1] | 246.1 [237.6, 273.5] |
+| 2 | 158.7 [140.6, 205.3] | 136.0 [131.4, 146.7] |
+| 4 | 102.2 [94.8, 118.0] | 92.9 [89.9, 94.5] |
+
+Four workers processed these files 2.65–2.77 times as fast as one.
+This measures one component of first comparisons. Unchanged files with
+reusable fingerprints avoid this work. The test excludes traversal,
+cache and archive management, reconciliation, JSON and transfer safety
+checks. It provides no timing for parallel copies or cold disks.
+
+### Parallel reads during Compare
+
+December 13, 2026, on the [reference machine](#reference-machine), not elevated,
+with Microsoft Defender real-time protection on. The working tree is based on
+`de3f9a7` (engine SHA-256 `42610186`, client `d2a57889`). `serial` and
+`parallel` run the same engine. `parallel` set `parallelhash = true`. The command
+below uses the current harness syntax, which names a mode for each build:
+`on`, `off` or `auto`, the default, which sends no preference. `baseline` is the engine before this change (`2ea2326b`),
+measured on NVMe only. Each target ran `--reps 3` without `--dense`, with both
+replicas on the same drive.
+The [raw records](bench/2026-12-13-parallel-compare-final.jsonl) are from this
+engine. An [earlier run](bench/2026-12-13-parallel-compare.jsonl) of a
+preliminary build (`a2cdfdf4`) gave the same picture.
+
+```powershell
+python -B test/bench_compare.py --pair C:\test C:\test --target NVMe `
+    --build serial gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --build parallel gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --build baseline gui/build/bin/unison_compare_bench.exe C:\bench\2ea2326b.exe `
+    --parallel-hash serial off --parallel-hash parallel on --files 10000 --reps 3 --out nvme.jsonl
+```
+
+Warm medians in milliseconds [minimum, maximum]:
+
+| Phase | Target, files per side | Serial | Parallel | Change |
+|---|---|---:|---:|---:|
+| First comparison | NVMe, 10,000 | 2,813.8 [2,702.8, 2,929.0] | 1,911.7 [1,780.9, 1,948.3] | −32% |
+| First comparison | SATA HDD, 1,500 | 378.0 [361.5, 390.0] | 300.8 [283.4, 309.6] | −20% |
+| First comparison | USB HDD, 1,500 | 498.8 [438.4, 643.4] | 284.2 [266.3, 331.0] | −43% |
+| Unchanged | NVMe, 10,000 | 224.0 [223.7, 245.2] | 223.7 [223.4, 231.1] | none |
+| 1% changed | NVMe, 10,000 | 277.1 [235.5, 307.1] | 235.7 [230.0, 244.9] | noise |
+
+- **Only first comparisons gain.** The engine reads ahead only for new files
+  without a cached fingerprint. Unchanged and 1% changed runs on all three
+  drives stayed within a 16 ms timer tick of serial.
+- **Parallel reads cost CPU.** On NVMe, engine CPU time rose from 2.6 s to
+  3.8 s for a 0.9 s shorter comparison. Peak engine memory rose by about
+  1.5 MiB.
+- **The default path did not regress.** With the setting off, the new engine
+  matched `baseline` within run-to-run variation (2,814 against 2,741 ms
+  first, 224 against 231 ms unchanged).
+- **Hard drive results are from cache.** The 1,500 files per side fit in the
+  file cache, so the HDD rows measure CPU overlap, not seeks. Fresh rows only
+  exist for the first build of each run and are not comparable. Cold HDD reads
+  need an elevated `--cache cold` run, which has not been done. That is the
+  case where four concurrent reads could cost more seeks than they save, so
+  hard drives must not get parallel reads.
+
+An elevated `--cache cold` run on the USB HDD followed with the same engine and
+client ([records](bench/2026-12-13-parallel-compare-cold-usb.jsonl)). Cold
+medians in milliseconds:
+
+| Phase | Serial | Parallel | Change |
+|---|---:|---:|---:|
+| First comparison | 686.0 [656.9, 693.0] | 361.5 [346.2, 532.1] | −47% |
+| Unchanged | 109.8 [93.3, 110.0] | 109.9 [93.3, 110.3] | none |
+| 1% changed | 109.2 [97.2, 110.6] | 96.1 [95.2, 110.1] | noise |
+
+This shows no regression from parallel reads on a cold USB HDD, but it does
+not show that seeks are safe. NTFS stores files this small (32 bytes) inside
+their MFT records. Reading them needs no separate seek, and the cold serial
+first comparison cost only about 0.2 ms per file.
+
+The repeat used `--file-size 262144`, 750 MiB across both replicas, so each
+read is a separate extent and the data exceeds a typical drive cache
+([records](bench/2026-12-13-parallel-compare-cold-usb-256k.jsonl), client
+`74e11c25`, same engine). Cold medians in milliseconds:
+
+| Phase | Serial | Parallel | Change |
+|---|---:|---:|---:|
+| First comparison | 23,969.3 [23,877.4, 23,998.1] | 39,964.0 [39,936.3, 40,252.5] | +67% |
+| Unchanged | 78.5 [77.7, 937.5] | 79.4 [77.4, 95.0] | none |
+| 1% changed | 204.5 [155.6, 347.6] | 218.5 [94.7, 374.7] | noise |
+
+- **Parallel reads slow a hard drive down when file data needs seeks.**
+  Serial reading averaged about 31 MB/s. Four concurrent readers made the head
+  move between files and averaged about 19 MB/s. The three runs in each mode
+  were within 1.3% of each other.
+- **CPU is not the limit.** Engine CPU time was 1.4 s serial and 1.6 s
+  parallel against 24–40 s elapsed.
+- **Keep `parallelhash` off for hard drives.** The 47% gain with 32-byte
+  files and the warm HDD gains above come from overlapping CPU work and do
+  not carry over to real data on a cold disk. The SATA HDD has not been
+  measured this way. It is expected to behave similarly.
+
+#### Freshly written files on NVMe
+
+December 14, 2026, same engine (`42610186`), client `74e11c25`. Each
+invocation ran one build, so each got its own fresh first read of newly
+written files. Two rounds alternated the order
+([records](bench/2026-12-14-parallel-compare-fresh-nvme.jsonl)). 10,000 files
+of 32 bytes per side:
+
+| Fresh first comparison | Round 1 | Round 2 |
+|---|---:|---:|
+| Serial | 89,326 ms | 89,609 ms |
+| Parallel | 22,701 ms | 22,353 ms |
+
+Parallel reads were four times as fast. Engine CPU time was about 7.5 s in
+both modes, so the engine mostly waited. Microsoft Defender's on-access scan
+of new files is the likely cause, and four concurrent opens let four scans
+overlap. Defender stayed on, so this is not isolated. An engine test run
+overlapped the last serial sample, which matched the first within 0.3%.
+
+#### Automatic detection
+
+December 14, 2026, with `parallelhash` defaulting to automatic (engine
+`4be50404`, client `98f26c7e`), not elevated. `off`, `auto` and `on` builds ran
+the same engine ([records](bench/2026-12-14-parallel-auto.jsonl)). Windows
+reported no seek penalty for the NVMe volume and a seek penalty for both
+HDDs. Warm first comparisons, medians in milliseconds:
+
+| Target, files per side | Off | Auto | On |
+|---|---:|---:|---:|
+| NVMe, 10,000 (3 runs) | 2,612.6 [2,610.7, 2,764.4] | 1,726.6 [1,692.8, 1,821.7] | 1,739.6 [1,733.7, 1,871.5] |
+| SATA HDD, 1,500 (5 runs) | 391.9 [373.9, 534.5] | 393.3 [360.7, 468.0] | 282.3 [279.0, 313.9] |
+| USB HDD, 1,500 (5 runs) | 435.3 [376.9, 500.7] | 407.0 [390.0, 422.0] | 297.8 [295.4, 313.5] |
+
+Automatic matched forced parallel reads on NVMe and serial reads on both
+HDDs. Forced reads were faster on the HDDs here only because these small
+warm files need no seeks. Unchanged comparisons were within 16 ms across all
+modes.
 
 ### Desktop comparison baseline at 10,000 and 100,000 files
 

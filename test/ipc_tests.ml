@@ -552,6 +552,7 @@ let () =
                ("sync_times", Json.bool true);
                ("ignore_archives", Json.bool false);
                ("open_each_file", Json.bool true);
+               ("parallel_hash", Json.string "false");
                ("min_size_value", Json.int 10);
                ("min_size_unit", Json.string "kb");
                ("max_size_value", Json.int 50);
@@ -572,6 +573,10 @@ let () =
         (Json.member "sync_times" saved_multi = Some (Json.Bool true));
       check "save_profile preserved open_each_file"
         (Json.member "open_each_file" saved_multi = Some (Json.Bool true));
+      check "save_profile preserved parallel_hash"
+        (Json.member "parallel_hash" saved_multi = Some (Json.String "false")
+         && Util.findsubstring "parallelhash = false"
+              (read_text (Filename.concat unison_dir "multi.prf")) <> None);
       check "save_profile preserved ignorenot"
         (Json.member "ignorenot" saved_multi = Some (Json.Array [Json.String "Name keep.bak"]));
       check "save_profile preserved size and time span filters"
@@ -596,6 +601,7 @@ let () =
              && Json.member "time_span_kind" p = Some (Json.String "last_days")
              && Json.member "time_span_days" p = Some (Json.int 14)
              && Json.member "open_each_file" p = Some (Json.Bool true)
+             && Json.member "parallel_hash" p = Some (Json.String "false")
              && Json.member "gui_compatible" p = Some (Json.Bool true)
          | None -> false);
       ignore
@@ -963,6 +969,46 @@ let () =
       close_out_noerr other.oc;
       close_in_noerr other.ic;
       check "competing engine exits on EOF" (snd (Unix.waitpid [] other.pid) = Unix.WEXITED 0);
+
+      (* More than one read window, including an intervening directory,
+         ignored files and equal-size conflicts. Reuse the very same paths
+         and timestamps but ignore archives for each comparison. *)
+      let seed root side =
+        let put name text =
+          let file = Filename.concat root name in
+          write_text file text;
+          Unix.utimes file 1700000000. 1700000000.
+        in
+        Unix.mkdir (Filename.concat root "f025a") 0o700;
+        put "f025a/nested" side;
+        put "f025b.bak" side;
+        for i = 0 to 69 do
+          let name = Printf.sprintf "f%03d" i in
+          match i mod 4 with
+          | 0 -> put name name
+          | 1 -> put name (side ^ name)
+          | 2 when side = "L" -> put name name
+          | 3 when side = "R" -> put name name
+          | _ -> ()
+        done
+      in
+      seed empty_left "L";
+      seed empty_right "R";
+      let compare_with mode =
+        ignore (request "open_profile" ["root1", Json.string empty_left; "root2", Json.string empty_right;
+          "prefs", Json.Array (List.map Json.string
+            ["ignorearchives = true"; "ignore = Name *.bak"; "parallelhash = " ^ mode])]);
+        let result = request "scan" [] in
+        ignore (request "close_profile" []);
+        result
+      in
+      let serial = compare_with "false" in
+      let parallel = compare_with "true" in
+      check "parallel hashes preserve mixed results, order and summaries"
+        (serial = parallel && Json.member "equal_count" parallel = Some (Json.int 18));
+      (* Detection picks either path depending on the temporary drive. *)
+      check "automatic parallel reads preserve the same results"
+        (compare_with "default" = serial);
 
       (* 11. Close profile, delete profile, quit *)
       ignore

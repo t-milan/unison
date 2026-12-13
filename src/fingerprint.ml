@@ -36,15 +36,80 @@ let ispseudo f = String.length f <> Blake3.digest_length && Util.startswith f ps
 
 (* Assumes that (fspath, path) is a file and gives its ``digest '', that is  *)
 (* a short string of cryptographic quality representing it.                  *)
+let read_file f =
+  let fd = Fs.openfile f [Unix.O_RDONLY] 0 in
+  Fun.protect
+    ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+    (fun () -> Blake3.fd fd (-1L))
+
+let checked_read f read =
+  Util.convertUnixErrorsToTransient ("digesting " ^ Fspath.toPrintString f) read
+
 let file fspath path =
   let f = Fspath.concat fspath path in
-  Util.convertUnixErrorsToTransient
-    ("digesting " ^ Fspath.toPrintString f)
-    (fun () ->
-       let fd = Fs.openfile f [Unix.O_RDONLY] 0 in
-       Fun.protect
-         ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
-         (fun () -> Blake3.fd fd (-1L)))
+  checked_read f (fun () -> read_file f)
+
+(* Only raw file reads run on other domains. In particular error conversion
+   can log or stop a scan for a storage failure and belongs to the caller. *)
+type job = {
+  file : Fspath.t;
+  mutable result : (t, exn) result option;
+}
+
+type pool = {
+  lock : Mutex.t;
+  ready : Condition.t;
+  finished : Condition.t;
+  queue : job Queue.t;
+  mutable stopping : bool;
+  mutable workers : unit Domain.t list;
+}
+
+let rec work pool =
+  let job = Mutex.protect pool.lock (fun () ->
+      while Queue.is_empty pool.queue && not pool.stopping do
+        Condition.wait pool.ready pool.lock
+      done;
+      Queue.take_opt pool.queue)
+  in
+  match job with
+  | None -> ()
+  | Some job ->
+      let result = try Ok (read_file job.file) with e -> Error e in
+      Mutex.protect pool.lock (fun () ->
+          job.result <- Some result;
+          Condition.signal pool.finished);
+      work pool
+
+let with_pool f =
+  let pool = {
+    lock = Mutex.create (); ready = Condition.create (); finished = Condition.create ();
+    queue = Queue.create (); stopping = false; workers = [];
+  } in
+  Fun.protect (fun () -> f pool) ~finally:(fun () ->
+      Mutex.protect pool.lock (fun () ->
+          pool.stopping <- true;
+          Queue.clear pool.queue;
+          Condition.broadcast pool.ready);
+      List.iter Domain.join pool.workers)
+
+let submit pool fspath path =
+  (* No domains on unchanged scans. Keep them for the whole replica once
+     started, including across directory boundaries. *)
+  if pool.workers = [] then
+    for _ = 1 to min 4 (Domain.recommended_domain_count ()) do
+      let worker = Domain.spawn (fun () -> work pool) in
+      pool.workers <- worker :: pool.workers
+    done;
+  let job = { file = Fspath.concat fspath path; result = None } in
+  Mutex.protect pool.lock (fun () ->
+      Queue.add job pool.queue;
+      Condition.signal pool.ready);
+  fun () ->
+    checked_read job.file (fun () ->
+        Mutex.protect pool.lock (fun () ->
+            while job.result = None do Condition.wait pool.finished pool.lock done;
+            match Option.get job.result with Ok fp -> fp | Error e -> raise e))
 
 let maxLength = Uutil.Filesize.ofInt max_int
 let subfile path offset len =

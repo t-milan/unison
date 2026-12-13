@@ -543,7 +543,19 @@ int main() {
     // 11. Exclude via filter on an expanded directory sub-item uses exact child relPath & auto-saves active config
     view.onSelectConfig("work", false);
     if (view.pairs.size() > 1) view.onRemoveFolderPair(1);
+    check("parallel reads default to automatic", presenter.settings().parallelReads == ParallelReads::Automatic);
+    auto mentionsParallel = [&] {
+        return std::any_of(engine.lastOpenPrefs.begin(), engine.lastOpenPrefs.end(),
+                           [](const std::string& p) { return p.rfind("parallelhash", 0) == 0; });
+    };
     view.onCompare();
+    check("automatic parallel reads leave the engine default", !mentionsParallel());
+    auto serial = presenter.settings();
+    serial.parallelReads = ParallelReads::Off;
+    view.onSettingsChanged(serial);
+    view.onCompare();
+    check("Compare can disable parallel reads", std::find(engine.lastOpenPrefs.begin(), engine.lastOpenPrefs.end(),
+          "parallelhash = false") != engine.lastOpenPrefs.end());
     int prevSaves = engine.saveCalls;
     size_t subRow = 0;
     for (size_t r = 0; r < view.rows.size(); ++r) {
@@ -556,6 +568,8 @@ int main() {
     check("exclude via filter on sub-item sent exact child relPath",
           engine.lastIgnoredPath == "subfolder/lightning.ico" && engine.lastIgnoredMode == "ext");
     check("exclude via filter persisted to active saved config", engine.saveCalls == prevSaves + 1);
+    check("auto-save preserves disabled parallel reads",
+          engine.profiles[0].settings.parallelReads == ParallelReads::Off);
     // Result rows keep only an item index. Exclusions must still use the item's path.
     for (const char* want : {"bee1.png", "subfolder"}) {
         size_t row = view.rows.size();

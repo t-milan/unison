@@ -393,6 +393,23 @@ int main(int argc, char** argv) {
           notice->getText().find("1 of 2") != std::string::npos);
 
     // 11. Unified Settings & Filter modal dialog opens cleanly on Filter (F7) and Synchronization (F8) tabs
+    auto& settingsDialog = view.openUnifiedSettingsDialog(1);
+    fx.app.processEvents();
+    auto* parallel = settingsDialog.getById<velo::CheckBox>("chkParallelHash");
+    auto* confirm = settingsDialog.getById<velo::CheckBox>("chkBigDel");
+    check("automatic parallel reads are on and fit above safety settings",
+          parallel && parallel->isVisible() && parallel->isChecked() && parallel->bounds.h > 0 &&
+          parallel->bounds.y + parallel->bounds.h <= confirm->bounds.y);
+    sdltest::clickCenter(settingsDialog, "chkParallelHash");
+    sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
+    fx.app.processEvents();
+    check("direct checks take priority without forgetting the choice",
+          !parallel->isChecked() && !parallel->isEnabled());
+    sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
+    sdltest::clickCenter(settingsDialog, "dlgSetOk");
+    fx.app.processEvents();
+    check("Apply disables parallel reads",
+          presenter.settings().parallelReads == ParallelReads::Off && !win.hasDialog());
     sdltest::clickCenter(win, "btnFilter");
     fx.app.processEvents();
     check("Filter button opened unified Settings modal dialog", win.hasDialog());

@@ -420,6 +420,55 @@ CAMLprim value win_case_sensitive(value path)
   CAMLreturn(Val_bool(flags & 1));
 }
 
+/* True only if the storage driver says the local volume holding [path]
+   has no seek penalty, the media type Optimize Drives shows as a solid
+   state drive. Network, removable and unidentified devices and any failure
+   give false, so callers treat them as hard disks. Never raises.
+   IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceSeekPenaltyProperty (7)
+   is defined here because older MinGW headers lack it. A volume handle
+   opened without access rights answers it without elevation. */
+typedef struct {
+  DWORD PropertyId;
+  DWORD QueryType;
+  BYTE AdditionalParameters[1];
+} win_storage_property_query;
+
+typedef struct {
+  DWORD Version;
+  DWORD Size;
+  BOOLEAN IncursSeekPenalty;
+} win_seek_penalty_descriptor;
+
+CAMLprim value win_no_seek_penalty(value path)
+{
+  CAMLparam1(path);
+  BOOL fast = FALSE;
+  wchar_t mount[MAX_PATH + 1], volume[MAX_PATH + 1];
+  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
+  caml_release_runtime_system();
+  if (GetVolumePathNameW(wpath, mount, MAX_PATH + 1) &&
+      GetDriveTypeW(mount) == DRIVE_FIXED &&
+      GetVolumeNameForVolumeMountPointW(mount, volume, MAX_PATH + 1)) {
+    size_t len = wcslen(volume);
+    if (len > 0 && volume[len - 1] == L'\\') volume[len - 1] = 0;
+    HANDLE h = CreateFileW(volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+      win_storage_property_query query = {7, 0, {0}};
+      win_seek_penalty_descriptor desc = {0, 0, TRUE};
+      DWORD returned = 0;
+      fast = DeviceIoControl(h, 0x002D1400 /* IOCTL_STORAGE_QUERY_PROPERTY */,
+                             &query, sizeof query, &desc, sizeof desc,
+                             &returned, NULL) &&
+             returned >= sizeof desc && !desc.IncursSeekPenalty;
+      CloseHandle(h);
+    }
+  }
+  caml_acquire_runtime_system();
+  caml_stat_free(wpath);
+  CAMLreturn(Val_bool(fast));
+}
+
 /* GetFileAttributesW reports the link's own DIRECTORY bit, including
    for a dangling link. Never infer this from the target. */
 CAMLprim value win_link_is_directory(value path)

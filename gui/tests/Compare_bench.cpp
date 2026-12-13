@@ -72,7 +72,20 @@ static EngineUsage engineUsage(const std::string& enginePath) {
 }
 
 int main(int argc, char** argv) try {
-    require(argc == 7 && std::getenv("UNISON"), "Run through test/bench_compare.py");
+    require(argc >= 7 && std::getenv("UNISON"), "Run through test/bench_compare.py");
+    // Automatic sends no preference, so engines without parallelhash still run.
+    auto parallel = ParallelReads::Automatic;
+    long long fileSize = 32;
+    for (int i = 7; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--parallel-reads" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            require(mode == "on" || mode == "off" || mode == "auto", "Unknown parallel read mode " + mode);
+            parallel = mode == "on" ? ParallelReads::Forced : mode == "off" ? ParallelReads::Off : ParallelReads::Automatic;
+        }
+        else if (option == "--file-size" && i + 1 < argc) fileSize = std::stoll(argv[++i]);
+        else throw std::runtime_error("Unknown option " + option);
+    }
     const int files = std::stoi(argv[4]);
     const int stride = std::stoi(argv[5]); // zero for identical replicas
     const int changed = stride ? (files + stride - 1) / stride : 0;
@@ -92,6 +105,11 @@ int main(int argc, char** argv) try {
     require(ui.waitUntil([&] { return !view.archiveDir.empty() || !view.lastError.empty(); }), "No ready event");
     view.onFolderPathChanged(0, false, argv[2]);
     view.onFolderPathChanged(0, true, argv[3]);
+    if (parallel != ParallelReads::Automatic) {
+        auto settings = presenter.settings();
+        settings.parallelReads = parallel;
+        view.onSettingsChanged(settings);
+    }
     auto firstPage = [&] {
         for (size_t i = 0; i < std::min<size_t>(64, view.rows.size()); ++i)
             if (view.rows[i].relPath.empty()) throw std::runtime_error("Empty row");
@@ -106,7 +124,7 @@ int main(int argc, char** argv) try {
     require(view.lastError.empty(), view.lastError);
     require(view.stats.hasCompared && view.stats.foundArchives == !initial &&
             view.stats.totalItems == changed && view.stats.countLeftToRight == changed &&
-            view.stats.countEqual == files - changed && view.stats.equalBytes == 32LL * (files - changed),
+            view.stats.countEqual == files - changed && view.stats.equalBytes == fileSize * (files - changed),
             "Unexpected comparison: " + view.status);
 
     auto filter = view.filters;

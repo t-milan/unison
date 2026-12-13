@@ -123,10 +123,28 @@ int main(int argc, char* argv[]) {
     check("blank default is selectable without changing its file",
           blankDefault && readFile(unisonHome / "default.prf") == placeholder);
 
+    unison::ProfileInfo serial;
+    serial.name = "serial";
+    serial.pairs = {{root1.string(), root2.string()}};
+    serial.settings.parallelReads = unison::ParallelReads::Off;
+    bool saved = false;
+    engine.saveProfile(serial, [&](unison::ProfileInfo info) {
+        saved = info.settings.parallelReads == unison::ParallelReads::Off;
+    }, nullptr);
+    check("disabling parallel reads reaches the engine", ui.waitUntil([&] { return saved; }) &&
+          readFile(unisonHome / "serial.prf").find("parallelhash = false") != std::string::npos);
+    bool loaded = false;
+    engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
+        for (const auto& p : profiles)
+            if (p.name == "serial")
+                loaded = p.guiCompatible && p.settings.parallelReads == unison::ParallelReads::Off;
+    }, nullptr);
+    check("disabled parallel reads reload", ui.waitUntil([&] { return loaded; }));
+
     // Open ad-hoc roots
     bool opened = false;
     engine.openRoots(
-        root1.string(), root2.string(), {},
+        root1.string(), root2.string(), {"parallelhash = true"},
         [&](unison::OpenProfileResult res) {
             opened = !res.root1.empty() && !res.root2.empty();
         },

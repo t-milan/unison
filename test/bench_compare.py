@@ -13,11 +13,14 @@ from tempfile import TemporaryDirectory
 import time
 
 
-def write_file(root, i, stamp, changed=False):
+def write_file(root, i, stamp, changed=False, size=32):
     path = root / f"folder-{i // 100:05d}" / f"file-{i:07d}.dat"
     if i % 100 == 0 and not changed:
         path.parent.mkdir()
-    path.write_bytes(hashlib.sha256(f"{i}/{changed}".encode()).digest())
+    seed = f"{i}/{changed}".encode()
+    # NTFS keeps files under about 700 bytes inside the MFT record. Larger
+    # sizes make each fingerprint read a separate data extent.
+    path.write_bytes(hashlib.sha256(seed).digest() if size == 32 else hashlib.shake_256(seed).digest(size))
     os.utime(path, (stamp, stamp))
 
 
@@ -53,10 +56,13 @@ def purge_system_cache():
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     ntdll = ctypes.WinDLL("ntdll")
 
+    # winnt.h packs these to 4 bytes: 12 and 16 bytes, Privileges at offset 4.
     class LUID_AND_ATTRIBUTES(ctypes.Structure):
+        _pack_ = 4
         _fields_ = [("Luid", ctypes.c_int64), ("Attributes", wintypes.DWORD)]
 
     class TOKEN_PRIVILEGES(ctypes.Structure):
+        _pack_ = 4
         _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1)]
 
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
@@ -73,10 +79,14 @@ def purge_system_cache():
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         for name in ("SeIncreaseQuotaPrivilege", "SeProfileSingleProcessPrivilege"):
-            privileges = TOKEN_PRIVILEGES(1)
-            privileges.Privileges[0].Attributes = 2  # SE_PRIVILEGE_ENABLED
-            if not advapi.LookupPrivilegeValueW(None, name, ctypes.byref(privileges.Privileges[0], 0)):
+            luid = ctypes.c_int64()
+            if not advapi.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
                 raise ctypes.WinError(ctypes.get_last_error())
+            privileges = TOKEN_PRIVILEGES(1)
+            privileges.Privileges[0].Luid = luid.value
+            privileges.Privileges[0].Attributes = 2  # SE_PRIVILEGE_ENABLED
+            # Success can still leave ERROR_NOT_ALL_ASSIGNED, so clear it first.
+            ctypes.set_last_error(0)
             ok = advapi.AdjustTokenPrivileges(token, False, ctypes.byref(privileges), 0, None, None)
             if not ok or ctypes.get_last_error():
                 raise RuntimeError(f"Cannot enable {name}; run the benchmark elevated")
@@ -130,7 +140,8 @@ def summarize(paths):
                     row["engine_cpu_ms"] = row["engine_user_ms"] + row["engine_kernel_ms"]
                 row["engine_peak_mib"] = row.get("engine_peak_bytes")
                 row["client_peak_mib"] = row.get("peak_bytes")
-                key = (row["target"], row["files"], row["label"], row["phase"], row.get("cache", "?"))
+                key = (row["target"], row["files"], row["label"], row["phase"], row.get("cache", "?"),
+                       row.get("file_size", 32))
                 groups.setdefault(key, []).append(row)
     print("| Target | Files | Label | Phase | Cache | n | "
           + " | ".join(f"{title} median [min, max]" for _, title, _ in SUMMARY_FIELDS) + " |")
@@ -145,7 +156,8 @@ def summarize(paths):
                 cells.append(f"{values[0]:,.1f}")
             else:
                 cells.append(f"{statistics.median(values):,.1f} [{min(values):,.1f}, {max(values):,.1f}]")
-        print(f"| {key[0]} | {key[1]:,} | {key[2]} | {key[3]} | {key[4]} | {len(rows)} | " + " | ".join(cells) + " |")
+        files = f"{key[1]:,}" if key[5] == 32 else f"{key[1]:,} × {key[5] / 1024:,.0f} KiB"
+        print(f"| {key[0]} | {files} | {key[2]} | {key[3]} | {key[4]} | {len(rows)} | " + " | ".join(cells) + " |")
     for key, rows in groups.items():
         profiled = [r["stages"] for r in rows if "stages" in r]
         if not profiled:
@@ -167,7 +179,12 @@ def main():
     parser.add_argument("--build", action="append", nargs=3,
                         metavar=("LABEL", "BENCH_EXE", "ENGINE_EXE"))
     parser.add_argument("--pair", type=Path, nargs=2)
+    parser.add_argument("--parallel-hash", action="append", nargs=2, default=[], metavar=("LABEL", "MODE"),
+                        help="Parallel reads for this build label: on, off or auto (the default, "
+                             "which sends no preference). Repeatable.")
     parser.add_argument("--files", type=int, default=10000)
+    parser.add_argument("--file-size", type=int, default=32, metavar="BYTES",
+                        help="Bytes per file (default 32, stored inside the NTFS MFT record)")
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--dense", action="store_true", help="Also change every left file")
     parser.add_argument("--cache", choices=("warm", "cold", "both"), default="warm",
@@ -186,8 +203,15 @@ def main():
         return
     if not (args.build and args.pair and args.target and args.out):
         parser.error("--build, --pair, --target and --out are required unless summarizing")
+    parallel = dict(args.parallel_hash)
+    if set(parallel) - {build[0] for build in args.build}:
+        parser.error("--parallel-hash must name a --build label")
+    if set(parallel.values()) - {"on", "off", "auto"}:
+        parser.error("--parallel-hash MODE must be on, off or auto")
     if not 1 <= args.files <= 1000000 or args.reps < 1:
         parser.error("Use 1 to 1,000,000 files and a positive repetition count")
+    if not 1 <= args.file_size <= 64 << 20:
+        parser.error("Use a file size from 1 byte to 64 MiB")
     elevated = is_elevated()
     modes = {"warm": ["warm"], "cold": ["cold"], "both": ["cold", "warm"]}[args.cache]
     if "cold" in modes:
@@ -199,14 +223,14 @@ def main():
     timeout = args.timeout or max(960.0, args.files * 0.05)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("UNISON")}
     env.pop("STAGE_PROFILE", None)
-    common = dict(files=args.files, target=args.target, elevated=elevated,
+    common = dict(files=args.files, file_size=args.file_size, target=args.target, elevated=elevated,
                   defender_realtime=defender_realtime())
     with ExitStack() as stack:
         builds = []
         for label, client, engine in args.build:
             client, engine = (Path(x).resolve(strict=True) for x in (client, engine))
             state = stack.enter_context(TemporaryDirectory(prefix="velo-state-"))
-            info = dict(label=label, **common,
+            info = dict(label=label, parallel_hash=parallel.get(label, "auto"), **common,
                         client_sha256=hashlib.sha256(client.read_bytes()).hexdigest(),
                         engine_sha256=hashlib.sha256(engine.read_bytes()).hexdigest())
             builds.append((client, engine, state, info))
@@ -217,7 +241,7 @@ def main():
         started = time.perf_counter()
         for i in range(args.files):
             for root in (left, right):
-                write_file(root, i, stamp)
+                write_file(root, i, stamp, size=args.file_size)
         print(f"Wrote {2 * args.files:,} files in {time.perf_counter() - started:.1f} s", flush=True)
 
         def run_once(build, phase, stride, rep, cache):
@@ -231,7 +255,8 @@ def main():
                 run_env["STAGE_PROFILE"] = str(profile)
             if cache == "cold":
                 purge_system_cache()
-            run = subprocess.run([client, engine, left, right, str(args.files), str(stride), phase],
+            options = ["--file-size", str(args.file_size), "--parallel-reads", info["parallel_hash"]]
+            run = subprocess.run([client, engine, left, right, str(args.files), str(stride), phase, *options],
                                  cwd=state, env=run_env, stdout=subprocess.PIPE, check=True, timeout=timeout)
             row = dict(info, phase=phase, rep=rep, cache=cache, **json.loads(run.stdout))
             if args.profile_stages:
@@ -255,12 +280,12 @@ def main():
         measure("initial", 0, True)
         measure("unchanged", 0, False)
         for i in range(0, args.files, 100):
-            write_file(left, i, stamp + 10, True)
+            write_file(left, i, stamp + 10, True, args.file_size)
         measure("one-percent", 100, True)
         if args.dense:
             for i in range(args.files):
                 if i % 100:
-                    write_file(left, i, stamp + 10, True)
+                    write_file(left, i, stamp + 10, True, args.file_size)
             measure("all-changed", 1, True)
 
 if __name__ == "__main__":

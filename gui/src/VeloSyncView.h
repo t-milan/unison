@@ -63,7 +63,7 @@ public:
 
     void openSettingsDialog();
     void openFilterDialog();
-    void openUnifiedSettingsDialog(int initialTab);
+    velo::Window& openUnifiedSettingsDialog(int initialTab);
 
 private:
     struct PairRowWidgets {

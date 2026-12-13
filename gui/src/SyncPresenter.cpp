@@ -586,6 +586,8 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
     if (settings_.openEachFile) {
         prefs.push_back("openeachfile = true");
     }
+    if (settings_.parallelReads != ParallelReads::Automatic)
+        prefs.push_back("parallelhash = " + parallelReadsToString(settings_.parallelReads));
     switch (settings_.syncMode) {
     case SyncMode::MirrorLeft:
         if (!pair.left.empty()) prefs.push_back("force = " + pair.left);

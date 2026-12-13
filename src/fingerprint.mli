@@ -7,6 +7,13 @@ val m : t Umarshal.t
 
 (* Os.safeFingerprint should usually be used rather than these functions *)
 val file : Fspath.t -> Path.local -> t
+
+(* A single scan thread submits a bounded window of data reads, then
+   consumes their results in order inside [with_pool]. As with [file],
+   the caller must check for changes with [Os.safeFingerprint]. *)
+type pool
+val with_pool : (pool -> 'a) -> 'a
+val submit : pool -> Fspath.t -> Path.local -> unit -> t
 val subfile : Fspath.t -> Int64.t -> Uutil.Filesize.t -> t
 val of_blake3 : Blake3.t -> t
 val to_raw_bytes : t -> string

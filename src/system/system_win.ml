@@ -81,6 +81,7 @@ external windows_remove_stage : Unix.file_descr -> unit = "win_remove_stage"
 external directory_id : string -> bool * string option = "win_directory_id"
 external windows_link_is_directory : string -> bool = "win_link_is_directory"
 external windows_case_sensitive : string -> bool = "win_case_sensitive"
+external windows_no_seek_penalty : string -> bool = "win_no_seek_penalty"
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
 

@@ -114,6 +114,8 @@ val windows_remove_stage : Unix.file_descr -> unit
 val windows_directory_id : fspath -> string option
 (* Query the directory flag, not the volume's ability to support it. *)
 val windows_case_sensitive : fspath -> bool
+(* The local volume reports no seek penalty (an SSD). False when unknown. *)
+val windows_no_seek_penalty : fspath -> bool
 val windows_link_is_directory : fspath -> bool
 
 val putenv : string -> string -> unit
