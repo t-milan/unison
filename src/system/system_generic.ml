@@ -20,6 +20,8 @@ type fspath = string
 let mfspath = Umarshal.string
 
 let extendedPath f = f
+let windows_create_stage _ = None
+let windows_remove_stage _ = invalid_arg "windows_remove_stage"
 let windows_directory_id _ = invalid_arg "windows_directory_id"
 let windows_case_sensitive _ = invalid_arg "windows_case_sensitive"
 

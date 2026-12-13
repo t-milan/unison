@@ -590,7 +590,7 @@ let copyContents fspathFrom pathFrom fspathTo pathTo fileKind fileLength ido =
          (fun () -> closeFileOutNoErr outFd))
     (fun () -> closeFileInNoErr inFd)
 
-let localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido =
+let localFileContents ?(fresh=false) fspathFrom pathFrom fspathTo pathTo desc ressLength ido =
   Util.convertUnixErrorsToTransient
     "copying locally"
     (fun () ->
@@ -598,7 +598,7 @@ let localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido =
         Util.msg "Copy.localFile %s / %s to %s / %s\n"
           (Fspath.toDebugString fspathFrom) (Path.toString pathFrom)
           (Fspath.toDebugString fspathTo) (Path.toString pathTo));
-      removeOldTempFile fspathTo pathTo;
+      if not fresh then removeOldTempFile fspathTo pathTo;
       let fp_opt =
         copyContents
           fspathFrom pathFrom fspathTo pathTo `DATA (Props.length desc) ido
@@ -609,11 +609,11 @@ let localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido =
              fspathFrom pathFrom fspathTo pathTo `RESS ressLength ido);
       fp_opt)
 
-let localFileWithFp
+let localFileWithFp ?fresh
      fspathFrom pathFrom fspathTo pathTo realPathTo update desc ressLength ido =
   Util.convertUnixErrorsToTransient "copying locally" (fun () ->
     let fp_opt =
-      localFileContents fspathFrom pathFrom fspathTo pathTo desc ressLength ido
+      localFileContents ?fresh fspathFrom pathFrom fspathTo pathTo desc ressLength ido
     in
     let (_, desc) = propsWithExtDataLocal fspathFrom (`Local pathFrom) desc in
     let destStats = setFileinfo fspathTo pathTo realPathTo update desc in
@@ -1328,7 +1328,7 @@ let transferFile
 
 (****)
 
-let file rootFrom pathFrom rootTo fspathTo pathTo realPathTo
+let file ?fresh rootFrom pathFrom rootTo fspathTo pathTo realPathTo
          update desc fp stamp ress id =
   debug (fun() -> Util.msg "copyRegFile(%s,%s) -> (%s,%s,%s,%s,%s)\n"
       (Common.root2string rootFrom) (Path.toString pathFrom)
@@ -1339,7 +1339,7 @@ let file rootFrom pathFrom rootTo fspathTo pathTo realPathTo
   begin match rootFrom, rootTo with
     (Common.Local, fspathFrom), (Common.Local, realFspathTo) ->
       let inlineDataFp, destStats =
-        localFileWithFp
+        localFileWithFp ?fresh
           fspathFrom pathFrom fspathTo pathTo realPathTo
           update desc (Osx.ressLength ress) (Some id)
       in

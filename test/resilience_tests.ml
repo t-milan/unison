@@ -321,6 +321,10 @@ let run_worker base mode phase =
     let rpc = ["sshcmd = " ^ self; "rsync = " ^ string_of_bool delta; "xferbycopying = false"] in
     match mode with
     | "local" -> left, right, []
+    | "unc" when Sys.win32 && String.length right >= 3 && right.[1] = ':' ->
+        let share = Printf.sprintf "\\\\localhost\\%c$%s" right.[0]
+          (String.sub right 2 (String.length right - 2)) in
+        left, share, []
     | "receive" | "rsync-receive" -> remote left, right, rpc
     | "send" | "rsync-send" -> left, remote right, rpc
     | _ -> invalid_arg mode
@@ -406,6 +410,18 @@ let run_worker base mode phase =
                   (read (marker right) = previous)
             | "cancel" | "cancel-last" when phase = "cancel" || complete ->
                 triggered := true;
+                if mode = "unc" then begin
+                  (* An unpinned staging folder can be redirected between
+                     writes and installation. Use the local server path to
+                     exercise sharing across the two handles. *)
+                  let stage = Sys.readdir right |> Array.to_list
+                    |> List.find (String.starts_with ~prefix:".unison.")
+                    |> path right in
+                  require "missing staged folder" (Sys.is_directory stage);
+                  match Unix.rename stage (path right "substitute") with
+                  | exception Unix.Unix_error ((Unix.EACCES | Unix.EPERM | Unix.EBUSY), _, _) -> ()
+                  | () -> failwith "renamed the live staging folder"
+                end;
                 Abort.all ()
             | _ -> ()
           end
@@ -455,7 +471,7 @@ let with_fixture mode phase test =
     let pid = Unix.create_process self argv Unix.stdin Unix.stdout Unix.stderr in
     let status = snd (Unix.waitpid [] pid) in
     if mode = "pairs" then List.iter (await_server_exit base) ["first"; "second"]
-    else if mode <> "local" then await_server_exit base "fixture";
+    else if mode <> "local" && mode <> "unc" then await_server_exit base "fixture";
     require (mode ^ "/" ^ phase ^ ": worker " ^ action ^ " failed")
       (status = Unix.WEXITED expected)
   in
@@ -750,11 +766,12 @@ let run_case mode phase =
       let latest = if phase = "source-edit" then "source changed since scan" else bytes in
       require "unexpected source change" (read source = latest);
       if phase = "crash" then begin
-        let staged = read (staging_file right) in
+        let entry = staging_file right in
+        let staged = read (if mode = "unc" then path entry "payload.dat" else entry) in
         require (Printf.sprintf "%s staging file has unexpected content (%d bytes)"
                    mode (String.length staged))
           (staged <> "" && String.starts_with ~prefix:staged bytes &&
-           (mode = "local" || String.length staged < String.length bytes))
+           (mode = "local" || mode = "unc" || String.length staged < String.length bytes))
       end;
       worker "retry";
       require "retried file differs from source" (read destination = latest && read source = latest);
@@ -773,6 +790,9 @@ let () =
   | [_; "--tree"] -> tree_cases ()
   | [_; "--disk"] -> disk_cases ()
   | [_; "--storage"] -> storage_cases ()
+  | [_; "--loopback-smb"] when Sys.win32 ->
+      List.iter (run_case "unc") ["crash"; "cancel"; "cancel-last"; "destination-edit"];
+      interrupted_tree "unc"
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
   | [_] ->
       tree_cases ();

@@ -697,6 +697,39 @@ let checkedSourcePath =
        if Sys.win32 then checkSourceTree fspath local (Update.updateArchive fspath local ui);
        Lwt.return local)
 
+(* On Windows UNC paths, closing a .dat file can be substantially cheaper
+   than closing a .tmp file. Keep the original reserved staging name so
+   neither scanner nor retry needs to reserve any new user filenames.
+   Only local file copies restart from scratch. Peers can resume a prefix
+   and directory copies already stage children under their original names. *)
+let withFileStage rootFrom rootTo arch workingDir tempPath install =
+  let handle =
+    match rootFrom, rootTo, arch with
+    | (Local, _), (Local, _), Update.ArchiveFile _ when Sys.win32 &&
+        String.starts_with ~prefix:"//" (Fspath.toString workingDir) &&
+        Prefs.read Case.caseInsensitiveMode <> `False &&
+        not (Prefs.read Props.syncACL || Prefs.read Props.syncXattrs ||
+             Prefs.read Osx.rsrc) ->
+        Util.convertUnixErrorsToTransient "staging file" (fun () ->
+          Fspath.concat workingDir tempPath |> Fspath.toString
+          |> System.extendedPath |> System.windows_create_stage)
+    | _ -> None
+  in
+  match handle with
+  | None -> install ~fresh:false tempPath
+  | Some fd ->
+      Lwt.finalize
+        (fun () ->
+           let payload = Path.child tempPath (Name.fromString "payload.dat") in
+           install ~fresh:true payload >>= fun () ->
+           (* Both archives now describe the installed file. If removal is
+              denied, leave the reserved folder for normal stale cleanup. *)
+           (try Util.convertUnixErrorsToTransient "cleaning staging directory"
+                  (fun () -> System.windows_remove_stage fd)
+            with Util.Transient msg -> Trace.log (msg ^ "\n"));
+           Lwt.return ())
+        (fun () -> Unix.close fd; Lwt.return ())
+
 let copy
       update
       rootFrom pathFrom   (* copy from here... *)
@@ -735,7 +768,7 @@ let copy
      >>= fun (workingDir, realPathTo, tempPathTo, localPathTo) ->
   let errors = ref [] in
   (* Inner loop for recursive copy... *)
-  let rec copyRec pFrom      (* Path to copy from *)
+  let rec copyRec ?(fresh=false) pFrom      (* Path to copy from *)
                   pTo        (* (Temp) path to copy to *)
                   realPTo    (* Path where this file will ultimately be placed
                                 (needed by rsync, which uses the old contents
@@ -753,7 +786,7 @@ let copy
                Abort.check id;
                let stmp =
                  if Update.useFastChecking () then Some stamp else None in
-               Copy.file
+               Copy.file ~fresh
                  rootFrom pFrom rootTo workingDir pTo realPTo
                  update desc fp stmp ress id
                  >>= fun info ->
@@ -827,25 +860,28 @@ let copy
          | _ ->
              Lwt.fail e)
   in
-  copyRec localPathFrom tempPathTo realPathTo localArch
-    >>= fun (archTo, errPaths) ->
-  if archTo = Update.NoArchive then
-    (* We were not able to transfer anything *)
-    Lwt.fail (List.hd !errors)
-  else begin
-    (* Rename the files to their final location and then update the
-       archive on the destination replica *)
-    debugverbose (fun () -> Util.msg "rename from copy\n");
-    rename rootTo localPathTo workingDir tempPathTo realPathTo uiTo
-      (Some archTo) notDefault >>= fun () ->
-    (* Update the archive on the source replica
-       FIX: we could reuse localArch if rootFrom is the same as rootLocal *)
-    updateSourceArchive rootFrom (localPathFrom, uiFrom, errPaths) >>= fun () ->
-    (* Return the first error, if any *)
-    match List.rev !errors with
-      e :: _ -> Lwt.fail e
-    | []     -> Lwt.return ()
-  end
+  let install ~fresh tempPathTo =
+    copyRec ~fresh localPathFrom tempPathTo realPathTo localArch
+      >>= fun (archTo, errPaths) ->
+    if archTo = Update.NoArchive then
+      (* We were not able to transfer anything *)
+      Lwt.fail (List.hd !errors)
+    else begin
+      (* Rename the files to their final location and then update the
+         archive on the destination replica *)
+      debugverbose (fun () -> Util.msg "rename from copy\n");
+      rename rootTo localPathTo workingDir tempPathTo realPathTo uiTo
+        (Some archTo) notDefault >>= fun () ->
+      (* Update the archive on the source replica
+         FIX: we could reuse localArch if rootFrom is the same as rootLocal *)
+      updateSourceArchive rootFrom (localPathFrom, uiFrom, errPaths) >>= fun () ->
+      (* Return the first error, if any *)
+      match List.rev !errors with
+        e :: _ -> Lwt.fail e
+      | []     -> Lwt.return ()
+    end
+  in
+  withFileStage rootFrom rootTo localArch workingDir tempPathTo install
 
 (* ------------------------------------------------------------ *)
 

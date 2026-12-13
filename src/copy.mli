@@ -9,7 +9,8 @@ end
 
 (* Transfer a file from one replica to the other *)
 val file :
-    Common.root         (* root of source *)
+    ?fresh:bool         (* exclusive creation inside a new staging directory *)
+ -> Common.root         (* root of source *)
  -> Path.local          (* path of source *)
  -> Common.root         (* root of target *)
  -> Fspath.t            (* fspath of target *)

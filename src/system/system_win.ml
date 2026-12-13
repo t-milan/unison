@@ -76,6 +76,8 @@ let sys_error e =
 (****)
 
 external stat_impl : string -> bool -> Unix.LargeFile.stats = "win_stat"
+external windows_create_stage : string -> Unix.file_descr option = "win_create_stage"
+external windows_remove_stage : Unix.file_descr -> unit = "win_remove_stage"
 external directory_id : string -> bool * string option = "win_directory_id"
 external windows_link_is_directory : string -> bool = "win_link_is_directory"
 external windows_case_sensitive : string -> bool = "win_case_sensitive"

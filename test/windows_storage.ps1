@@ -154,6 +154,100 @@ foreach ($kind in $kinds) {
 }
 
 if ($LoopbackSmb) {
+    Test-ReplicaPair 'storage-smb-staging-names' {
+        Open-StoragePair ('\\localhost\' + $right.Replace(':','$'))
+        foreach ($dir in $left, $right) {
+            [IO.File]::WriteAllText("$dir/.unison.tracked.unison.dat", 'tracked')
+        }
+        $null = Invoke-Engine scan
+        $hashes = @(Get-ChildItem -LiteralPath $state -File -Filter 'ar*' |
+            ForEach-Object { $_.Name.Substring(2) })
+        Assert-Condition ($hashes.Count -eq 2) 'Expected two archives'
+        $files = @('.unison.tracked.unison.dat', '.UNISON.upper.UNISON.DAT',
+                   '.unison.foreign.ffffffffffffffffffffffffffffffff.unison.dat')
+        foreach ($hash in $hashes) { $files += ".unison.item.$hash.unison.dat" }
+        foreach ($file in $files) {
+            [IO.File]::WriteAllText("$right/$file", "user data $file")
+            [IO.File]::SetLastWriteTimeUtc("$right/$file", [datetime]::UtcNow.AddDays(-40))
+        }
+        $folder = ".unison.folder.$($hashes[0]).unison.dat"
+        [void][IO.Directory]::CreateDirectory("$right/$folder")
+        [IO.File]::WriteAllText("$right/$folder/payload.dat", 'also user data')
+        [IO.File]::WriteAllText("$left/item", 'incoming')
+        $scan = Invoke-Engine scan
+        Assert-Condition ($scan.items.Count -eq ($files.Count + 2)) 'Hidden user data in Compare'
+        $sync = Invoke-Engine sync
+        Assert-Condition ($sync.exit_code -eq 0 -and $sync.transferred -eq $scan.items.Count) 'Name collision'
+        foreach ($dir in $left, $right) {
+            foreach ($file in $files) {
+                Assert-Condition ([IO.File]::ReadAllText("$dir/$file") -ceq "user data $file") "Changed $file"
+            }
+            Assert-Condition ([IO.File]::ReadAllText("$dir/$folder/payload.dat") -ceq 'also user data' -and
+                [IO.File]::ReadAllText("$dir/item") -ceq 'incoming') 'Lost file or folder'
+        }
+        Assert-Clean
+    }
+
+    Test-ReplicaPair 'storage-smb-staging-expiry' {
+        Open-StoragePair ('\\localhost\' + $right.Replace(':','$'))
+        $null = Invoke-Engine scan
+        $archives = @(Get-ChildItem -LiteralPath $state -File -Filter 'ar*')
+        Assert-Condition ($archives.Count -eq 2) 'Missing archive hashes'
+        $old = foreach ($archive in $archives) {
+            $dir = "$right/.unison.stale.$($archive.Name.Substring(2)).unison.tmp"
+            [void][IO.Directory]::CreateDirectory($dir)
+            [IO.File]::WriteAllText("$dir/payload.dat", 'stale')
+            [IO.Directory]::SetLastWriteTimeUtc($dir, [datetime]::UtcNow.AddDays(-40))
+            $dir
+        }
+        $foreign = "$right/.unison.stale.ffffffffffffffffffffffffffffffff.unison.tmp"
+        [IO.File]::WriteAllText($foreign, 'unrelated')
+        [IO.File]::SetLastWriteTimeUtc($foreign, [datetime]::UtcNow.AddDays(-40))
+        Assert-Clean
+        $remaining = @($old | Where-Object { [IO.Directory]::Exists($_) })
+        Assert-Condition ($remaining.Count -eq 1 -and
+            [IO.File]::ReadAllText("$($remaining[0])/payload.dat") -ceq 'stale' -and
+            [IO.File]::ReadAllText($foreign) -ceq 'unrelated') 'Incorrect archive-specific staging cleanup'
+    }
+
+    Test-ReplicaPair 'storage-smb-staging-long' {
+        Open-StoragePair ('\\localhost\' + $right.Replace(':','$'))
+        $name = ('x' * 190) + '.txt'
+        [IO.File]::WriteAllText("$left/$name", 'read-only')
+        [IO.File]::SetAttributes("$left/$name", 'ReadOnly')
+        Sync-Change left_to_right
+        Assert-Condition ((Get-Item -LiteralPath "$right/$name").IsReadOnly -and
+            [IO.File]::ReadAllText("$right/$name") -ceq 'read-only' -and
+            [IO.Directory]::GetFileSystemEntries($right).Length -eq 1) 'Incorrect long file installation'
+    }
+
+    Test-ReplicaPair 'storage-smb-staging-retry' {
+        Open-StoragePair ('\\localhost\' + $right.Replace(':','$'))
+        foreach ($dir in $left, $right) { [IO.File]::WriteAllText("$dir/item", 'original') }
+        $null = Invoke-Engine scan
+        [IO.File]::WriteAllText("$left/item", 'pending edit')
+        $null = Invoke-Engine scan
+        $handle = [IO.File]::Open("$right/item", 'Open', 'Read', 'Read')
+        try {
+            $sync = Invoke-Engine sync
+            Assert-Condition ($sync.failed.Count -eq 1 -and $sync.transferred -eq 0 -and
+                [IO.File]::ReadAllText("$right/item") -ceq 'original') 'Locked replacement lost data'
+        } finally { $handle.Dispose() }
+        $stages = @(Get-ChildItem -LiteralPath $right -Force -Directory -Filter '.unison.*.unison.tmp')
+        Assert-Condition ($stages.Count -eq 1 -and
+            [IO.File]::ReadAllText("$($stages[0].FullName)/payload.dat") -ceq 'pending edit') 'Missing staged payload'
+        Sync-Change left_to_right
+        Assert-Condition ([IO.File]::ReadAllText("$right/item") -ceq 'pending edit' -and
+            [IO.Directory]::GetFileSystemEntries($right).Length -eq 1) 'Wrong retry contents or leftover stage'
+
+        # Simulate an interrupted copy made by the old engine at this exact path.
+        [IO.File]::WriteAllText($stages[0].FullName, 'partial')
+        [IO.File]::WriteAllText("$left/item", 'another edit for retry')
+        Sync-Change left_to_right
+        Assert-Condition ([IO.File]::ReadAllText("$right/item") -ceq 'another edit for retry' -and
+            [IO.Directory]::GetFileSystemEntries($right).Length -eq 1) 'Legacy staging retry failed'
+    }
+
     Test-ReplicaPair 'storage-smb-unc' {
         Assert-Condition ($right -match '^[A-Za-z]:\\') 'Expected a drive-local temporary directory'
         $unc = '\\localhost\' + $right.Replace(':','$')

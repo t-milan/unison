@@ -127,6 +127,7 @@ def main():
     parser.add_argument("--pair", nargs=2, required=True, type=Path, metavar=("SRC", "DST"))
     parser.add_argument("--target", required=True, help="Storage description saved instead of paths")
     parser.add_argument("--files", type=int, default=2000)
+    parser.add_argument("--bytes-per-file", type=int, default=4096)
     parser.add_argument("--extension", choices=("dat", "txt"), default="dat",
                         help="Extension of the original and final files")
     parser.add_argument("--workload", choices=("updates", "new-files", "directories"),
@@ -137,6 +138,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     require(args.files > 0 and args.reps > 0, "Expected positive file and repetition counts")
+    require(args.bytes_per_file > 0, "Expected a positive file size")
     engines = {rev: Path(path).resolve(strict=True) for rev, path in args.engine}
     require(len(engines) == len(args.engine), "Duplicate revision label")
     hashes = {rev: hashlib.sha256(path.read_bytes()).hexdigest() for rev, path in engines.items()}
@@ -151,7 +153,7 @@ def main():
         left, right = Path(src), Path(dst)
         if args.workload == "updates":
             for name in names:
-                data = hashlib.shake_128(name.encode()).digest(4096)
+                data = hashlib.shake_128(name.encode()).digest(args.bytes_per_file)
                 for path in (left / name, right / name):
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(data)
@@ -161,7 +163,7 @@ def main():
         for rep in range(args.reps):
             for rev in order:
                 stamp += 10
-                contents = {n: hashlib.shake_128(f"{stamp}/{n}".encode()).digest(4096) for n in names}
+                contents = {n: hashlib.shake_128(f"{stamp}/{n}".encode()).digest(args.bytes_per_file) for n in names}
                 params = contents, stamp, args.workload, profiles[rev]
                 if args.workload == "updates":
                     elapsed = run_sample(engines[rev], left, right, *params)
@@ -181,7 +183,7 @@ def main():
                            target=args.target, cache="warm",
                            suite=args.workload, bench=phase,
                            samples_ms=values, median_ms=statistics.median(values),
-                           extra=dict(items=args.files, bytes_per_file=4096,
+                           extra=dict(items=args.files, bytes_per_file=args.bytes_per_file,
                                       extension=args.extension))
                 if phase == "sync" and args.profile_stages:
                     runs = profiles[rev]

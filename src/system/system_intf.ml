@@ -97,6 +97,11 @@ module type Full = sig
 include Core with type fspath = string
 
 val extendedPath : string -> fspath
+(* Exclusive, pinned staging directory on UNC shares. None selects
+   ordinary file staging. The caller must close the returned descriptor. *)
+val windows_create_stage : fspath -> Unix.file_descr option
+val windows_remove_stage : Unix.file_descr -> unit
+
 (* Full Windows volume serial and file index, or None for a non-directory.
    Applies the same reparse point checks as lstat. *)
 val windows_directory_id : fspath -> string option
