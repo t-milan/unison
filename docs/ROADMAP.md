@@ -11,7 +11,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 ## 1. Finish the current measurements
 
 - [x] Build a repeatable [desktop comparison benchmark](BENCHMARKING.md#desktop-comparison) using the production engine, C++ IPC client and presenter. Verify matching totals, changed paths, directions and review order.
-- [ ] Follow the [next regression](TESTING.md#next-regression) before changing more filesystem calls. Preserve file identity, timestamps, attributes, link handling, Windows name rules and the detection of changes after review.
+- [x] Follow the [next regression](TESTING.md#next-regression) before changing more filesystem calls. On NVMe, hashing the existing destination explains most of the extra recheck cost for updates. The new same-size edit case shows the hash is required. Preserve file identity, timestamps, attributes, link handling, Windows name rules and the detection of changes after review.
 - [ ] Establish local baselines at 10,000 and 100,000 files per side. Include first comparison, unchanged, 1% changed and a separate large result list. Distinguish fresh writes, warm rereads and cold NTFS metadata. Keep Defender and ordinary drive policies enabled. Record hashes, memory, medians and spread.
 
 ## 2. Distribute a preview build
@@ -53,6 +53,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Measure locality, buffers, sequential reads and unnecessary rereads. Include device flush time. Compare same-spindle work, two independent HDDs, both SSD/HDD directions, SSD pairs and USB devices.
 - [ ] Resolve shared logging and callback scheduling before adding workers. Test bounded hashing, then independent root scans and copies. Keep comparison sessions sequential. Decide how to identify shared physical storage and handle unknown devices. Change defaults only with repeatable gains and no material regression on slower drives.
 - [ ] Run real exhaustion tests on a size-limited disposable volume, including directory replacement and archive commit. Check retry, preservation of originals and suppression of pending deletions.
+- [ ] Decide when to remove the [staged copy left by a refused install](TESTING.md#next-regression). Scans skip it, and it stays until the same path is transferred again. That may never happen if the user keeps the destination's version of a conflict. Removal must not touch a staging entry that a running or interrupted transfer still needs.
 - [ ] Publish verified NTFS and exFAT behavior, including timestamp precision and directory identity across remounts. Decide whether to offer independent read-back verification given the [limits of inline hashing](adr/0012-copy-verification.md).
 
 Keep review-time locks, profile restrictions, root checks, stale destination checks and coherent archive recovery throughout. Use disposable replicas and isolated state for every experiment.

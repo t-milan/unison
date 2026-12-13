@@ -11,6 +11,7 @@ let marker dir = path dir "marker.bin"
 let read file = In_channel.with_open_bin file In_channel.input_all
 let write file data = Out_channel.with_open_bin file (fun oc -> output_string oc data)
 let old = "previous destination"
+let same_metadata_edit = String.uppercase_ascii old
 let mib = 1024 * 1024
 let replacement () =
   (* Larger than both a 10 MiB range-copy request and a 4 MiB buffered
@@ -331,7 +332,10 @@ let run_worker base mode phase =
   in
   let remap = String.starts_with ~prefix:"remap-" phase in
   let prefs = if remap then "maxthreads = 1" :: prefs else prefs in
-  let prefs = ["batch = true"; "log = false"; "fastcheck = false"] @ prefs in
+  (* The desktop compares with fast checking. Use it where a same-size
+     edit with a restored time must still be found. *)
+  let fast = List.mem phase ["same-metadata"; "conflict-fast"] in
+  let prefs = ["batch = true"; "log = false"; "fastcheck = " ^ string_of_bool fast] @ prefs in
   quiet ();
   Session.open_roots ~prefs src dst;
   Fun.protect ~finally:Session.close_session (fun () ->
@@ -366,7 +370,7 @@ let run_worker base mode phase =
       if phase = "deletion" then
         require "expected deletion based on the recovered generation"
           (summary.updates_to_do = 1 && Common.isDeletion (List.hd items))
-      else if phase = "conflict" then
+      else if phase = "conflict" || phase = "conflict-fast" then
         require "concurrent destination edit was not a conflict"
           (summary.skipped = 1 && summary.updates_to_do = 0)
       else begin
@@ -374,6 +378,17 @@ let run_worker base mode phase =
           (summary.updates_to_do = 1 && summary.bytes_to_root2 > Uutil.Filesize.zero);
         if phase = "source-edit" then write (marker left) "source changed since scan";
         if phase = "destination-edit" then write (marker right) "destination changed since scan";
+        if phase = "same-metadata" then begin
+          (* Rewrite in place, as an editor that preserves timestamps would.
+             Only the contents can show that the file changed. *)
+          let file = marker right in
+          let before = Unix.stat file in
+          write file same_metadata_edit;
+          Unix.utimes file before.st_atime before.st_mtime;
+          let after = Unix.stat file in
+          require "fixture changed the destination size or time"
+            (after.st_size = before.st_size && after.st_mtime = before.st_mtime)
+        end;
         (* Exit synchronously after the first main archive is installed.
            Only the disposable worker overrides the engine's trace sink. *)
         if phase = "install" then
@@ -431,7 +446,7 @@ let run_worker base mode phase =
         | "cancel" | "cancel-last" ->
             require "cancellation did not reach a transfer boundary" (!triggered && r.aborted);
             require "cancelled replacement counted as successful" (r.transferred = 0)
-        | "source-edit" | "destination-edit" ->
+        | "source-edit" | "destination-edit" | "same-metadata" ->
             require "stale comparison accepted" (r.transferred = 0 && r.failed_paths <> [])
         | "retry" | "resume" | "rebuild" ->
             require "retry failed" (r.transferred = 1 && r.failed_paths = [] && not r.aborted);
@@ -746,6 +761,11 @@ let run_case mode phase =
     let source = marker left and destination = marker right in
     write source old;
     write destination old;
+    if phase = "same-metadata" then begin
+      (* A whole second survives the restore exactly on NTFS. *)
+      let t = Float.round (Unix.time ()) -. 3600. in
+      Unix.utimes destination t t
+    end;
     worker "seed";
     let bytes = replacement () in
     write source bytes;
@@ -761,6 +781,17 @@ let run_case mode phase =
       worker "conflict";
       require "destination edit lost" (read destination = "destination changed since scan");
       require "source edit lost" (read source = bytes)
+    end else if phase = "same-metadata" then begin
+      (* A refused install must leave the entry marked for rescanning.
+         Otherwise the next fast check would offer the replacement again. *)
+      worker "conflict-fast";
+      require "same-size destination edit lost" (read destination = same_metadata_edit);
+      require "source edit lost" (read source = bytes);
+      (* A refused install currently keeps its staged copy until the path
+         is transferred again. Scans skip the reserved name. *)
+      require "unexpected file beside the refused destination"
+        (Array.for_all (fun name -> name = "marker.bin" || Os.isTempFile name)
+           (Sys.readdir right))
     end else begin
       require "previous destination lost" (read destination = old);
       let latest = if phase = "source-edit" then "source changed since scan" else bytes in
@@ -794,6 +825,8 @@ let () =
       List.iter (run_case "unc") ["crash"; "cancel"; "cancel-last"; "destination-edit"];
       interrupted_tree "unc"
   | [_; "--recovery"] -> remote_recovery (); run_case "local" "install"
+  | [_; "--edits"] ->
+      List.iter (run_case "local") ["source-edit"; "destination-edit"; "same-metadata"]
   | [_] ->
       tree_cases ();
       disk_cases ();
@@ -804,7 +837,8 @@ let () =
       compatibility_cases ();
       List.iter (fun mode -> List.iter (run_case mode) ["crash"; "cancel"]) ["receive"; "send"];
       List.iter (run_case "local")
-        ["install"; "crash"; "cancel"; "source-edit"; "destination-edit"; "cancel-last"]
+        ["install"; "crash"; "cancel"; "source-edit"; "destination-edit"; "same-metadata";
+         "cancel-last"]
   | [_; "worker"; "pairs"; "retain"] -> run_pairs (Sys.getenv "VELO_TEST_FIXTURE")
   | [_; "worker"; "send"; "compatibility"] ->
       check_compatibility (Sys.getenv "VELO_TEST_FIXTURE")
