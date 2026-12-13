@@ -22,6 +22,13 @@ bool containsInsensitive(std::string_view haystack, std::string_view needle) {
         [](char c, char query) { return lowerAscii(c) == query; }) != haystack.end();
 }
 
+bool propertiesOnly(const ReconItem& item) {
+    auto unchanged = [](const std::optional<ReplicaState>& side) {
+        return side && (side->status == "unchanged" || side->status == "props_changed");
+    };
+    return unchanged(item.root1) && unchanged(item.root2);
+}
+
 bool isDirItem(const ReconItem& item) {
     if (item.root1 && item.root1->type == "dir") return true;
     if (item.root2 && item.root2->type == "dir") return true;
@@ -134,10 +141,11 @@ void addDirChildrenToTree(TreeBuilder& folderNode, const std::string& folderKey,
 
 } // namespace
 
-SyncPresenter::SyncPresenter(IEngineClient& engine, ISyncView& view) : engine_(engine), view_(view) {
+SyncPresenter::SyncPresenter(IEngineClient& engine, ISyncView& view, std::string initialProfile)
+    : engine_(engine), view_(view) {
     pairs_.push_back(FolderPair{"", ""});
     settings_.ignorePatterns = defaultIgnorePatterns();
-    wireEngineCallbacks();
+    wireEngineCallbacks(std::move(initialProfile));
     wireViewCallbacks();
 
     view_.setWindowTitle("Unison");
@@ -163,13 +171,13 @@ SyncPresenter::~SyncPresenter() { view_.setRows({}); }
 
 void SyncPresenter::shutdown() { engine_.stop(); }
 
-void SyncPresenter::wireEngineCallbacks() {
-    engine_.onReady = [this](const EngineReadyInfo& info) {
+void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
+    engine_.onReady = [this, initialProfile = std::move(initialProfile)](const EngineReadyInfo& info) {
         engineVersion_ = info.unisonVersion;
         view_.setWindowTitle("Unison " + engineVersion_);
         view_.setArchiveDir(info.unisonDir);
         view_.setStatusText("Ready — loading configurations...");
-        refreshConfigs();
+        refreshConfigs(initialProfile);
     };
 
     engine_.onStatus = [this](const std::string& msg) {
@@ -263,6 +271,7 @@ void SyncPresenter::wireViewCallbacks() {
     };
 
     view_.onOverviewFolderSelected = [this](const std::string& key) {
+        if (state_ != BusyState::Idle) return;
         filters_.folderFilter = key;
         rebuildVisibleRows();
         view_.setViewFilters(filters_, stats_);
@@ -280,12 +289,16 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onDiffItem   = [this](size_t vis) { requestDiff(vis); };
 
     view_.onFiltersChanged = [this](const ViewFilterState& f) {
+        if (state_ != BusyState::Idle) return;
+        const bool folderChanged = f.folderFilter != filters_.folderFilter;
         filters_ = f;
+        if (folderChanged) rebuildOverviewTree();
         rebuildVisibleRows();
         view_.setViewFilters(filters_, stats_);
     };
 
     view_.onHeaderClicked = [this](int pane, int col) {
+        if (state_ == BusyState::Comparing) return;
         if (sortPane_ == pane && sortColumn_ == col) {
             sortAscending_ = !sortAscending_;
         } else {
@@ -295,6 +308,7 @@ void SyncPresenter::wireViewCallbacks() {
         }
         view_.setSortIndicator(sortPane_, sortColumn_, sortAscending_);
         rebuildVisibleRows();
+        view_.setViewFilters(filters_, stats_);
     };
 
     view_.onSelectionChanged = [this](const std::vector<size_t>& rows) {
@@ -305,13 +319,13 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onPromptReply = [this](int promptId, bool accepted) { engine_.replyPrompt(promptId, accepted); };
 }
 
-void SyncPresenter::refreshConfigs(const std::string& selectName) {
+void SyncPresenter::refreshConfigs(const std::string& compareName) {
     engine_.listProfiles(
-        [this, selectName](std::vector<ProfileInfo> list) {
+        [this, compareName](std::vector<ProfileInfo> list) {
             configs_ = std::move(list);
             view_.setConfigurations(configs_, activeConfig_);
-            if (!selectName.empty()) {
-                selectConfig(selectName, false);
+            if (!compareName.empty()) {
+                selectConfig(compareName, true);
             } else if (configs_.empty()) {
                 view_.setStatusText("Ready — choose two folders and click Compare, or save a configuration.");
             } else if (activeConfig_.empty()) {
@@ -334,17 +348,7 @@ void SyncPresenter::newConfig() {
     pairs_                   = {FolderPair{"", ""}};
     settings_                = SyncSettings{};
     settings_.ignorePatterns = defaultIgnorePatterns();
-    allItems_.clear();
-    equalItems_.clear();
-    equalCount_ = 0;
-    equalBytes_ = 0;
-    visibleToAll_.clear();
-    visibleRowRefs_.clear();
-    selectedVisibleRows_.clear();
-    prevDirBeforeSkip_.clear();
-    multiPairOverrides_.clear();
-    filters_.folderFilter.clear();
-    foundArchives_    = false;
+    filters_ = {};
 
     view_.setConfigurations(configs_, "");
     view_.setFolderPairs(pairs_);
@@ -376,17 +380,7 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
             }
             if (pairs_.empty()) pairs_.push_back(FolderPair{"", ""});
             settings_ = cfg.settings;
-            allItems_.clear();
-            equalItems_.clear();
-            equalCount_ = 0;
-            equalBytes_ = 0;
-            visibleToAll_.clear();
-            visibleRowRefs_.clear();
-            selectedVisibleRows_.clear();
-            prevDirBeforeSkip_.clear();
-            multiPairOverrides_.clear();
-            filters_.folderFilter.clear();
-            foundArchives_    = false;
+            filters_ = {};
 
             view_.setConfigurations(configs_, activeConfig_);
             view_.setFolderPairs(pairs_);
@@ -438,7 +432,7 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
             activeLabel_  = saved.label;
             view_.setWindowTitle("Unison — " + activeConfig_);
             view_.setStatusText("Saved configuration '" + activeConfig_ + "'.");
-            refreshConfigs(activeConfig_);
+            refreshConfigs();
         },
         [this](const std::string&, const std::string& msg) { view_.showError("Save Configuration Failed", msg); });
 }
@@ -475,7 +469,8 @@ void SyncPresenter::deleteCurrentConfig() {
     std::string target = activeConfig_;
     engine_.closeProfile(
         [this, target]() {
-            activeEnginePair_ = -1;
+            clearResults();
+            updateCapabilities();
             engine_.deleteProfile(
                 target,
                 [this, target]() {
@@ -494,6 +489,7 @@ void SyncPresenter::deleteCurrentConfig() {
 
 void SyncPresenter::addFolderPair() {
     if (state_ != BusyState::Idle || pairs_.size() >= 8) return;
+    invalidateComparison();
     pairs_.push_back(FolderPair{"", ""});
     view_.setFolderPairs(pairs_);
     updateCapabilities();
@@ -581,22 +577,7 @@ void SyncPresenter::runCompare() {
 
     state_                 = BusyState::Comparing;
     compareAbortRequested_ = false;
-    hasCompared_           = false;
-    hasScanResult_    = false;
-    foundArchives_    = false;
-    activeEnginePair_ = -1;
-    allItems_.clear();
-    equalItems_.clear();
-    equalCount_ = 0;
-    equalBytes_ = 0;
-    visibleToAll_.clear();
-    visibleRowRefs_.clear();
-    selectedVisibleRows_.clear();
-    prevDirBeforeSkip_.clear();
-    multiPairOverrides_.clear();
-    filters_.folderFilter.clear();
-    view_.setRows({});
-    view_.setProgress(0.0, false);
+    clearResults();
     view_.setStatusText("Comparing folders...");
     updateCapabilities();
 
@@ -679,25 +660,35 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
 
 void SyncPresenter::invalidateComparison() {
     engine_.closeProfile(nullptr, nullptr);
+    if (hasScanResult_ || state_ != BusyState::Idle || activeEnginePair_ >= 0 || !allItems_.empty() || !equalItems_.empty()) {
+        clearResults();
+        view_.setStatusText("Folders changed. Compare again to review the new plan.");
+    }
+}
+
+void SyncPresenter::clearResults() {
+    ++reviewGeneration_;
+    pendingEdits_ = 0;
     hasCompared_ = false;
     hasScanResult_ = false;
     activeEnginePair_ = -1;
+    foundArchives_ = false;
+    allItems_.clear();
+    equalItems_.clear();
+    equalCount_ = 0;
+    equalBytes_ = 0;
+    selectedVisibleRows_.clear();
+    prevDirBeforeSkip_.clear();
+    multiPairOverrides_.clear();
+    filters_.folderFilter.clear();
+    view_.setProgress(0.0, false);
+    rebuildAll();
 }
 
 void SyncPresenter::cancelCompare() {
     invalidateComparison();
     state_                 = BusyState::Idle;
     compareAbortRequested_ = false;
-    foundArchives_         = false;
-    allItems_.clear();
-    equalItems_.clear();
-    equalCount_ = 0;
-    equalBytes_ = 0;
-    visibleToAll_.clear();
-    visibleRowRefs_.clear();
-    selectedVisibleRows_.clear();
-    view_.setProgress(0.0, false);
-    rebuildAll();
     view_.setStatusText("Comparison cancelled.");
     updateCapabilities();
 }
@@ -721,7 +712,7 @@ void SyncPresenter::finishCompare(bool anyEqualUpdates) {
 }
 
 void SyncPresenter::runSync() {
-    if (state_ != BusyState::Idle || !hasCompared_ || stats_.activeItems == 0) return;
+    if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || stats_.activeItems == 0) return;
     auto vp = validPairs();
     if (vp.empty()) return;
 
@@ -818,19 +809,16 @@ void SyncPresenter::finishSync(const SyncResult& res) {
     engine_.closeProfile(nullptr, nullptr);
     hasCompared_      = false;
     activeEnginePair_ = -1;
-    view_.setProgress(res.aborted ? 0.0 : 1.0, !res.aborted);
+    view_.setProgress(0.0, false);
 
     std::ostringstream oss;
-    if (res.aborted) {
-        oss << "Synchronization cancelled (" << res.transferred << " transferred, " << res.notStarted
-            << " not started).";
-    } else if (!res.failed.empty()) {
-        oss << "Synchronization incomplete: " << res.transferred << " transferred, " << res.skipped << " skipped, "
-            << res.failed.size() << " failed.";
-    } else {
-        oss << "Synchronization complete: " << res.transferred << " transferred, " << res.skipped
-            << " skipped, 0 failed.";
-    }
+    const bool incomplete = !res.failed.empty() || !res.partial.empty() || res.notStarted > 0;
+    oss << (res.aborted ? "Sync cancelled" : incomplete ? "Sync incomplete" : "Sync complete")
+        << "   ·   " << res.transferred << " transferred   ·   " << res.skipped << " skipped";
+    if (!res.failed.empty()) oss << "   ·   " << res.failed.size() << " failed";
+    if (!res.partial.empty()) oss << "   ·   " << res.partial.size() << " partial";
+    if (res.notStarted) oss << "   ·   " << res.notStarted << " not started";
+    oss << "   ·   Compare again (F5) to check both sides.";
     view_.setStatusText(oss.str());
     updateCapabilities();
 }
@@ -932,16 +920,25 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
         std::vector<int> indices;
         indices.reserve(uniqueAll.size());
         for (size_t idx : uniqueAll) indices.push_back(allItems_[idx].index);
+        ++pendingEdits_;
+        updateCapabilities();
         engine_.setDirection(
             indices, direction,
-            [this](DirectionResult res) {
+            [this, generation = reviewGeneration_](DirectionResult res) {
+                if (generation != reviewGeneration_) return;
+                --pendingEdits_;
                 for (auto& item : res.items) item.pairIndex = activeEnginePair_;
                 allItems_ = std::move(res.items);
                 rebuildAll();
                 view_.setStatusText(formatSummaryBanner());
                 updateCapabilities();
             },
-            [this](const std::string&, const std::string& msg) { view_.showError("Action Failed", msg); });
+            [this, generation = reviewGeneration_](const std::string&, const std::string& msg) {
+                if (generation != reviewGeneration_) return;
+                --pendingEdits_;
+                updateCapabilities();
+                view_.showError("Action Failed", msg);
+            });
         return;
     }
 
@@ -959,6 +956,18 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
             item.isConflict = (eff == "conflict");
             item.forced     = (eff != item.defaultDirection);
         }
+        // Multi-pair edits are local until Sync. Mirror Common.isDeletion and
+        // riLength here so reversing a copy immediately shows a deletion.
+        const bool right = item.direction == "left_to_right";
+        const auto& source = right ? item.root1 : item.root2;
+        const auto& target = right ? item.root2 : item.root1;
+        const bool directed = right || item.direction == "right_to_left";
+        item.isDeletion = directed && source && source->type == "absent";
+        item.sizeBytes = 0;
+        if (directed && source && !propertiesOnly(item)) {
+            item.sizeBytes = source->sizeBytes;
+            if (target && target->status == "moved_in") item.sizeBytes += target->sizeBytes;
+        }
         multiPairOverrides_[{item.pairIndex, item.path}] = direction;
     }
     rebuildAll();
@@ -967,15 +976,19 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
 }
 
 void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
-    if (state_ != BusyState::Idle || visibleRow >= visibleRowRefs_.size()) return;
+    if (state_ != BusyState::Idle || !hasCompared_ || visibleRow >= visibleRowRefs_.size()) return;
     const auto& ref = visibleRowRefs_[visibleRow];
     const std::string targetPath = ref.allIdx && !ref.isSubItem ? allItems_[*ref.allIdx].path : ref.relPath;
     if (targetPath.empty()) return;
 
     const bool singleActivePair = (activeEnginePair_ >= 0 && validPairs().size() == 1);
+    ++pendingEdits_;
+    updateCapabilities();
     engine_.ignorePath(
         targetPath, mode,
-        [this, singleActivePair](IgnoreResult res) {
+        [this, singleActivePair, generation = reviewGeneration_](IgnoreResult res) {
+            if (generation != reviewGeneration_) return;
+            --pendingEdits_;
             if (!res.pattern.empty() &&
                 std::find(settings_.ignorePatterns.begin(), settings_.ignorePatterns.end(), res.pattern) ==
                     settings_.ignorePatterns.end()) {
@@ -1005,7 +1018,12 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
             }
             updateCapabilities();
         },
-        [this](const std::string&, const std::string& msg) { view_.showError("Exclude Filter Failed", msg); });
+        [this, generation = reviewGeneration_](const std::string&, const std::string& msg) {
+            if (generation != reviewGeneration_) return;
+            --pendingEdits_;
+            updateCapabilities();
+            view_.showError("Exclude Filter Failed", msg);
+        });
 }
 
 void SyncPresenter::requestDiff(size_t visibleRow) {
@@ -1035,9 +1053,11 @@ void SyncPresenter::computeStats() {
     ViewStats st;
     st.totalItems    = static_cast<int>(allItems_.size());
     st.countEqual    = equalCount_;
+    st.equalSample   = static_cast<int>(equalItems_.size());
     st.equalBytes    = equalBytes_;
     st.hasCompared   = hasScanResult_;
     st.foundArchives = foundArchives_;
+    st.pairCount     = hasScanResult_ ? static_cast<int>(validPairs().size()) : 0;
 
     auto tallySide = [](const std::optional<ReplicaState>& rs, int& dirs, int& files, int64_t& bytes) {
         if (!rs || rs->type == "absent") return;
@@ -1059,26 +1079,29 @@ void SyncPresenter::computeStats() {
         tallySide(item.root1, st.leftDirs, st.leftFiles, st.leftBytes);
         tallySide(item.root2, st.rightDirs, st.rightFiles, st.rightBytes);
 
-        if (item.kind == "problem") {
-            ++st.countExcluded;
-            continue;
-        }
-        if (item.isConflict) {
-            if (item.forced) ++st.countExcluded;
-            else ++st.countConflicts;
-            continue;
+        const auto action = actionIconFor(item);
+        switch (action) {
+        case SyncActionIcon::Error: ++st.errors; ++st.countExcluded; continue;
+        case SyncActionIcon::Excluded: ++st.countExcluded; continue;
+        case SyncActionIcon::Conflict: ++st.countConflicts; continue;
+        case SyncActionIcon::Merge: ++st.merges; ++st.activeItems; continue;
+        default: break;
         }
         ++st.activeItems;
-        if (item.isDeletion) ++st.countDeletes;
-        if (item.direction == "left_to_right") {
-            ++st.countLeftToRight;
-            st.bytesToRight += item.sizeBytes;
-            st.totalBytes += item.sizeBytes;
-        } else if (item.direction == "right_to_left") {
-            ++st.countRightToLeft;
-            st.bytesToLeft += item.sizeBytes;
-            st.totalBytes += item.sizeBytes;
+        const bool right = item.direction == "left_to_right";
+        auto& dest = right ? st.toRight : st.toLeft;
+        if (item.isDeletion) {
+            ++dest.deleted;
+            ++st.countDeletes;
+            continue;
         }
+        // Direction chips and Deletes are mutually exclusive in the view.
+        ++(right ? st.countLeftToRight : st.countRightToLeft);
+        (right ? st.bytesToRight : st.bytesToLeft) += item.sizeBytes;
+        st.totalBytes += item.sizeBytes;
+        if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
+        else if (propertiesOnly(item)) ++dest.properties;
+        else ++dest.replaced;
     }
     stats_ = st;
 }
@@ -1201,16 +1224,26 @@ void SyncPresenter::rebuildOverviewTree() {
 }
 
 void SyncPresenter::rebuildVisibleRows() {
+    // ListView::setItemCount clears the selection, even for a same-size sort.
+    if (!selectedVisibleRows_.empty()) {
+        selectedVisibleRows_.clear();
+        updateCapabilities();
+    }
     std::string query = filters_.searchText;
     std::transform(query.begin(), query.end(), query.begin(), lowerAscii);
     visibleToAll_.clear();
     visibleRowRefs_.clear();
+    stats_.hiddenActions = stats_.activeItems;
+    stats_.hiddenDeletes = stats_.countDeletes;
 
     for (size_t i = 0; i < allItems_.size(); ++i) {
         const auto& item = allItems_[i];
 
-        // Overview folder filter
-        if (!matchesFolderFilter(item, filters_.folderFilter)) continue;
+        // A nested overview entry may belong to one indivisible folder action.
+        const auto& folder = filters_.folderFilter;
+        if (!matchesFolderFilter(item, folder) &&
+            !(isDirItem(item) && folder.size() > item.path.size() &&
+              folder.compare(0, item.path.size(), item.path) == 0 && folder[item.path.size()] == '/')) continue;
 
         // Text search filter (matches item path or any expanded child filename)
         if (!query.empty()) {
@@ -1237,6 +1270,10 @@ void SyncPresenter::rebuildVisibleRows() {
         }
         if (!catShown) continue;
 
+        if (!itemIsExcluded(item)) {
+            --stats_.hiddenActions;
+            if (item.isDeletion) --stats_.hiddenDeletes;
+        }
         visibleToAll_.push_back(i);
     }
 
@@ -1324,16 +1361,13 @@ void SyncPresenter::rebuildVisibleRows() {
 
     std::string activeSyntheticFolder;
 
+    // Search selects whole actions. A matching child must not conceal its
+    // siblings, which are copied or deleted with the same folder.
     auto emitDirChildren = [&](auto& self, size_t parentAllIdx, const ReconItem& parent,
                                const std::vector<DirChild>& kids, const std::string& parentRelPath, bool onLeft,
                                bool onRight, int depth) -> void {
         for (const auto& child : kids) {
             std::string childPath = parentRelPath.empty() ? child.name : (parentRelPath + "/" + child.name);
-            bool selfMatches      = query.empty() || containsInsensitive(childPath, query) ||
-                               containsInsensitive(parent.path, query);
-            bool childSubMatches = !child.children.empty() && searchMatchesChildren(child.children, query);
-            if (!selfMatches && !childSubMatches) continue;
-
             rows.append(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
             visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}, childPath, depth, true});
 
@@ -1462,7 +1496,7 @@ void SyncPresenter::rebuildVisibleRows() {
                     grp.dimmed           = true;
                     grp.reason           = CompareReason::Equal;
                     grp.action           = SyncActionIcon::None;
-                    grp.tooltip          = activeSyntheticFolder + "  (matching folder)";
+                    grp.tooltip          = activeEqFolder + "  (matching folder)";
                     rows.append(std::move(grp));
                     visibleRowRefs_.push_back(VisibleRowRef{std::nullopt, {}, dir});
                 }
@@ -1501,7 +1535,6 @@ void SyncPresenter::rebuildVisibleRows() {
     }
 
     stats_.visibleRows = static_cast<int>(rows.size());
-    stats_.totalRows   = stats_.visibleRows + (filters_.showEqual ? 0 : equalCount_);
     view_.setRows(std::move(rows));
 }
 
@@ -1743,29 +1776,26 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
 
 std::string SyncPresenter::formatSummaryBanner() const {
     std::ostringstream oss;
-    if (stats_.activeItems > 0) {
-        oss << "Ready to synchronize — " << stats_.activeItems
-            << (stats_.activeItems == 1 ? " action queued" : " actions queued");
-        if (stats_.countConflicts > 0) {
-            oss << ", " << stats_.countConflicts << (stats_.countConflicts == 1 ? " conflict" : " conflicts");
-        }
-    } else if (stats_.countConflicts > 0) {
-        oss << stats_.countConflicts
-            << (stats_.countConflicts == 1 ? " conflict requires resolution" : " conflicts require resolution");
+    if (stats_.activeItems) {
+        oss << "Review the arrows before synchronizing. Uncheck an action to skip it.";
+    } else if (stats_.countConflicts) {
+        oss << "Choose a direction for each conflict or leave it unchecked.";
     } else {
-        oss << "No active actions selected";
+        oss << "No actions selected.";
     }
-    if (hasScanResult_) {
-        oss << (foundArchives_ ? "  •  Unison archive active" : "  •  First-time comparison (no archive)");
-    }
+    if (stats_.merges) oss << "   Merges: " << stats_.merges;
+    if (stats_.countConflicts) oss << "   Unresolved conflicts: " << stats_.countConflicts;
+    if (stats_.countExcluded) oss << "   Skipped: " << stats_.countExcluded;
+    if (stats_.errors) oss << " (including " << stats_.errors << (stats_.errors == 1 ? " error)" : " errors)");
     return oss.str();
 }
 
 void SyncPresenter::updateCapabilities() {
     UiCapabilities caps;
+    caps.reviewing       = hasCompared_;
     caps.busy            = (state_ != BusyState::Idle);
     caps.canCompare      = (state_ == BusyState::Idle && !validPairs().empty());
-    caps.canSync         = (state_ == BusyState::Idle && hasCompared_ && stats_.activeItems > 0);
+    caps.canSync         = (state_ == BusyState::Idle && hasCompared_ && !pendingEdits_ && stats_.activeItems > 0);
     caps.canAbort        = (state_ == BusyState::Comparing || state_ == BusyState::Syncing);
     caps.canActOnItems   = (state_ == BusyState::Idle && hasCompared_ && !selectedVisibleRows_.empty());
     caps.canDiff         = (state_ == BusyState::Idle && hasCompared_ && selectedVisibleRows_.size() == 1);

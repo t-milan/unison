@@ -23,7 +23,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 ## 3. Make the plan clear before Sync
 
-- [ ] Summarize new files, replacements, deletions, conflicts, skipped work and bytes by direction across all pairs. Flag operations hidden by filters and provide a way to review them. The [user guide](USER_GUIDE.md#review-changes) currently warns that hidden rows can still synchronize.
+- [x] Show the [sync plan](USER_GUIDE.md#review-changes) across all pairs, with counts and transfer estimates per destination. Flag hidden actions and deletions, offer **Show all changes** and require an explicit choice before including hidden actions.
+- [ ] Walk through a mixed multi-pair plan with a new user. Check whether the distinction between one folder action and its children is clear, especially when the engine limits the listing. Decide how to inspect the remaining children before accepting a large folder deletion.
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
 - [ ] Show the current comparison phase, folder, elapsed time and work examined, so a long USB HDD scan is visibly progressing. Show overall and per-pair transfer progress alongside the existing rate and ETA. Test cancellation throughout and confirm locks are released on exit.
 
@@ -31,7 +32,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 - [ ] Keep files that Sync deletes or overwrites, in the Recycle Bin or a version folder on the same volume, and make this the desktop default. Decide retention, space limits, behavior on drives without a Recycle Bin and how the user restores a file. Check how the inherited `backup` preferences interact with [desktop profile support](adr/0011-desktop-profile-compatibility.md). Keeping a copy must not weaken staging, identity checks or archive commit.
 - [ ] Test physical USB unplug and reattachment during Compare and Sync, including a different drive assigned the original letter. Exercise volume mount points, sleep, hibernation, abrupt exit and locked files.
-- [ ] Keep a completion report with completed, failed and unstarted work per pair, actionable errors and a safe path to compare again. Show recent configurations and their last outcome.
+- [ ] The current comparison shows read-only outcomes and a prompt to compare again. Keep a completion report across comparisons with completed, failed and unstarted work per pair and actionable errors. Show recent configurations and their last outcome.
 
 ## 5. Explain errors without jargon
 

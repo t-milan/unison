@@ -13,6 +13,9 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- The Windows desktop guides folder selection and shows a [plan for each destination](docs/USER_GUIDE.md#review-changes). Search with Ctrl+F and reveal all changes with Ctrl+Shift+F. Synchronize warns about actions hidden by search, Overview or view filters. Enter in the search box no longer starts a transfer.
+- Changing folders or comparison settings clears obsolete results. Saving a configuration keeps review decisions. Launching with `--profile` waits for saved configurations to load before comparing. After Sync the center column shows outcomes and F5 compares again.
+
 - On Windows, Compare reads file sizes, times and attributes from folder listings instead of opening each file. An unchanged comparison of 100,000 files per side on an NVMe drive took [1.9 s instead of 9.7 s](docs/BENCHMARKING.md#reading-metadata-from-directory-entries). Windows can leave a listing out of date for a hard-linked file changed through another name, and for a file a program is still writing. Set the new `openeachfile` preference, or **Check each file directly when comparing** in the desktop settings, to open each file as before. Files are still checked again before Sync replaces them. Network shares, links and file systems without this listing always open each file.
 - Compare lists Windows folders without reading legacy 8.3 short names. An unchanged comparison of 100,000 files per side took [18% less time](docs/BENCHMARKING.md#listing-directories-without-short-names) on an NVMe drive. A drive or share lost while Compare reads a folder now stops the comparison with a storage error.
 

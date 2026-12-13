@@ -182,16 +182,23 @@ int main(int argc, char** argv) {
               btnFiltLtoR && btnFiltEq);
     check("Configuration panel lists 1 saved job", lvConfigs->itemCount() == 1);
 
-    // 1. Drag-and-drop folders onto Left and Right panes sets Pair 0 paths and enables Compare
+    // The empty comparison still accepts drops on the two respective sides.
+    auto* empty = win.getById<velo::Border>("emptyPanel");
+    auto* title = win.getById<velo::Label>("emptyTitle");
+    auto* search = win.getById<velo::TextBox>("txtSearch");
+    auto* notice = win.getById<velo::Label>("filterMessage");
+    check("initial view guides folder selection", empty->isVisible() && title->getText() == "Choose two folders");
     if (win.onFileDropped) {
-        win.onFileDropped("C:/DroppedLeft", {lvLeft->bounds.x + 20, lvLeft->bounds.y + 20});
-        win.onFileDropped("C:/DroppedRight", {lvRight->bounds.x + 20, lvRight->bounds.y + 20});
+        const auto area = empty->bounds;
+        win.onFileDropped("C:/DroppedLeft", {area.x + 20, area.y + 20});
+        win.onFileDropped("C:/DroppedRight", {area.x + area.w - 20, area.y + 20});
     }
     fx.app.processEvents();
     check("drag-and-drop populated pair 0 paths",
           presenter.folderPairs()[0].left == "C:/DroppedLeft" &&
               presenter.folderPairs()[0].right == "C:/DroppedRight");
     check("Compare button enabled after folder drop", btnCompare->isEnabled());
+    check("Compare is primary during setup", btnCompare->isDefault() && title->getText() == "Ready to compare");
 
     if (large) {
         auto measure = [&](auto action) {
@@ -235,6 +242,25 @@ int main(int argc, char** argv) {
           lvLeft->itemCount() == 62 && lvCenter->itemCount() == 62 && lvRight->itemCount() == 62);
     check("Overview ListView populated with root + 2 folders", lvOverview->itemCount() == 3);
     check("Synchronize button enabled", btnSync->isEnabled());
+    check("review replaces setup without making Sync the Enter action",
+          !empty->isVisible() && !btnCompare->isDefault() && !btnSync->isDefault());
+    check("destination plan counts replacements",
+          win.getById<velo::Label>("lblFooterRight")->getText().find("29 replacements") != std::string::npos);
+    sdltest::tap(win, SDLK_F, SDL_KMOD_CTRL);
+    fx.app.processEvents();
+    check("Ctrl+F focuses path search", win.focusedWidget() == search);
+    sdltest::press(win, SDLK_M);
+    sdltest::typeText(win, "missing.txt");
+    sdltest::key(win, SDLK_M, false);
+    fx.app.processEvents();
+    check("empty search explains hidden work", title->getText() == "No results in this view" &&
+          notice->isVisible() && notice->getText().find("59 actions hidden") != std::string::npos);
+    sdltest::tap(win, SDLK_RETURN);
+    fx.app.processEvents();
+    check("Enter in search does not sync", !win.hasDialog() && !engine.syncCalls);
+    sdltest::tap(win, SDLK_ESCAPE);
+    fx.app.processEvents();
+    check("Escape restores all paths", search->getText().empty() && lvLeft->itemCount() == 62);
 
     // 3. Synchronized vertical scrolling across all 3 panes
     lvRight->scrollTo(0, 180, velo::ScrollViewer::Scroll::Jump);
@@ -273,14 +299,20 @@ int main(int argc, char** argv) {
     sdltest::clickCenter(win, "btnFilterLtoR");
     fx.app.processEvents();
     check("toggling Left->Right filter reduced visible rows", lvLeft->itemCount() < 62);
-    sdltest::clickCenter(win, "btnFilterLtoR");
+    view.onOverviewFolderSelected("docs");
     fx.app.processEvents();
-    check("re-enabling Left->Right filter restored 62 rows", lvLeft->itemCount() == 62);
+    sdltest::clickCenter(win, "btnShowAll");
+    fx.app.processEvents();
+    check("show all resets folder, chips and hidden count", lvLeft->itemCount() == 62 &&
+          lvOverview->isSelected(0) && btnFiltLtoR->isChecked() && !notice->isVisible() &&
+          presenter.stats().hiddenActions == 0);
 
     // 8. Click Synchronize
     sdltest::clickCenter(win, "btnSync");
     fx.app.processEvents();
     check("clicking Synchronize ran engine sync", engine.syncCalls == 1);
+    check("completed comparison hides the plan", !win.getById<velo::Border>("planFooter")->isVisible() &&
+          !btnSync->isEnabled() && btnCompare->isDefault());
 
     // 9. Add & remove multiple folder pairs via '+' and '-' buttons (regression test for deferred rebuild)
     for (int expected = 2; expected <= 4; ++expected) {
@@ -297,6 +329,9 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     fx.app.processEvents();
     check("clicking '-' removed folder pair safely", presenter.folderPairs().size() == 3);
+    check("pair changes cleared the old review", lvLeft->itemCount() == 0 && empty->isVisible());
+    view.onCompare();
+    fx.app.processEvents();
 
     // 10. Context menu Exclude via filter submenu adapts to file (3 choices incl. *.ext) vs folder (2 choices, no ext)
     if (auto* cm = lvLeft->contextMenu(); cm && cm->onOpening) {
@@ -325,6 +360,17 @@ int main(int argc, char** argv) {
         }
     }
 
+    engine.scanRes.items.clear();
+    engine.scanRes.equalCount = 2;
+    engine.scanRes.equalItems = {EqualItem{0, "same.txt", "file", 50, 0}};
+    view.onCompare();
+    fx.app.processEvents();
+    check("matching comparison explains next step", title->getText() == "No differences found" && !btnSync->isEnabled());
+    sdltest::clickCenter(win, "btnFilterEqual");
+    fx.app.processEvents();
+    check("matching sample disclosed", lvLeft->itemCount() == 1 && notice->isVisible() &&
+          notice->getText().find("1 of 2") != std::string::npos);
+
     // 11. Unified Settings & Filter modal dialog opens cleanly on Filter (F7) and Synchronization (F8) tabs
     sdltest::clickCenter(win, "btnFilter");
     fx.app.processEvents();
@@ -335,6 +381,29 @@ int main(int argc, char** argv) {
     fx.app.setTheme(velo::Theme::light());
     fx.app.processEvents();
     check("light theme restored", !win.theme().isDark);
+
+    // Exercise the toolbar guard in a separate window, without a real transfer.
+    HeadlessFakeEngine guardedEngine;
+    VeloSyncView guarded(fx.app);
+    SyncPresenter guardedPresenter(guardedEngine, guarded);
+    guarded.onFolderPathChanged(0, false, "C:/Left");
+    guarded.onFolderPathChanged(0, true, "C:/Right");
+    ReconItem deletion;
+    deletion.kind = "different";
+    deletion.path = "gone";
+    deletion.direction = "left_to_right";
+    deletion.isDeletion = true;
+    guardedEngine.scanRes.items = {deletion};
+    guarded.onCompare();
+    auto filters = guardedPresenter.filters();
+    filters.showDeletes = false;
+    guarded.onFiltersChanged(filters);
+    fx.app.processEvents();
+    check("hidden deletion identified", guarded.window().getById<velo::Label>("filterMessage")
+          ->getText().find("1 deletion") != std::string::npos);
+    sdltest::clickCenter(guarded.window(), "btnSync");
+    fx.app.processEvents();
+    check("toolbar requires review of hidden deletion", guarded.window().hasDialog() && !guardedEngine.syncCalls);
 
     std::printf("Headless dual-pane VeloSyncView UI tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

@@ -134,7 +134,21 @@ struct ViewFilterState {
     std::string folderFilter;
 };
 
+struct DestinationPlan {
+    int added = 0;
+    int replaced = 0;
+    int properties = 0;
+    int deleted = 0;
+};
+
 struct ViewStats {
+    DestinationPlan toLeft, toRight;
+    int pairCount = 0;
+    int merges = 0;
+    int errors = 0;
+    int hiddenActions = 0;
+    int hiddenDeletes = 0;
+    int equalSample = 0;
     int countLeftToRight = 0;
     int countRightToLeft = 0;
     int countConflicts   = 0;
@@ -156,12 +170,12 @@ struct ViewStats {
     int rightFiles     = 0;
     int64_t rightBytes = 0;
     int visibleRows    = 0;
-    int totalRows      = 0;
     bool hasCompared   = false;
     bool foundArchives = false;
 };
 
 struct UiCapabilities {
+    bool reviewing        = false;
     bool canCompare       = false;
     bool canSync          = false;
     bool canAbort         = false;

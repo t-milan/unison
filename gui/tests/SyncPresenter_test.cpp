@@ -43,6 +43,8 @@ public:
 
     bool deferScan = false;
     std::function<void(ScanResult)> pendingScanOk;
+    bool deferDirection = false;
+    std::function<void(DirectionResult)> pendingDirection;
     bool deferSync = false;
     std::function<void(SyncResult)> pendingSyncOk;
     std::string lastIgnoredPath;
@@ -130,6 +132,10 @@ public:
                       std::function<void(DirectionResult)> onOk, ErrorFn) override {
         lastDirIndices   = indices;
         lastDirRequested = direction;
+        if (deferDirection) {
+            pendingDirection = std::move(onOk);
+            return;
+        }
         for (int idx : indices) {
             if (idx >= 0 && static_cast<size_t>(idx) < nextScan.items.size()) {
                 auto& item = nextScan.items[idx];
@@ -241,6 +247,15 @@ int main() {
     check("ready populated archive directory", view.archiveDir == "C:/tmp/unison");
     check("saved configurations listed", view.configs.size() == 2 && view.configs[0].name == "work");
     check("compare initially disabled with empty paths", !view.caps.canCompare);
+    {
+        FakeEngineClient startup;
+        startup.profiles = engine.profiles;
+        FakeSyncView startupView;
+        SyncPresenter fromShortcut(startup, startupView, "work");
+        startup.emitReady();
+        check("startup profile compares after loading jobs",
+              startupView.activeConfig == "work" && startup.scanCalls == 1);
+    }
     view.onSelectConfig("restricted", true);
     check("CLI-only profile cannot be run as unrestricted roots",
           !view.caps.canCompare && engine.scanCalls == 0 && view.activeConfig.empty() &&
@@ -278,6 +293,9 @@ int main() {
     // 4. Overview folder selection scopes dual-pane rows
     view.onOverviewFolderSelected("docs");
     check("selecting 'docs' in Overview filtered to 3 rows (header + 2 files)", view.rows.size() == 3);
+    check("overview hides one action without changing the plan",
+          view.stats.hiddenActions == 1 && view.stats.toLeft.added == 1 && view.stats.toRight.added == 1 &&
+          view.stats.bytesToLeft == 4096 && view.stats.bytesToRight == 1024 && view.stats.totalBytes == 5120);
     view.onOverviewFolderSelected("");
     check("selecting root in Overview restored 5 rows", view.rows.size() == 5);
 
@@ -294,6 +312,8 @@ int main() {
     view.onToggleItemCheck(2); // guide.md (L->R) -> exclude
     check("unchecking guide.md sent skip", engine.lastDirRequested == "skip");
     check("guide.md now unchecked/excluded", !view.rows[2].checked && view.rows[2].action == SyncActionIcon::Excluded);
+    check("skipped work removed from plan", view.stats.countExcluded == 1 && !view.stats.toRight.added &&
+          view.stats.totalBytes == 4096);
     view.onToggleItemCheck(2); // restore previous L->R
     check("re-checking guide.md restored left_to_right", engine.lastDirRequested == "left_to_right" && view.rows[2].checked);
 
@@ -328,7 +348,14 @@ int main() {
               view.overview.children[1].name == "subfolder" && view.overview.children[1].itemCount == 3);
     view.onOverviewFolderSelected("::files");
     check("selecting Files in Overview shows only root file", view.rows.size() == 1);
+    check("folder copy counts once regardless of children", view.stats.hiddenActions == 1 &&
+          view.stats.activeItems == 2 && view.stats.toRight.added == 1);
     view.onOverviewFolderSelected("");
+    f = view.filters;
+    f.searchText = "lightning";
+    view.onFiltersChanged(f);
+    check("matching child reveals the whole folder action", view.stats.hiddenActions == 1 && view.rows.size() == 3);
+    view.onFiltersChanged({});
 
     // 6c. Equal items hidden by default, shown when showEqual toggled on; Swap pair swaps Left & Right
     engine.nextScan.equalItems = {EqualItem{0, "same.png", "file", 4096, 1733700000.0}};
@@ -346,6 +373,8 @@ int main() {
     view.onFiltersChanged(feq);
 
     view.onSwapFolderPair(0);
+    check("swapping clears obsolete data and disables sync", !view.stats.hasCompared && !view.caps.canSync &&
+          !view.rows.size() && !view.stats.activeItems && !view.overview.itemCount);
     check("swapFolderPair exchanged Left and Right paths",
           view.pairs[0].left == "C:/Right" && view.pairs[0].right == "C:/Left");
     view.onSwapFolderPair(0);
@@ -361,6 +390,20 @@ int main() {
     const int scansBeforePairs = engine.scanCalls;
     const int syncsBeforePairs = engine.syncCalls;
     view.onCompare();
+    check("plan totals both pairs", view.stats.pairCount == 2 && view.stats.activeItems == 4 &&
+          view.stats.bytesToRight == 13496 && view.stats.bytesToLeft == 20000 && !view.stats.hiddenActions);
+    view.onSetDirection({0}, "left_to_right");
+    check("reversing one copy previews a deletion on the right", view.stats.toRight.deleted == 1 &&
+          view.stats.toLeft.added == 1 && view.stats.bytesToLeft == 10000 && view.stats.bytesToRight == 13496 &&
+          view.stats.countLeftToRight == 2 && view.rows[0].action == SyncActionIcon::DeleteRight);
+    f = view.filters;
+    f.showDeletes = false;
+    view.onFiltersChanged(f);
+    check("hidden deletion included exactly once", view.stats.hiddenActions == 1 && view.stats.hiddenDeletes == 1);
+    view.onFiltersChanged({});
+    view.onSetDirection({0}, "revert");
+    check("revert restores directional bytes and deletes", view.stats.bytesToLeft == 20000 &&
+          !view.stats.countDeletes && !view.stats.hiddenActions);
     view.onSync();
     check("two-pair Compare and Sync scan once per pair",
           engine.scanCalls == scansBeforePairs + 2 && engine.syncCalls == syncsBeforePairs + 2);
@@ -389,7 +432,8 @@ int main() {
     view.onAbort();
     check("abort forwarded", engine.abortCalls == 1);
     engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
-    check("sync ended cleanly", !presenter.isBusy());
+    check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
+          view.status.find("1 not started") != std::string::npos);
 
     // 9. New configuration prompts Save As when saving unnamed config, and initializes default OS exclusions
     view.onNewConfig();
@@ -480,6 +524,30 @@ int main() {
     view.onSettingsChanged(eachFile);
     view.onCompare();
     check("openEachFile forwarded as openeachfile pref", sentPref("openeachfile = true"));
+
+    auto metadata = makeItem(1, "date", "right_to_left", false, false, 0, true, true);
+    metadata.root1->status = "unchanged";
+    metadata.root2->status = "props_changed";
+    ReconItem problem;
+    problem.kind = "problem";
+    problem.path = "blocked";
+    problem.index = 3;
+    engine.nextScan.items = {makeItem(0, "changed", "right_to_left", false, false, 42, true, true),
+                             metadata, makeItem(2, "merge", "merge", false, false, 0, true, true), problem};
+    view.onCompare();
+    check("metadata, merges and errors distinct from replacements", view.stats.toLeft.replaced == 1 &&
+          view.stats.toLeft.properties == 1 && view.stats.merges == 1 && view.stats.errors == 1 &&
+          view.stats.activeItems == 3 && view.stats.totalBytes == 42);
+    view.onSaveConfig();
+    check("saving preserves review decisions", view.caps.canSync && view.rows.size() == 4);
+    engine.deferDirection = true;
+    const int beforeEdit = engine.syncCalls;
+    view.onSetDirection({1}, "skip");
+    view.onSync();
+    check("sync waits for pending review edit", !view.caps.canSync && engine.syncCalls == beforeEdit);
+    view.onSwapFolderPair(0);
+    engine.pendingDirection(DirectionResult{1, engine.nextScan.items, {}});
+    check("late edit cannot restore an obsolete plan", !view.stats.hasCompared && !view.rows.size());
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

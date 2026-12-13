@@ -14,7 +14,7 @@ namespace unison {
 
 class SyncPresenter {
 public:
-    SyncPresenter(IEngineClient& engine, ISyncView& view);
+    SyncPresenter(IEngineClient& engine, ISyncView& view, std::string initialProfile = {});
     // Deferred review rows call back into the presenter. The view must outlive it.
     ~SyncPresenter();
 
@@ -34,10 +34,10 @@ public:
 private:
     enum class BusyState { Idle, Comparing, Syncing };
 
-    void wireEngineCallbacks();
+    void wireEngineCallbacks(std::string initialProfile);
     void wireViewCallbacks();
 
-    void refreshConfigs(const std::string& selectName = {});
+    void refreshConfigs(const std::string& compareName = {});
     void newConfig();
     void selectConfig(const std::string& name, bool andCompare);
     void saveCurrentConfig();
@@ -54,6 +54,7 @@ private:
     void comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices);
     void finishCompare(bool anyEqualUpdates);
     void invalidateComparison();
+    void clearResults();
     void cancelCompare();
 
     void runSync();
@@ -115,6 +116,8 @@ private:
     bool compareAbortRequested_ = false;
     bool hasCompared_          = false;
     bool hasScanResult_    = false;
+    uint64_t reviewGeneration_ = 0;
+    int pendingEdits_ = 0;
     bool foundArchives_    = false;
     int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
 

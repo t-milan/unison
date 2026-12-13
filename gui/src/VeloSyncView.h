@@ -98,6 +98,9 @@ private:
     void handleFileDrop(const std::string& path, SDL_Point at);
     void flattenOverviewNode(const OverviewNode& node, int depth);
     void updateModeIndicators();
+    void updateReview();
+    void showAllChanges();
+    void requestSync();
 
     bool renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const;
     bool renderCenterActionCell(const velo::ListView::CellDraw& draw) const;
@@ -118,6 +121,8 @@ private:
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
     ViewFilterState filters_;
+    ViewStats stats_;
+    UiCapabilities caps_;
     ReviewRows rows_;
     std::vector<PairRowWidgets> pairWidgets_;
     std::vector<OverviewRow> overviewRows_;
@@ -155,6 +160,13 @@ private:
     velo::Label* lblFooterLeft_   = nullptr;
     velo::Label* lblFooterCenter_ = nullptr;
     velo::Label* lblFooterRight_  = nullptr;
+    velo::Border* emptyPanel_     = nullptr;
+    velo::Label* emptyTitle_      = nullptr;
+    velo::Label* emptyHint_       = nullptr;
+    velo::Grid* filterNotice_     = nullptr;
+    velo::Label* filterMessage_   = nullptr;
+    velo::Button* btnShowAll_     = nullptr;
+    velo::Border* planFooter_     = nullptr;
 
     // Bottom bar: Semantic Fluent filter chips + transfer summary + status/progress
     velo::FilterChip* btnFilterLtoR_     = nullptr;

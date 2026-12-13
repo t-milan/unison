@@ -28,15 +28,7 @@ int main(int argc, char* argv[]) try {
     velo::Application app;
     unison::EngineProcess engine(enginePath, [&app](std::function<void()> fn) { app.post(std::move(fn)); });
     unison::VeloSyncView view(app);
-    unison::SyncPresenter presenter(engine, view);
-
-    if (!initialProfile.empty()) {
-        auto prevReady = engine.onReady;
-        engine.onReady = [prevReady, &view, initialProfile](const unison::EngineReadyInfo& info) {
-            if (prevReady) prevReady(info);
-            if (view.onSelectConfig) view.onSelectConfig(initialProfile, true);
-        };
-    }
+    unison::SyncPresenter presenter(engine, view, initialProfile);
 
     std::string err;
     presenter.initialize(err);

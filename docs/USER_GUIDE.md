@@ -4,9 +4,9 @@ Start with [a local build](../INSTALL.md) and two disposable directories. If you
 
 ## First comparison
 
-1. Put a small text file in the left folder. Leave the right folder empty. Choose both paths with Browse or drag folders into the path fields.
+1. Put a small text file in the left folder. Leave the right folder empty. Use **Choose left folder** and **Choose right folder**, or drop a folder on each half of the workspace.
 2. Leave **Two-way** selected. Choose **Compare** (F5). Expect one proposed copy to the right. Compare can write synchronization history and hold locks while you review.
-3. Check the center column and the transfer summary. Choose **Synchronize** (F9). Confirm that each folder now contains the same file.
+3. Check the center column and the **Sync plan** under the two lists. Choose **Synchronize** (F9). Check the result in the center column and confirm that each folder now contains the same file.
 4. Compare again. There should be no differences. Edit the file on both sides and compare to see how a conflict is presented. Review both versions before choosing a direction.
 5. Save the configuration under a new name to reuse the pair. For multiple pairs, add up to eight independent pairs. They run sequentially. A completed pair remains changed if a later pair fails.
 
@@ -23,11 +23,15 @@ Update can overwrite files even when it preserves destination-only files. Check 
 
 ## Review changes
 
-- The Overview and bottom view filters change what you see. Hidden rows can still synchronize. Check totals across all pairs.
+- Read the plan under each destination. **To right** means the right folder will change. Check new items, replacements, metadata changes and deletions before you start. Byte totals are estimates for directional transfers and exclude merges. One action can affect an entire folder, including every file listed beneath it. Pair numbers identify which folders a row belongs to.
+- **Ctrl+F** searches paths. **Esc** clears the search while the search box has focus. Searching for a child of a folder being copied or deleted shows the whole folder action. **Matching** shows identical files. For large comparisons the app shows a sample and reports the full count.
+- Overview, search and the buttons under **Show** only change the view. If they hide planned work, the app reports how many actions are hidden, including any deletions. **Show all changes** (Ctrl+Shift+F) clears these view restrictions and keeps your decisions, scan rules and Matching preference.
+- If you choose **Synchronize** with actions hidden, the default choice is **Show all changes**. **Cancel** leaves the view alone. **Sync all** includes the hidden actions. Unresolved conflicts and skipped items stay out of the transfer.
 - Use **Exclude Temporarily** (Ctrl+K) to skip a selected operation. A persistent exclusion changes the filter and can be saved automatically in the active configuration.
 - Use the filter dialog (F7) for exclude patterns, exceptions, file size and date limits. Include rules override exclusions. A new configuration excludes common Windows system folders and OS metadata by default.
 - A text diff is available for a single folder pair. Resolve a conflict by choosing the version to propagate or skip it and reconcile manually.
-- After changing folders, mode or filters, compare again. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
+- After changing folders, mode or scan rules, compare again. Saving the current configuration keeps your review open. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
+- After Sync the list shows the previous comparison with read-only outcomes. **Not confirmed** means no outcome was received for that action. Check both folders and press **F5** before retrying. A partial or cancelled sync may already have changed files.
 
 ## Windows folders
 

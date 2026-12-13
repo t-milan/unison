@@ -41,6 +41,9 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             <MenuItem id="mnuFilters" header="_Filter Rules..." shortcut="F7" />
         </MenuItem>
         <MenuItem header="_View">
+            <MenuItem id="mnuSearch" header="_Find path" shortcut="Ctrl+F" />
+            <MenuItem id="mnuShowAll" header="Show all _changes" shortcut="Ctrl+Shift+F" />
+            <Separator />
             <MenuItem header="_Theme">
                 <MenuItem id="mnuThemeSys" header="_System" group="theme" checked="true" />
                 <MenuItem id="mnuThemeLight" header="_Light" group="theme" />
@@ -49,21 +52,21 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
         </MenuItem>
     </Menu>
     <Grid rows="auto,*,auto" padding="10" rowspacing="8">
-        <!-- Row 0: Prominent FreeFileSync-style Top Toolbar -->
+        <!-- Compare is the default during setup. Sync always requires an explicit action. -->
         <Border row="0" background="card" borderbrush="card" cornerradius="6" padding="10,8">
-            <Grid columns="auto,auto,auto,auto,*,auto,auto,auto" columnspacing="8">
+            <Grid columns="auto,auto,*,auto,auto,auto,auto" columnspacing="8">
                 <Button id="btnCompare" column="0" text="Compare" width="138" height="38" enabled="false"
                         valign="center" tooltip="Compare all configured folder pairs (F5)" />
                 <IconButton id="btnSettings" column="1" iconsize="18" monochrome="true" valign="center"
                             tooltip="Synchronization settings and mode (F8)" />
-                <IconButton id="btnFilter" column="2" iconsize="18" monochrome="true" valign="center"
+                <IconButton id="btnFilter" column="3" iconsize="18" monochrome="true" valign="center"
                             tooltip="Exclude and include filter rules (F7)" />
-                <Label id="lblModeBadge" column="3" text="Two-way" style="captionstrong" color="secondary"
+                <Label id="lblModeBadge" column="2" text="Two-way" style="bodystrong"
                        valign="center" />
-                <TextBox id="txtSearch" column="5" width="210" placeholder="Filter visible paths..." valign="center" />
-                <Button id="btnSync" column="6" text="Synchronize" width="160" height="38" default="true"
+                <TextBox id="txtSearch" column="4" width="210" placeholder="Find a path   (Ctrl+F)" valign="center" />
+                <Button id="btnSync" column="5" text="Synchronize" width="160" height="38"
                         enabled="false" valign="center" tooltip="Start synchronization (F9)" />
-                <Button id="btnAbort" column="7" text="Abort" width="88" height="38" enabled="false"
+                <Button id="btnAbort" column="6" text="Cancel" width="100" height="38" enabled="false" visible="false"
                         valign="center" tooltip="Cancel active comparison or synchronization" />
             </Grid>
         </Border>
@@ -100,8 +103,8 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                         <Label row="0" text="Overview" style="captionstrong" valign="center" />
                         <ListView id="lvOverview" row="1" compact="true" singleselect="true" hscroll="auto">
                             <ListViewColumn header="%" width="46" minwidth="38" align="center" />
-                            <ListViewColumn header="Folder" width="98" minwidth="56" />
-                            <ListViewColumn header="Items" width="40" minwidth="32" align="right" />
+                            <ListViewColumn header="Folder" width="96" minwidth="56" />
+                            <ListViewColumn header="Items" width="50" minwidth="32" align="right" />
                             <ListViewColumn header="Size" width="58" minwidth="44" align="right" />
                         </ListView>
                     </Grid>
@@ -114,7 +117,14 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             <Grid column="2" rows="auto,*" rowspacing="8">
                 <!-- Folder Selection Pairs -->
                 <Border row="0" background="card" borderbrush="card" cornerradius="6" padding="8,6">
-                    <StackPanel id="pnlPairs" orientation="vertical" padding="0" spacing="6" />
+                    <StackPanel orientation="vertical" padding="0" spacing="6">
+                        <StackPanel id="pnlPairs" orientation="vertical" padding="0" spacing="6" />
+                        <Grid id="filterNotice" columns="*,auto" columnspacing="8" visible="false">
+                            <Label id="filterMessage" column="0" text="" style="bodystrong" wrap="true" valign="center" />
+                            <Button id="btnShowAll" column="1" text="Show all changes" height="32"
+                                    tooltip="Clear search, folder selection and view filters (Ctrl+Shift+F)" />
+                        </Grid>
+                    </StackPanel>
                 </Border>
 
                 <!-- Parallel Spreadsheet Panes + Central Checkbox/Reason/Arrow Column + Footer Summary.
@@ -122,12 +132,12 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                      offsets, stay equal although only the right pane has a vertical bar. -->
                 <Border row="1" background="card" borderbrush="card" cornerradius="6" padding="1">
                     <Grid rows="*,auto" rowspacing="0">
-                        <Grid row="0" columns="*,2,116,2,*" columnspacing="0">
+                        <Grid id="reviewPanes" row="0" columns="*,2,116,2,*" columnspacing="0">
                             <ListView id="lvLeft" column="0" compact="true" gridlines="true" vscroll="hidden"
                                       hscroll="visible">
-                                <ListViewColumn header="Relative Path" width="242" minwidth="90" />
+                                <ListViewColumn header="Left folder" width="205" minwidth="90" />
                                 <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
-                                <ListViewColumn header="Modified" width="106" minwidth="68" />
+                                <ListViewColumn header="Modified" width="126" minwidth="68" />
                             </ListView>
 
                             <PaneDivider column="1" />
@@ -142,20 +152,29 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
 
                             <ListView id="lvRight" column="4" compact="true" gridlines="true" vscroll="auto"
                                       hscroll="visible">
-                                <ListViewColumn header="Relative Path" width="242" minwidth="90" />
+                                <ListViewColumn header="Right folder" width="205" minwidth="90" />
                                 <ListViewColumn header="Size" width="72" minwidth="50" align="right" />
-                                <ListViewColumn header="Modified" width="106" minwidth="68" />
+                                <ListViewColumn header="Modified" width="126" minwidth="68" />
                             </ListView>
                         </Grid>
 
-                        <!-- FreeFileSync-style per-side folder/file/size summary bar -->
-                        <Border row="1" background="card" borderbrush="card" padding="10,4">
-                            <Grid columns="*,auto,*" columnspacing="12">
-                                <Label id="lblFooterLeft" column="0" text="" style="caption" color="secondary"
+                        <Border id="emptyPanel" row="0" background="card" padding="16">
+                            <StackPanel valign="center" padding="0" spacing="6">
+                                <Label id="emptyTitle" text="" style="subtitle" halign="center" wrap="true" />
+                                <Label id="emptyHint" text="" color="secondary" halign="center" wrap="true" />
+                                <StackPanel id="chooseFolders" orientation="horizontal" halign="center" padding="10" spacing="16">
+                                    <Button id="chooseLeft" text="Choose left folder" width="192" height="44" />
+                                    <Button id="chooseRight" text="Choose right folder" width="192" height="44" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border id="planFooter" row="1" background="card" borderbrush="card" padding="10,6">
+                            <Grid columns="*,112,*" columnspacing="8">
+                                <Label id="lblFooterLeft" column="0" text="" style="captionstrong" wrap="true"
                                        halign="center" valign="center" />
                                 <Label id="lblFooterCenter" column="1" text="" style="captionstrong" color="secondary"
                                        halign="center" valign="center" />
-                                <Label id="lblFooterRight" column="2" text="" style="caption" color="secondary"
+                                <Label id="lblFooterRight" column="2" text="" style="captionstrong" wrap="true"
                                        halign="center" valign="center" />
                             </Grid>
                         </Border>
@@ -169,24 +188,24 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             <Grid rows="auto,auto,auto" rowspacing="6">
                 <Grid row="0" columns="auto,*,auto" columnspacing="10">
                     <StackPanel column="0" orientation="horizontal" padding="0" spacing="6" valign="center">
-                        <Label text="View" style="caption" color="secondary" valign="center" />
+                        <Label text="Show" style="captionstrong" valign="center" />
                         <FilterChip id="btnFilterLtoR" text="To Right" checked="true" count="0"
                                     color="#107C10" darkcolor="#6CCB5F" valign="center"
-                                    tooltip="Show or hide items propagating from Left to Right" />
+                                    tooltip="Show or hide copies and updates to the right folder" />
                         <FilterChip id="btnFilterRtoL" text="To Left" checked="true" count="0"
                                     color="#005FB8" darkcolor="#60CDFF" valign="center"
-                                    tooltip="Show or hide items propagating from Right to Left" />
+                                    tooltip="Show or hide copies and updates to the left folder" />
                         <FilterChip id="btnFilterConflict" text="Conflicts" checked="true" count="0"
                                     color="#B86000" darkcolor="#FCD228" valign="center"
                                     tooltip="Show or hide unresolved conflicts" />
                         <FilterChip id="btnFilterDelete" text="Deletes" checked="true" count="0"
                                     color="#C42B1C" darkcolor="#FF7882" valign="center"
                                     tooltip="Show or hide file and folder deletions" />
-                        <FilterChip id="btnFilterExcluded" text="Excluded" checked="true" count="0"
+                        <FilterChip id="btnFilterExcluded" text="Skipped" checked="true" count="0"
                                     color="#5C6470" darkcolor="#A8B0BC" valign="center"
-                                    tooltip="Show or hide excluded or skipped items" />
+                                    tooltip="Show or hide skipped items and scan errors" />
                         <ChipDivider valign="center" />
-                        <FilterChip id="btnFilterEqual" text="Equal" checked="false" count="0"
+                        <FilterChip id="btnFilterEqual" text="Matching" checked="false" count="0"
                                     color="#555C68" darkcolor="#9CA4B0" valign="center"
                                     tooltip="Show or hide identical matching files" />
                     </StackPanel>
@@ -951,13 +970,11 @@ void revealInExplorer(const std::string& rootDir, const std::string& relPath) {
 
 } // namespace
 
-// Right-aligned structured transfer summary strip (e.g. "5 / 5 selected  |  484.3 KB")
+// A folder and all its children can be one planned action.
 class TransferSummary : public velo::Widget {
 public:
-    void update(int activeItems, int totalItems, int64_t totalBytes, bool hasCompared) {
-        std::string nextSel =
-            hasCompared ? (std::to_string(activeItems) + " / " + std::to_string(totalItems) + " selected")
-                        : "0 items";
+    void update(int activeItems, int64_t totalBytes) {
+        std::string nextSel = std::to_string(activeItems) + (activeItems == 1 ? " action" : " actions");
         std::string nextBytes = formatBytes(totalBytes);
         if (nextSel != selText_ || nextBytes != bytesText_ || hasActive_ != (activeItems > 0)) {
             selText_   = std::move(nextSel);
@@ -1089,6 +1106,13 @@ void VeloSyncView::bindWidgets() {
     lblFooterLeft_   = window_.getById<velo::Label>("lblFooterLeft");
     lblFooterCenter_ = window_.getById<velo::Label>("lblFooterCenter");
     lblFooterRight_  = window_.getById<velo::Label>("lblFooterRight");
+    emptyPanel_      = window_.getById<velo::Border>("emptyPanel");
+    emptyTitle_      = window_.getById<velo::Label>("emptyTitle");
+    emptyHint_       = window_.getById<velo::Label>("emptyHint");
+    planFooter_      = window_.getById<velo::Border>("planFooter");
+    filterNotice_    = window_.getById<velo::Grid>("filterNotice");
+    filterMessage_   = window_.getById<velo::Label>("filterMessage");
+    btnShowAll_      = window_.getById<velo::Button>("btnShowAll");
 
     btnFilterLtoR_     = window_.getById<velo::FilterChip>("btnFilterLtoR");
     btnFilterRtoL_     = window_.getById<velo::FilterChip>("btnFilterRtoL");
@@ -1189,6 +1213,11 @@ void VeloSyncView::bindWidgets() {
         btnAbort_->setMonochromeIcon(true);
     }
     if (btnSettings_) btnSettings_->setIcon(tryLoadIcon("icons/settings.svg"));
+    for (const char* id : {"chooseLeft", "chooseRight"}) {
+        auto* button = window_.getById<velo::Button>(id);
+        button->setIcon(tryLoadIcon("icons/folder.svg"));
+        button->setMonochromeIcon(true);
+    }
     if (btnFilter_) btnFilter_->setIcon(tryLoadIcon("icons/filter.svg"));
     if (btnCfgNew_) btnCfgNew_->setIcon(tryLoadIcon("icons/new.svg"));
     if (btnCfgOpen_) btnCfgOpen_->setIcon(tryLoadIcon("icons/open.svg"));
@@ -1224,8 +1253,28 @@ void VeloSyncView::wireEvents() {
     // Top toolbar
     if (btnCompare_) btnCompare_->onClick = [this]() { if (onCompare) onCompare(); };
     if (mnuCompare_) mnuCompare_->onClick = [this]() { if (onCompare) onCompare(); };
-    if (btnSync_) btnSync_->onClick = [this]() { if (onSync) onSync(); };
-    if (mnuSync_) mnuSync_->onClick = [this]() { if (onSync) onSync(); };
+    if (btnSync_) btnSync_->onClick = [this]() { requestSync(); };
+    if (mnuSync_) mnuSync_->onClick = [this]() { requestSync(); };
+    btnShowAll_->onClick = [this]() { showAllChanges(); };
+    window_.getById<velo::Button>("chooseLeft")->onClick = [this]() {
+        if (!pairWidgets_.empty()) pairWidgets_.front().btnBrowseL->click();
+    };
+    window_.getById<velo::Button>("chooseRight")->onClick = [this]() {
+        if (!pairWidgets_.empty()) pairWidgets_.front().btnBrowseR->click();
+    };
+    window_.getById<velo::MenuItem>("mnuShowAll")->onClick = btnShowAll_->onClick;
+    window_.getById<velo::MenuItem>("mnuSearch")->onClick = [this]() {
+        if (window_.setFocus(txtSearch_)) txtSearch_->selectAll();
+    };
+    window_.onKeyDown = [this](const SDL_KeyboardEvent& key) {
+        if (key.key != SDLK_ESCAPE || window_.focusedWidget() != txtSearch_) return false;
+        if (!busy_ && onFiltersChanged && !filters_.searchText.empty()) {
+            auto next = filters_;
+            next.searchText.clear();
+            onFiltersChanged(next);
+        }
+        return true;
+    };
     if (btnAbort_) btnAbort_->onClick = [this]() { if (onAbort) onAbort(); };
     if (mnuAbort_) mnuAbort_->onClick = [this]() { if (onAbort) onAbort(); };
     if (btnSettings_) btnSettings_->onClick = [this]() { openSettingsDialog(); };
@@ -1387,9 +1436,9 @@ void VeloSyncView::configureDualPanes() {
             const bool hasRow    = rOpt.has_value() && *rOpt < rows_.size();
             const DualPaneRow* r = hasRow ? &rows_[*rOpt] : nullptr;
             const bool isFolder  = r && (r->isFolderHeader || r->leftType == "dir" || r->rightType == "dir");
-            const bool canAct    = !busy_ && r && !r->isEqual && r->checkable;
+            const bool canAct    = caps_.reviewing && !busy_ && r && !r->isEqual && r->checkable;
             const bool canDir    = canAct && !r->isSyntheticGroup;
-            const bool canDiff   = !busy_ && r && !r->isEqual && !isFolder && r->leftExists && r->rightExists;
+            const bool canDiff   = canAct && !isFolder && r->leftExists && r->rightExists && stats_.pairCount == 1;
 
             miLtoR->setEnabled(canDir);
             miRtoL->setEnabled(canDir);
@@ -1405,7 +1454,7 @@ void VeloSyncView::configureDualPanes() {
 
             // Build FreeFileSync-style concrete filter choices for the right-clicked item
             std::vector<std::unique_ptr<velo::MenuItem>> filterChoices;
-            if (!busy_ && r && !r->relPath.empty()) {
+            if (caps_.reviewing && !busy_ && r && !r->relPath.empty()) {
                 const size_t rowIdx      = *rOpt;
                 const std::string rel    = r->relPath;
                 size_t slash             = rel.rfind('/');
@@ -1653,7 +1702,8 @@ bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isL
     const DualPaneRow& r = rows_[draw.row];
     const float sc       = draw.ctx.scale;
     const int iconPx     = velo::scaled(15, sc);
-    const int indentPx   = velo::scaled(6 + r.indentDepth * 18, sc);
+    const bool numberPair = pairs_.size() > 1 && !r.isSyntheticGroup;
+    const int indentPx   = velo::scaled(6 + r.indentDepth * 18 + (numberPair ? 22 : 0), sc);
     const int cy         = draw.rect.y + draw.rect.h / 2;
 
     const bool exists            = isLeft ? r.leftExists : r.rightExists;
@@ -1668,6 +1718,11 @@ bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isL
     const SDL_Rect iconRect{iconX, cy - iconPx / 2, iconPx, iconPx};
 
     if (exists) {
+        if (numberPair) {
+            const SDL_Rect slot{draw.rect.x, draw.rect.y, velo::scaled(26, sc), draw.rect.h};
+            drawClippedText(draw.ctx, draw.ctx.captionFont, "#" + std::to_string(r.pairIndex + 1),
+                            draw.ctx.theme.textSecondary, slot, true);
+        }
         if (auto img = shellIcons_.iconFor(type, name)) {
             img->draw(draw.ctx.renderer, iconRect, r.dimmed ? 120 : 255);
         }
@@ -1751,6 +1806,19 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     const float sc         = draw.ctx.scale;
     const bool dark        = theme.isDark;
     const int cy           = draw.rect.y + draw.rect.h / 2;
+
+    // Once the engine releases the comparison, these rows are read-only.
+    if (!caps_.reviewing && !r.isEqual) {
+        if (r.isSyntheticGroup || r.statusText.empty()) return true;
+        std::string_view result = r.statusText;
+        if (result == "Sync" || result == "Delete") result = "Not confirmed";
+        if (result == "Excluded") result = "Skipped";
+        const bool failed = result == "Failed" || result == "Partial" || result == "Error";
+        const SDL_Color color = failed ? (dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255})
+                                      : theme.textPrimary;
+        drawClippedText(draw.ctx, draw.ctx.captionFont, result, color, draw.rect, true);
+        return true;
+    }
 
     // 1. Left slot: interactive Checkbox
     const int cbSize = velo::scaled(13, sc);
@@ -1872,15 +1940,9 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
         break;
     }
     case SyncActionIcon::Conflict:
-    case SyncActionIcon::Error: {
-        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(renderer, fg.r, fg.g, fg.b, fg.a);
-        const int cx = pill.x + pill.w / 2;
-        const int w  = std::max(2, velo::scaled(2, sc));
-        velo::fillRect(renderer, {cx - w / 2, pill.y + velo::scaled(2, sc), w, velo::scaled(6, sc)});
-        velo::fillRect(renderer, {cx - w / 2, pill.y + velo::scaled(10, sc), w, std::max(2, velo::scaled(2, sc))});
+    case SyncActionIcon::Error:
+        drawClippedText(draw.ctx, draw.ctx.captionFont, r.statusText, fg, pill, true);
         break;
-    }
     case SyncActionIcon::Excluded:
     case SyncActionIcon::None:
     default: {
@@ -1939,6 +2001,7 @@ void VeloSyncView::rebuildFolderPairWidgets() {
             velo::GridLength::autoSize(),
             velo::GridLength::star(1),
             velo::GridLength::autoSize(),
+            velo::GridLength::autoSize(),
         });
         rowGrid->setRows({velo::GridLength::autoSize()});
         rowGrid->setColumnSpacing(6);
@@ -1946,6 +2009,12 @@ void VeloSyncView::rebuildFolderPairWidgets() {
         PairRowWidgets pw;
         pw.rowContainer = rowGrid.get();
 
+        if (pairs_.size() > 1) {
+            auto number = std::make_unique<velo::Label>("#" + std::to_string(i + 1));
+            number->setTextStyle(velo::TextStyle::CaptionStrong);
+            number->setCell({0, 6, 1, 1});
+            rowGrid->addChild(std::move(number));
+        }
         // Col 0: '+' on first row to add a pair, '-' on extra rows to remove
         auto btnPair = std::make_unique<velo::IconButton>(i == 0 ? plusIcon : minusIcon);
         btnPair->setIconSize(14);
@@ -2084,12 +2153,14 @@ void VeloSyncView::handleFileDrop(const std::string& path, SDL_Point at) {
             return;
         }
     }
-    // 2. Drop onto left or right file pane updates Pair 0's corresponding side
-    if (lvLeft_ && velo::contains(lvLeft_->bounds, at.x, at.y)) {
+    // The empty workspace has the same two drop targets as the review panes.
+    const auto area = emptyPanel_->bounds;
+    const bool empty = emptyPanel_->isVisible() && velo::contains(area, at.x, at.y);
+    if (empty ? at.x < area.x + area.w / 2 : velo::contains(lvLeft_->bounds, at.x, at.y)) {
         pairWidgets_[0].txtLeft->setText(path);
         pairs_[0].left = path;
         if (onFolderPathChanged) onFolderPathChanged(0, false, path);
-    } else if (lvRight_ && velo::contains(lvRight_->bounds, at.x, at.y)) {
+    } else if (empty || velo::contains(lvRight_->bounds, at.x, at.y)) {
         pairWidgets_[0].txtRight->setText(path);
         pairs_[0].right = path;
         if (onFolderPathChanged) onFolderPathChanged(0, true, path);
@@ -2216,7 +2287,9 @@ void VeloSyncView::setSortIndicator(int pane, int column, bool ascending) {
 
 void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStats& stats) {
     filters_         = filters;
+    stats_           = stats;
     updatingFilters_ = true;
+    if (txtSearch_->getText() != filters.searchText) txtSearch_->setText(filters.searchText);
     if (btnFilterLtoR_) {
         btnFilterLtoR_->setChecked(filters.showLeftToRight);
         btnFilterLtoR_->setCount(stats.countLeftToRight);
@@ -2241,32 +2314,111 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
         btnFilterEqual_->setChecked(filters.showEqual);
         btnFilterEqual_->setCount(stats.countEqual);
     }
-    if (summaryStrip_) {
-        summaryStrip_->update(stats.activeItems, stats.totalItems, stats.totalBytes, stats.hasCompared);
-    }
-    if (lblFooterLeft_) {
-        lblFooterLeft_->setText(stats.hasCompared ? formatSideFooter(stats.leftDirs, stats.leftFiles, stats.leftBytes)
-                                                  : "");
-    }
-    if (lblFooterCenter_) {
-        if (stats.hasCompared) {
-            std::ostringstream mid;
-            if (stats.totalRows > stats.visibleRows) {
-                mid << "Showing " << stats.visibleRows << " of " << stats.totalRows << " rows";
-            } else {
-                mid << "Showing " << stats.visibleRows << (stats.visibleRows == 1 ? " row" : " rows");
-            }
-            mid << (stats.foundArchives ? "  |  Archive active" : "  |  First sync");
-            lblFooterCenter_->setText(mid.str());
-        } else {
-            lblFooterCenter_->setText("");
-        }
-    }
-    if (lblFooterRight_) {
-        lblFooterRight_->setText(
-            stats.hasCompared ? formatSideFooter(stats.rightDirs, stats.rightFiles, stats.rightBytes) : "");
-    }
     updatingFilters_ = false;
+    summaryStrip_->update(stats.activeItems, stats.totalBytes);
+    summaryStrip_->setToolTip("Planned actions across all pairs. A folder can include multiple files.");
+    auto direction = [](const char* label, const DestinationPlan& plan, int64_t bytes) {
+        std::ostringstream line;
+        line << label;
+        if (!plan.added && !plan.replaced && !plan.deleted && !plan.properties) {
+            line << "   ·   No changes";
+        } else {
+            if (plan.added) line << "   ·   " << plan.added << " new";
+            if (plan.replaced) line << "   ·   " << plan.replaced << (plan.replaced == 1 ? " replacement" : " replacements");
+            if (plan.properties) line << "   ·   " << plan.properties << " metadata";
+            if (plan.deleted) line << "   ·   " << plan.deleted << (plan.deleted == 1 ? " deletion" : " deletions");
+            line << "   ·   " << formatBytes(bytes);
+        }
+        return line.str();
+    };
+    lblFooterLeft_->setText(direction("To left", stats.toLeft, stats.bytesToLeft));
+    lblFooterRight_->setText(direction("To right", stats.toRight, stats.bytesToRight));
+    lblFooterLeft_->setToolTip("Left side of differences: " + formatSideFooter(stats.leftDirs, stats.leftFiles, stats.leftBytes));
+    lblFooterRight_->setToolTip("Right side of differences: " + formatSideFooter(stats.rightDirs, stats.rightFiles, stats.rightBytes));
+    lblFooterCenter_->setText(stats.pairCount > 1 ? std::to_string(stats.pairCount) + " pairs" : "Sync plan");
+    updateReview();
+}
+
+void VeloSyncView::updateReview() {
+    const bool empty = stats_.visibleRows == 0;
+    const bool plan = stats_.hasCompared && stats_.totalItems > 0;
+    const bool results = plan && !caps_.reviewing;
+    const bool filtered = !filters_.searchText.empty() || !filters_.folderFilter.empty() ||
+        !filters_.showLeftToRight || !filters_.showRightToLeft || !filters_.showDeletes ||
+        !filters_.showConflicts || !filters_.showExcluded;
+    const bool sampled = filters_.showEqual && stats_.equalSample < stats_.countEqual;
+    window_.getById<velo::Grid>("reviewPanes")->setVisible(!empty);
+    emptyPanel_->setVisible(empty);
+    planFooter_->setVisible(plan && !results);
+    summaryStrip_->setVisible(plan && !results);
+    btnCompare_->setDefault(caps_.canCompare && !caps_.reviewing && filters_.searchText.empty());
+    window_.getById<velo::StackPanel>("chooseFolders")->setVisible(
+        !stats_.hasCompared && !caps_.canCompare && !busy_ && pairs_.size() == 1);
+    filterNotice_->setVisible(filtered || sampled);
+    btnShowAll_->setVisible(filtered);
+    if (filtered || sampled) {
+        std::string msg;
+        if (stats_.hiddenActions && !results) {
+            msg = std::to_string(stats_.hiddenActions) +
+                (stats_.hiddenActions == 1 ? " action hidden" : " actions hidden");
+            if (stats_.hiddenDeletes)
+                msg += " (" + std::to_string(stats_.hiddenDeletes) + (stats_.hiddenDeletes == 1 ? " deletion)" : " deletions)");
+            msg += caps_.canSync ? "   ·   Still included in sync" : "   ·   Included in the plan";
+        } else if (filtered) {
+            msg = "Filtered view   ·   " + std::to_string(stats_.visibleRows) +
+                (stats_.visibleRows == 1 ? " row" : " rows");
+        }
+        if (sampled) {
+            if (!msg.empty()) msg += "   ·   ";
+            msg += "Matching file sample: " + std::to_string(stats_.equalSample) + " of " + std::to_string(stats_.countEqual);
+        }
+        filterMessage_->setText(msg);
+    }
+
+    if (!empty) return;
+    auto explain = [this](const std::string& title, const std::string& hint) {
+        emptyTitle_->setText(title);
+        emptyHint_->setText(hint);
+    };
+    if (caps_.busy) {
+        explain(stats_.hasCompared ? "Synchronizing folders" : "Comparing folders",
+                "You can cancel from the toolbar.");
+    } else if (!stats_.hasCompared) {
+        if (caps_.canCompare)
+            explain("Ready to compare", "Choose Compare (F5) to preview changes before anything is copied or deleted.");
+        else
+            explain("Choose two folders", "Drop a folder on each side or browse for them. Compare previews changes before you sync.");
+    } else if (plan || (filters_.showEqual && filtered)) {
+        explain("No results in this view", "Show all changes to clear the search and view filters.");
+    } else {
+        explain("No differences found", stats_.countEqual
+            ? "Select Matching below to inspect files that are the same on both sides."
+            : "No changes are needed for the current comparison rules.");
+    }
+}
+
+void VeloSyncView::showAllChanges() {
+    if (!onFiltersChanged || busy_) return;
+    ViewFilterState all;
+    all.showEqual = filters_.showEqual;
+    onFiltersChanged(all);
+}
+
+void VeloSyncView::requestSync() {
+    if (!caps_.canSync || !onSync) return;
+    if (!stats_.hiddenActions) {
+        onSync();
+        return;
+    }
+    std::string message = filterMessage_->getText() + "\n";
+    message += stats_.activeItems == 1 ? "Sync will apply the hidden action."
+        : "Sync will apply all " + std::to_string(stats_.activeItems) + " planned actions.";
+    message += "\nTo skip an action, show all changes and uncheck it first.";
+    velo::showMessageBox(window_, "Review hidden changes", message,
+        {"Show all changes", "Cancel", "Sync all"}, [this](int choice) {
+            if (choice == 0) showAllChanges();
+            if (choice == 2 && caps_.canSync && onSync) onSync();
+        });
 }
 
 void VeloSyncView::setStatusText(const std::string& text) {
@@ -2289,6 +2441,20 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
     setEn(btnSync_, caps.canSync);
     setEn(mnuSync_, caps.canSync);
     setEn(btnAbort_, caps.canAbort);
+    btnAbort_->setVisible(caps.canAbort);
+    btnSync_->setVisible(!caps.canAbort);
+    btnSync_->setChecked(caps.canSync);
+    caps_ = caps;
+    updateReview();
+    setEn(txtSearch_, !caps.busy);
+    setEn(lvOverview_, !caps.busy);
+    setEn(btnFilterLtoR_, !caps.busy);
+    setEn(btnFilterRtoL_, !caps.busy);
+    setEn(btnFilterConflict_, !caps.busy);
+    setEn(btnFilterDelete_, !caps.busy);
+    setEn(btnFilterExcluded_, !caps.busy);
+    setEn(btnFilterEqual_, !caps.busy);
+    setEn(btnShowAll_, !caps.busy);
     setEn(mnuAbort_, caps.canAbort);
 
     setEn(btnSettings_, !caps.busy);

@@ -215,6 +215,19 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 ## Last local verification · December 13, 2026
 
+### Windows desktop review
+
+The [review workflow](USER_GUIDE.md#review-changes) was checked in the working tree based on `bdcb818`. Built the engine with Dune and the Release desktop with CMake. The bundled engine and watcher matched the Dune executables (SHA-256 prefixes `17d789c3` and `1f1ae52d`). All five CTest targets passed.
+
+- [Presenter](../gui/tests/SyncPresenter_test.cpp) passed 75 checks including startup profile selection, plan totals across two pairs, reversing a copy into a deletion, folder children, hidden actions, stale replies and saving during review.
+- [Offscreen SDL](../gui/tests/VeloSyncView_test.cpp) passed 41 checks including folder drops, search shortcuts, clearing view filters, the hidden deletion prompt and the matching sample. The separate 100,000-item run passed its pane alignment, search and sort checks. Presentation took 175 ms in one offscreen run.
+- JSON passed 15 checks. [Live IPC](../gui/tests/EngineProcess_test.cpp) passed nine checks, including real copies in both directions.
+- In a Windows window with a disposable pair and isolated `UNISON`, hid two copies with **To Right**. F9 opened the warning and Enter restored the full review. Sync transferred four actions and left a conflict. On a later comparison, unchecked a replacement, hid a new copy to the left and chose **Synchronize** then **Sync all**. Ctrl+Shift+F revealed two **Done** rows, one **Skipped** and one **Conflict**. SHA-256 checks confirmed the copied files matched and the two skipped paths still differed.
+
+No real deletion was performed in this walkthrough. Multiple pairs and hidden deletions were covered with test data in the presenter or offscreen view. Physical removable drives, screen readers, high DPI and a clean PC remain unverified for this change. The engine source did not change and the full engine suite was not repeated.
+
+### Engine and filesystem
+
 Windows, OCaml 5.5.2, MinGW GCC 12.1, Release GUI. The working tree after `4ca0dc9` lists Windows directories with [`win_list_directory`](BENCHMARKING.md#listing-directories-without-short-names).
 
 - With that engine (SHA-256 `1076f6eb`), `dune runtest test --force`, the inherited self-tests and all 83 Windows filesystem cases passed with `-RequireCaseSensitivity -RequireSymlinks -DriveTests -LoopbackSmb`. The unit suite passed 394 checks. Seven new listing checks compare names with OCaml's `Unix.readdir` for 1,000 entries and Unicode names. They also cover an empty folder, a path over 260 characters, a missing folder and `readdir` after `closedir`. CTest passed all five targets, and the bundled engine matched the Dune build.
