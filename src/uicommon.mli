@@ -254,6 +254,7 @@ module Session : sig
     ?verify_merge:(string -> string -> bool) ->
     ?wrap_transport:((unit -> unit) -> unit) ->
     ?abort_requested:(unit -> bool) ->
+    ?poll_abort:(unit -> unit) ->
     ?commit_archive:bool ->
     Common.reconItem list ->
     propagate_result

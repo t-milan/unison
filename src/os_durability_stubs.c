@@ -23,6 +23,7 @@
 #endif
 #include <caml/osdeps.h>
 #include "win_storage.h"
+#include "win_io_watchdog.h"
 
 #if OCAML_VERSION_MAJOR < 5
 #define caml_uerror uerror
@@ -38,8 +39,11 @@ CAMLprim value unison_fsync_fd(value fd_val)
   DWORD err = 0;
 
   caml_release_runtime_system();
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
   ok = FlushFileBuffers(h);
   if (!ok) err = GetLastError();
+  err = win_io_watch_result(&watch, err);
   caml_acquire_runtime_system();
 
   if (!ok && err != ERROR_INVALID_FUNCTION && err != ERROR_ACCESS_DENIED) {

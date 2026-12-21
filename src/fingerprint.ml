@@ -36,18 +36,51 @@ let ispseudo f = String.length f <> Blake3.digest_length && Util.startswith f ps
 
 (* Assumes that (fspath, path) is a file and gives its ``digest '', that is  *)
 (* a short string of cryptographic quality representing it.                  *)
+let open_readonly f = Blake3.open_readonly (System.extendedPath (Fspath.toString f))
+
 let read_file f =
-  let fd = Fs.openfile f [Unix.O_RDONLY] 0 in
+  let fd = open_readonly f in
   Fun.protect
     ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
     (fun () -> Blake3.fd fd (-1L))
 
 let checked_read f read =
-  Util.convertUnixErrorsToTransient ("digesting " ^ Fspath.toPrintString f) read
+  Util.convertUnixErrorsToTransient ("digesting " ^ Fspath.toPrintString f) (fun () ->
+      try read ()
+      with Blake3.Io_timeout ->
+        (* A storage timeout must stop propagation before any deletions. *)
+        raise (Unix.Unix_error (Unix.ETIMEDOUT, "reading file", Fspath.toPrintString f)))
+
+let chunk_bytes = 4_194_304L
+
+let read_file_interruptible f checkpoint =
+  let fd = open_readonly f in
+  Fun.protect
+    ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+    (fun () ->
+      let st = Blake3.create () in
+      let rec loop () =
+        let n = Blake3.update_fd st fd chunk_bytes in
+        if n = chunk_bytes then begin
+          checkpoint ();
+          loop ()
+        end
+      in
+      loop ();
+      Blake3.finalize st)
 
 let file fspath path =
   let f = Fspath.concat fspath path in
-  checked_read f (fun () -> read_file f)
+  let last_status = ref 0. in
+  let progress () =
+    let now = Unix.gettimeofday () in
+    if now -. !last_status >= 0.05 || now < !last_status then begin
+      last_status := now;
+      if not !Trace.runningasserver then Uutil.showUpdateStatus (Path.toString path)
+    end;
+    Abort.checkAll ()
+  in
+  checked_read f (fun () -> read_file_interruptible f progress)
 
 (* Only raw file reads run on other domains. In particular error conversion
    can log or stop a scan for a storage failure and belongs to the caller. *)
@@ -117,8 +150,7 @@ let subfile path offset len =
     raise (Util.Transient
              (Format.sprintf "File '%s' too big for fingerprinting"
                 (Fspath.toPrintString path)));
-  Util.convertUnixErrorsToTransient
-    "digesting subfile"
+  checked_read path
     (fun () ->
        (* On Windows, Unix.LargeFile.lseek can position this descriptor
           beyond EOF even for offset zero. Use the same channel seek as

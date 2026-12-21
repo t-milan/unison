@@ -116,6 +116,9 @@ val windows_directory_id : fspath -> string option
 val windows_case_sensitive : fspath -> bool
 (* The local volume reports no seek penalty (an SSD). False when unknown. *)
 val windows_no_seek_penalty : fspath -> bool
+(* While waiting for read-only Windows directory or device queries, let
+   the calling domain service cancellation. No callbacks on native workers. *)
+val with_read_poll : (unit -> unit) -> (unit -> 'a) -> 'a
 val windows_link_is_directory : fspath -> bool
 
 val putenv : string -> string -> unit

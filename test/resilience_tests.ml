@@ -239,6 +239,7 @@ let disk_worker base phase scan =
     injected := true;
     let err = match phase with
       | "lost-tree" -> Unix.EIO
+      | "lost-timeout" -> Unix.ETIMEDOUT
       | "lost-channel" -> Unix.ENETDOWN
       | "lost-smb" -> Unix.EUNKNOWNERR (-64)       (* ERROR_NETNAME_DELETED *)
       | "lost-device" -> Unix.EUNKNOWNERR (-1167)  (* ERROR_DEVICE_NOT_CONNECTED *)
@@ -582,6 +583,7 @@ let remap_cases () =
 let storage_cases () =
   remap_cases ();
   disk_case "local" "lost-tree";
+  disk_case "local" "lost-timeout";
   disk_case "local" "lost-channel";
   if Sys.win32 then begin
     disk_case "local" "lost-smb";

@@ -15,7 +15,17 @@ external finalize : state -> t = "unison_blake3_finalize"
 
 external substring : string -> int -> int -> t = "unison_blake3_hash"
 external subbytes : bytes -> int -> int -> t = "unison_blake3_hash"
+exception Io_timeout
+let () = Callback.register_exception "unison_blake3_io_timeout" Io_timeout
+
 external fd : Unix.file_descr -> int64 -> t = "unison_blake3_fd"
+external update_fd : state -> Unix.file_descr -> int64 -> int64 = "unison_blake3_update_fd"
+external win_open_readonly : string -> Unix.file_descr = "unison_blake3_open_readonly"
+external set_io_timeout_ms : int -> unit = "unison_blake3_set_io_timeout_ms"
+
+let open_readonly path =
+  if Sys.win32 then win_open_readonly path
+  else Unix.openfile path [Unix.O_RDONLY] 0
 
 let string s = substring s 0 (String.length s)
 let bytes b = subbytes b 0 (Bytes.length b)

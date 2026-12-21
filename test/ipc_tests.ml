@@ -950,6 +950,26 @@ let () =
       expect_locked "equal update checkpoint retains pending comparison locks";
       ignore (request "close_profile" []);
       ignore (compete () |> expect_ok "close releases pending comparison locks");
+      (* Write both frames at once. Cancellation already in the input
+         buffer must win even when only one tiny file would transfer. *)
+      ignore (request "open_profile" ["root1", Json.string first_left; "root2", Json.string first_right]);
+      ignore (request "scan" []);
+      let sync_id = c.next_id in
+      c.next_id <- sync_id + 2;
+      Printf.fprintf c.oc
+        "{\"id\":%d,\"method\":\"sync\",\"params\":{}}\n{\"id\":%d,\"method\":\"abort\",\"params\":{}}\n%!"
+        sync_id (sync_id + 1);
+      let rec response () =
+        let frame = read_frame c in
+        if Json.member "id" frame = Some (Json.int sync_id) then expect_ok "cancel queued sync" frame
+        else response ()
+      in
+      let cancelled = response () in
+      check "queued cancellation prevents first install"
+        (Json.member "aborted" cancelled = Some (Json.Bool true) &&
+         Json.member "not_started" cancelled = Some (Json.int 1) &&
+         not (Sys.file_exists (Filename.concat first_right "file.txt")));
+      ignore (compete () |> expect_ok "cancelled sync releases locks");
       ignore (request "open_profile" ["session", Json.int 0;
         "root1", Json.string first_left; "root2", Json.string first_right]);
       ignore (request "scan" ["min_size_bytes", Json.int 6]);

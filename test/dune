@@ -3,6 +3,22 @@
  (modules unit_tests)
  (libraries unison_lib lwt lwt.unix re unix))
 
+; Only this executable links the synthetic blocking queries.
+(executable
+ (name win_read_tests)
+ (enabled_if (= %{os_type} "Win32"))
+ (modules win_read_tests)
+ (foreign_stubs
+  (language c)
+  (include_dirs ../src)
+  (names win_read_fixture))
+ (libraries unison_lib unix threads))
+
+(rule
+ (alias runtest)
+ (enabled_if (= %{os_type} "Win32"))
+ (action (run %{exe:win_read_tests.exe})))
+
 (test
  (name unicode_tests)
  (modules unicode_tests)

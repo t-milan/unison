@@ -13,6 +13,8 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- On Windows, folder listings and checks of folder identity and case sensitivity time out after 30 seconds without progress. The engine discards incomplete listings and stops the job. If drive detection takes more than a second, Compare reads files one at a time.
+- Windows also tries to interrupt stalled file reads, copies, metadata changes and disk flushes. A storage timeout stops the job so pending deletions stay pending.
 - The Windows [progress display](docs/USER_GUIDE.md#follow-progress) shows elapsed time, comparison phases, paths and entries checked. Sync shows the current path and pair progress alongside an overall bar for multi-pair jobs. Cancelling between pairs prevents the next transfer from starting.
 - On Windows, Compare reads up to four new files of up to 1 MiB at a time from folders on SSDs. A first comparison of 10,000 freshly copied files on NVMe took [22 s instead of 89 s](docs/BENCHMARKING.md#parallel-reads-during-compare). Each folder is checked separately. Hard drives, network shares, removable drives and unidentified drives are still read one file at a time, because parallel reads made a hard drive 67% slower. Unchanged comparisons are unaffected. Turn off **Read new files in parallel on SSDs during Compare** in the settings, or set `parallelhash = false`, to read one file at a time everywhere. See the [user guide](docs/USER_GUIDE.md#windows-folders).
 - Switched to the official BLAKE3 C library for file and archive hashing. Existing 32-byte fingerprints and archives remain compatible. [Warm first comparisons](docs/BENCHMARKING.md#first-comparison-with-official-blake3) with files of 4–64 MiB were faster on the test PC.

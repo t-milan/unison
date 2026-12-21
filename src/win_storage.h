@@ -7,6 +7,9 @@
 static inline void win_storage_error(DWORD err, const char *operation, value path)
 {
   switch (err) {
+    case ERROR_TIMEOUT:
+    case ERROR_SEM_TIMEOUT:
+      caml_unix_error(-(int)ERROR_SEM_TIMEOUT, operation, path);
     case ERROR_INVALID_DRIVE:
     case ERROR_BAD_UNIT:
     case ERROR_NOT_READY:

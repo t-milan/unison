@@ -861,6 +861,10 @@ let poll_abort_during_op op_name () =
 
 let poll_abort_during_sync () = poll_abort_during_op "sync" ()
 
+let poll_comparison operation () =
+  poll_abort_during_op operation ();
+  Abort.checkAll ()
+
 let wait_for_prompt_reply prompt_id =
   let rec loop () =
     match read_line_blocking () with
@@ -1409,7 +1413,8 @@ let handle_scan params =
   Abort.reset ();
   let scan_outcome =
     try
-      let result = Uicommon.Session.scan ~pathsOpt ~on_status ~on_phase ~displayWaitMessage () in
+      let result = System.with_read_poll (poll_comparison "scan") (fun () ->
+          Uicommon.Session.scan ~pathsOpt ~on_status ~on_phase ~displayWaitMessage ()) in
       report "preparing" "";
       Ok result
     with
@@ -1674,7 +1679,7 @@ let handle_sync params =
         let last_abort_t = ref 0. in
         let sent_final_progress = ref false in
         let maybe_poll_abort now =
-          if now -. !last_abort_t >= 0.05 then begin
+          if now < !last_abort_t || now -. !last_abort_t >= 0.05 then begin
             last_abort_t := now;
             poll_abort_during_sync ()
           end
@@ -1763,12 +1768,26 @@ let handle_sync params =
               (try Uicommon.Session.unlock_archives () with _ -> ());
               current_state := Open { profile = s.profile; ctx = s.ctx })
             (fun () ->
-              Uicommon.Session.propagate
-                ~on_progress
-                ~on_item_done
-                ~verify_merge
-                ~commit_archive:true
-                items_list)
+              (* Rechecking a large destination can take minutes without
+                 transferring a byte. Poll during those reads, and again
+                 before each transport round regardless of throttling. *)
+              let checking path =
+                maybe_poll_abort (Unix.gettimeofday ());
+                if not (Abort.isAll ()) then
+                  emit_event "status"
+                    (Json.Object ["message", Json.string ("Checking " ^ path)])
+              in
+              (* During propagation set the abort flag, leaving the actual
+                 stop to a safe boundary outside any destructive operation. *)
+              System.with_read_poll poll_abort_during_sync (fun () ->
+              Uutil.withUpdateStatusPrinter (Some checking) (fun () ->
+                Uicommon.Session.propagate
+                  ~on_progress
+                  ~on_item_done
+                  ~verify_merge
+                  ~poll_abort:poll_abort_during_sync
+                  ~commit_archive:true
+                  items_list)))
         in
         let any_skipped =
           res.skipped > 0 || res.partial_paths <> [] || res.not_started > 0 || res.aborted
@@ -1820,7 +1839,8 @@ let dispatch_request id method_name params =
       send_result id (handle_delete_profile params);
       true
   | "open_profile" ->
-      send_result id (handle_open_profile params);
+      send_result id (System.with_read_poll (poll_comparison "open_profile")
+                        (fun () -> handle_open_profile params));
       true
   | "select_session" ->
       send_result id (handle_select_session params);

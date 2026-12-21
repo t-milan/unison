@@ -290,6 +290,7 @@ CAMLprim value unison_copy_file(value vin_fd, value vout_fd, value vin_offs, val
 #include <windows.h>
 #include <winioctl.h>
 #include "win_storage.h"
+#include "win_io_watchdog.h"
 
 #if defined(__MINGW32__)
 
@@ -332,48 +333,22 @@ typedef struct _DUPLICATE_EXTENTS_DATA {
 
 #endif /* defined(__MINGW32__) */
 
-void unsn_copy_file_error(void)
+/* Keep this operation synchronous with respect to the staging handle.
+   A timed-out clone must finish unwinding before anything can reuse it. */
+static DWORD copy_extents(HANDLE hin, HANDLE hout, LONGLONG offset, LONGLONG req_len,
+                          win_io_watch_ctx *watch)
 {
-  win_storage_error(GetLastError(), "copy_file", Nothing);
-}
-
-BOOL unsn_copy_file_supports_cloning(HANDLE h)
-{
-  DWORD flags = 0;
-  return
-    (GetVolumeInformationByHandleW(h, NULL, 0, NULL, NULL, &flags, NULL, 0)
-      && (flags & FILE_SUPPORTS_BLOCK_REFCOUNTING));
- }
-
-void unsn_copy_file_set_sparse(HANDLE h, BOOL sparse)
-{
-  FILE_SET_SPARSE_BUFFER sp;
-  sp.SetSparse = sparse;
-  if (!DeviceIoControl(h, FSCTL_SET_SPARSE, &sp, sizeof(sp),
-        NULL, 0, NULL, NULL)) {
-    unsn_copy_file_error();
-  }
-}
-
-BOOL unsn_copy_file_get_sparse(HANDLE h)
-{
-  FILE_BASIC_INFO info;
-  if (!GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info))) {
-    unsn_copy_file_error();
-  }
-  return (info.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
-}
-
-CAMLprim value unison_copy_file(value in_fd, value out_fd, value in_offs, value len)
-{
-  CAMLparam4(in_fd, out_fd, in_offs, len);
-
-  HANDLE hin = Handle_val(in_fd);
-  HANDLE hout = Handle_val(out_fd);
-
-  if (!unsn_copy_file_supports_cloning(hout)
-      || !unsn_copy_file_supports_cloning(hin)) {
-    caml_unix_error(ENOSYS, "copy_file", Nothing);
+  HANDLE handles[] = {hout, hin};
+  for (int i = 0; i < 2; ++i) {
+    DWORD flags = 0;
+    if (!GetVolumeInformationByHandleW(handles[i], NULL, 0, NULL, NULL, &flags, NULL, 0)) {
+      DWORD err = GetLastError();
+      if (err == ERROR_OPERATION_ABORTED || err == ERROR_SEM_TIMEOUT || err == ERROR_TIMEOUT)
+        return err;
+      return ERROR_NOT_SUPPORTED;
+    }
+    if (!(flags & FILE_SUPPORTS_BLOCK_REFCOUNTING)) return ERROR_NOT_SUPPORTED;
+    win_io_watch_heartbeat(watch);
   }
 
   /* INTEGRITY_INFORMATION contains information about fs cluster size. We make
@@ -383,81 +358,99 @@ CAMLprim value unison_copy_file(value in_fd, value out_fd, value in_offs, value 
   FSCTL_GET_INTEGRITY_INFORMATION_BUFFER intgrty;
   if (!DeviceIoControl(hin, FSCTL_GET_INTEGRITY_INFORMATION,
         NULL, 0, &intgrty, sizeof(intgrty), NULL, NULL)) {
-    unsn_copy_file_error();
+    return GetLastError();
   }
 
   DUPLICATE_EXTENTS_DATA dupl;
   dupl.FileHandle = hin;
-  dupl.SourceFileOffset.QuadPart = Int64_val(in_offs);
+  dupl.SourceFileOffset.QuadPart = offset;
   if (!SetFilePointerEx(hout, (LARGE_INTEGER){0}, &dupl.TargetFileOffset,
         FILE_CURRENT)) {
-    unsn_copy_file_error();
+    return GetLastError();
   }
 
   /* From MSDN: The source and destination regions must begin and end at
    * a cluster boundary. */
-  LONGLONG req_len = Long_val(len);
   DWORD cs = intgrty.ClusterSizeInBytes;
   if (cs == 0 || req_len <= 0
       || (dupl.SourceFileOffset.QuadPart % cs != 0)
       || (dupl.TargetFileOffset.QuadPart % cs != 0)) {
     /* FSCTL_DUPLICATE_EXTENTS_TO_FILE would fail anyway if this didn't hold,
      * but this way we can bail out earlier. */
-    caml_unix_error(EINVAL, "copy_file", Nothing);
+    return ERROR_INVALID_PARAMETER;
   }
   dupl.ByteCount.QuadPart = ((req_len + cs - 1) / cs) * cs;
 
   /* From MSDN: If the source file is sparse, the destination file must also be
    * sparse. */
-  BOOL in_is_sparse = unsn_copy_file_get_sparse(hin);
-  BOOL out_is_sparse = unsn_copy_file_get_sparse(hout);
+  FILE_BASIC_INFO src, dst;
+  if (!GetFileInformationByHandleEx(hin, FileBasicInfo, &src, sizeof(src)) ||
+      !GetFileInformationByHandleEx(hout, FileBasicInfo, &dst, sizeof(dst)))
+    return GetLastError();
+  BOOL in_is_sparse = (src.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+  BOOL out_is_sparse = (dst.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+  win_io_watch_heartbeat(watch);
   /* Based on the wording in MSDN, it is ok if the destination file is sparse
    * and the source is not, the opposite is not. */
   if (in_is_sparse && !out_is_sparse) {
-    unsn_copy_file_set_sparse(hout, TRUE);
+    FILE_SET_SPARSE_BUFFER sparse = {TRUE};
+    if (!DeviceIoControl(hout, FSCTL_SET_SPARSE, &sparse, sizeof(sparse), NULL, 0, NULL, NULL))
+      return GetLastError();
   }
 
   /* From MSDN: The destination region must not extend past the end of file. */
   LARGE_INTEGER newTargetLen;
-  newTargetLen.QuadPart = dupl.TargetFileOffset.QuadPart + Long_val(len);
+  newTargetLen.QuadPart = dupl.TargetFileOffset.QuadPart + req_len;
   FILE_STANDARD_INFO fi;
   if (!GetFileInformationByHandleEx(hout, FileStandardInfo, &fi, sizeof(fi))) {
-    unsn_copy_file_error();
+    return GetLastError();
   }
   if (fi.EndOfFile.QuadPart < newTargetLen.QuadPart) {
     /* We want to avoid allocating on disk when extending the file. Make the
      * destination file temporarily sparse, if it's not already. */
     if (!out_is_sparse && !in_is_sparse) {
-      unsn_copy_file_set_sparse(hout, TRUE);
+      FILE_SET_SPARSE_BUFFER sparse = {TRUE};
+      if (!DeviceIoControl(hout, FSCTL_SET_SPARSE, &sparse, sizeof(sparse), NULL, 0, NULL, NULL))
+        return GetLastError();
     }
     FILE_END_OF_FILE_INFO eofi;
     eofi.EndOfFile = newTargetLen;
     if (!SetFileInformationByHandle(hout, FileEndOfFileInfo, &eofi, sizeof(eofi))) {
-      unsn_copy_file_error();
+      return GetLastError();
     }
     /* The destination file was set to sparse when extending it; revert the
      * sparse status. */
     if (!out_is_sparse && !in_is_sparse) {
-      unsn_copy_file_set_sparse(hout, FALSE);
+      FILE_SET_SPARSE_BUFFER sparse = {FALSE};
+      if (!DeviceIoControl(hout, FSCTL_SET_SPARSE, &sparse, sizeof(sparse), NULL, 0, NULL, NULL))
+        return GetLastError();
     }
   }
 
+  win_io_watch_heartbeat(watch);
+  if (!DeviceIoControl(hout, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                       &dupl, sizeof(dupl), NULL, 0, NULL, NULL))
+    return GetLastError();
+  /* The clone does not advance the destination file offset. */
+  LARGE_INTEGER copied;
+  copied.QuadPart = req_len;
+  if (!SetFilePointerEx(hout, copied, NULL, FILE_CURRENT)) return GetLastError();
+  return ERROR_SUCCESS;
+}
+
+CAMLprim value unison_copy_file(value in_fd, value out_fd, value in_offs, value len)
+{
+  CAMLparam4(in_fd, out_fd, in_offs, len);
+  HANDLE hin = Handle_val(in_fd), hout = Handle_val(out_fd);
+  LONGLONG offset = Int64_val(in_offs), requested = Long_val(len);
   caml_release_runtime_system();
-  BOOL res = DeviceIoControl(hout, FSCTL_DUPLICATE_EXTENTS_TO_FILE,
-                             &dupl, sizeof(dupl), NULL, 0, NULL, NULL);
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
+  DWORD err = copy_extents(hin, hout, offset, requested, &watch);
+  err = win_io_watch_result(&watch, err);
   caml_acquire_runtime_system();
-  if (!res) {
-    unsn_copy_file_error();
-  } else {
-    /* FSCTL_DUPLICATE_EXTENTS_TO_FILE does not advance the destination file
-     * offset. */
-    LARGE_INTEGER copied;
-    copied.QuadPart = Long_val(len);
-    if (!SetFilePointerEx(hout, copied, NULL, FILE_CURRENT)) {
-      unsn_copy_file_error();
-    }
-  }
-
+  if (err == ERROR_NOT_SUPPORTED) caml_unix_error(ENOSYS, "copy_file", Nothing);
+  if (err) win_storage_error(err, "copy_file", Nothing);
   CAMLreturn(len);
 }
 
@@ -488,9 +481,14 @@ CAMLprim value unison_preallocate_fd(value v_fd, value v_len)
     FILE_ALLOCATION_INFO fai;
     fai.AllocationSize.QuadPart = len;
     caml_release_runtime_system();
-    /* Best-effort extent preallocation on NTFS/ReFS; ignore errors on FAT/SMB */
-    (void)SetFileInformationByHandle(hout, FileAllocationInfo, &fai, sizeof(fai));
+    /* Unsupported preallocation is fine. A timeout is a storage failure. */
+    win_io_watch_ctx watch;
+    win_io_watch_begin(&watch);
+    BOOL ok = SetFileInformationByHandle(hout, FileAllocationInfo, &fai, sizeof(fai));
+    DWORD err = win_io_watch_result(&watch, ok ? ERROR_SUCCESS : GetLastError());
     caml_acquire_runtime_system();
+    if (err == ERROR_SEM_TIMEOUT || err == ERROR_TIMEOUT)
+      win_storage_error(err, "preallocating file", Nothing);
   }
 #endif
   CAMLreturn(Val_unit);
@@ -540,6 +538,10 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 
   caml_release_runtime_system();
 
+#ifdef _WIN32
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
+#endif
   while (rem > 0) {
     size_t want = rem < buf_sz ? rem : buf_sz;
 #ifdef _WIN32
@@ -554,6 +556,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
       }
     }
     if (nread == 0) break;
+    win_io_watch_heartbeat(&watch);
 
     blake3_hasher_update(&h, buf, (size_t)nread);
 
@@ -569,6 +572,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
         break;
       }
       off += nwritten;
+      win_io_watch_heartbeat(&watch);
     }
     if (io_err != 0) break;
     total += (size_t)nread;
@@ -608,6 +612,9 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 #endif
   }
 
+#ifdef _WIN32
+  int timed_out = win_io_watch_end(&watch);
+#endif
   caml_acquire_runtime_system();
 
   if (heap_buf != NULL) {
@@ -616,6 +623,10 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 
   if (io_err != 0) {
 #ifdef _WIN32
+    /* Preserve the storage timeout so a failed staged copy cannot be
+       followed by an install or a pending deletion. */
+    if (timed_out && io_err == ERROR_OPERATION_ABORTED)
+      caml_unix_error(-ERROR_SEM_TIMEOUT, "copy_and_hash_chunk", Nothing);
     win_storage_error(io_err, "copy_and_hash_chunk", Nothing);
 #else
     caml_unix_error(io_err, "copy_and_hash_chunk", Nothing);

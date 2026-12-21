@@ -575,6 +575,9 @@ let test_clroot () =
 (* 5. Fingerprint, Rsync memoryFootprint & delta transfer, Uutil.quotes      *)
 (* ------------------------------------------------------------------------- *)
 
+external copy_chunk : Unix.file_descr -> Unix.file_descr -> Blake3.state -> int -> int
+  = "unison_copy_and_hash_chunk"
+
 let test_blake3_vectors () =
   let make_pattern n =
     String.init n (fun i -> Char.chr (i mod 251))
@@ -641,6 +644,62 @@ let test_blake3_vectors () =
         (match Blake3.fd fd 1L with
          | exception End_of_file -> true
          | _ -> false));
+    let fd2 = Unix.openfile f [Unix.O_RDONLY] 0 in
+    Fun.protect ~finally:(fun () -> Unix.close fd2) (fun () ->
+      let st2 = Blake3.create () in
+      let rec feed total =
+        let n = Blake3.update_fd st2 fd2 16384L in
+        if n = 16384L then feed (Int64.add total n)
+        else Int64.add total n
+      in
+      let read_total = feed 0L in
+      check "BLAKE3 update_fd reads full length"
+        (read_total = Int64.of_int (String.length big));
+      check "BLAKE3 update_fd at EOF returns 0"
+        (Blake3.update_fd st2 fd2 16384L = 0L);
+      check "BLAKE3 update_fd chunked digest matches 102400-byte vector"
+        (Blake3.to_hex (Blake3.finalize st2) = big_expected));
+    if Sys.win32 then begin
+      (* Close the peer even if the watchdog regresses. A failed test
+         should never leave the suite blocked on a synchronous pipe. *)
+      let blocked ~writing test =
+        let r, w = Unix.pipe () in
+        let fd, peer = if writing then w, r else r, w in
+        let done_ = Atomic.make false in
+        let rescue = Thread.create (fun () ->
+            let rec wait n =
+              if n > 0 && not (Atomic.get done_) then (Thread.delay 0.025; wait (n-1))
+            in
+            wait 160;
+            Unix.close peer) () in
+        Fun.protect ~finally:(fun () ->
+            Atomic.set done_ true;
+            Thread.join rescue;
+            Unix.close fd)
+          (fun () -> test fd)
+      in
+      Fun.protect
+        ~finally:(fun () -> Blake3.set_io_timeout_ms 30000)
+        (fun () ->
+          Blake3.set_io_timeout_ms 250;
+          List.iter (fun (name, read) ->
+            blocked ~writing:false (fun fd ->
+              check_raises ("Windows stalled " ^ name ^ " raises Io_timeout")
+                (function Blake3.Io_timeout -> true | _ -> false)
+                (fun () -> read fd)))
+            ["serial read", (fun fd -> ignore (Blake3.update_fd (Blake3.create ()) fd 65536L));
+             "worker read", (fun fd -> ignore (Blake3.fd fd (-1L)))];
+          List.iter (fun writing ->
+            blocked ~writing (fun pipe ->
+              let src = Unix.openfile f [Unix.O_RDONLY] 0 in
+              Fun.protect ~finally:(fun () -> Unix.close src) (fun () ->
+                let input, output = if writing then src, pipe else pipe, src in
+                check_raises ("Windows copy stalls stop sync on " ^
+                              (if writing then "write" else "read"))
+                  (function Unix.Unix_error (err, _, _) -> Util.fatalStorageError err | _ -> false)
+                  (fun () -> copy_chunk input output (Blake3.create ()) (String.length big)))))
+            [false; true])
+    end;
     let ic = open_in_bin f in
     let d_all = Blake3.channel ic (-1) in
     close_in ic;

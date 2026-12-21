@@ -1,6 +1,6 @@
 # Roadmap
 
-**December 13, 2026 · Local Windows desktop preview**
+**December 21, 2026 · Local Windows desktop preview**
 
 Focus on one Windows PC and directly attached SSDs and hard drives, including USB disks. The preview is for people who are not Unison experts. They need to install it without developer tools, see what Sync will do before it runs, recover from mistakes and understand errors without editing profiles. The time from **Compare** to an interactive review matters most when most files already match, especially on USB hard drives.
 
@@ -27,7 +27,10 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Walk through a mixed multi-pair plan with a new user. Check whether the distinction between one folder action and its children is clear, especially when the engine limits the listing. Decide how to inspect the remaining children before accepting a large folder deletion.
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
 - [x] Show [comparison and transfer progress](USER_GUIDE.md#follow-progress), including elapsed time, phase, path, entries checked, active pair and overall transfer progress. [Cancellation and lock checks](TESTING.md#comparison-and-transfer-progress) cover live scan and transfer interruptions.
-- [ ] Walk through a slow USB HDD comparison and sync in the desktop window. Check long paths, cancellation while opening folders, waiting for a device or preparing a large result, and lock release on window close.
+- [x] [Test stalled reads, writes and desktop IPC](TESTING.md#stalled-comparisons-and-transfers) with disposable data. Keep Sync cancellation cooperative and allow Compare to restart an unresponsive engine.
+- [x] [Bound Windows directory and device queries](TESTING.md#stalled-comparisons-and-transfers). Discard incomplete listings and fall back to serial reads if the optional SSD query stalls.
+- [ ] Profile the [extra 63 ms on 1,000 unchanged folders per side](TESTING.md#stalled-comparisons-and-transfers). Check whether reusing worker resources can lower the cost while keeping cancellation and the outstanding request limit.
+- [ ] Measure how long Windows takes to finish archive writes and renames during a device stall. Check recovery after a failed commit before changing cancellation during installation.
 
 ## 4. Make mistakes recoverable
 

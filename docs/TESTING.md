@@ -36,6 +36,7 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Upstream comparison | [differential.py](../test/differential.py) | Separate CLI pairs, exit codes and exact trees against stock 2.54.0 |
 | Process boundary | [ipc_tests.ml](../test/ipc_tests.ml) | Production engine, temporary state, JSON, prompts, competing processes, recovery |
 | Interrupted operations | [resilience_tests.ml](../test/resilience_tests.ml) | Cancellation, abrupt exit, edits after comparison, retry and archive installation |
+| Windows directory and drive queries | [win_read_tests.ml](../test/win_read_tests.ml) | Idle deadlines, cancellation, saturation, fallback and retry |
 | Remote compatibility | [resilience_tests.ml](../test/resilience_tests.ml) | Client and server greetings, rejection before RPC, production CLI over pipes |
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
 | Desktop | [GUI tests](../gui/tests/) | JSON, presenter, headless SDL view, live engine client |
@@ -193,7 +194,7 @@ The [drive fixture](../test/windows_storage.ps1) temporarily assigns an unused l
 | Local drive and localhost SMB, five cases each | After reviewing a copy or deletion, remove the mapping or point it at a different directory with identical files. Separately reconnect the original before Sync. | Refuse an absent or substituted root, preserve both main archive hashes and leave both directories intact. Accept the original ID, complete the change and reopen cleanly. |
 | Two more localhost SMB cases | Point the test letter at a nonexistent share. Separately transfer in both directions using a UNC path. | Report an unverifiable root on the unavailable share and recover after restoration. Preserve history across a UNC profile reopen. |
 | Three Windows [resilience cases](../test/resilience_tests.ml) | Swap the source or destination between two deletions, or the peer destination between two copies over pipes. | Keep the first completed action, stop before the second, leave the replacement and main archives untouched and retry after restoring the original. |
-| Four transfer failures | Inject an I/O error during directory replacement or a buffered network error during copying. On Windows also inject a lost share and a disconnected device, the latter during a receive over pipes. | Preserve the original destination, skip a pending deletion, give recovery advice and retry successfully after restart. |
+| Five transfer failures | Inject an I/O error during directory replacement, a timeout or a buffered network error during copying. On Windows also inject a lost share and a disconnected device, the latter during a receive over pipes. | Preserve the original destination, skip a pending deletion, give recovery advice and retry successfully after restart. |
 
 Dune includes the mid-sync cases. The fault callbacks run in the test worker only. On this machine, the volume serial and directory index stayed stable across reattachment through both local and SMB mappings. The substitute directory had a different ID. These tests leave the disk mounted and the SMB server running. A change between a check and the following filesystem call can still race.
 
@@ -225,6 +226,26 @@ One-shot and streaming digests with 1,009-byte and 65,536-byte updates matched
 within each build and across builds. The headless desktop harness completed
 [180 scans](bench/2026-12-21-blake3-compare.jsonl) with isolated state and
 disposable replicas. The shipped engine and desktop bundle were unchanged.
+
+## December 20, 2026
+
+### Stalled comparisons and transfers
+
+Windows working tree based on `485766ec`, including the comparison watchdog, restart and directory query changes. The Release desktop bundle matched the Dune engine and watcher (SHA-256 prefixes `feeb1a39` and `04ab8f2f`). Full forced Dune tests passed, including 415 unit checks, 329 IPC checks, 14 Windows query checks and the storage failure and recovery cases. All five CTest targets passed, including 109 presenter, 47 view and 24 live C++ client checks.
+
+- [Engine tests](../test/unit_tests.ml) use a 250 ms watchdog and real Windows pipes to block serial and worker reads and both directions of the copy loop. A separate thread closes the peer if cancellation fails. The [storage test](../test/resilience_tests.ml) injects a timeout during a replacement, checks the original destination, pending deletion and archives, then retries. The [IPC test](../test/ipc_tests.ml) sends Sync and Abort together and checks that the first file stays unstarted and a competing engine can scan.
+- The standard [Windows filesystem suite](#windows-filesystem-tests) passed 69 checks against the production engine without drive or loopback SMB flags. It ran outside the sandbox because the sandbox denied fixture hard link creation.
+- The [desktop client test](../gui/tests/EngineProcess_test.cpp) queues a 256 KiB request and Abort against a child that never reads stdin. It checks UI return, shutdown, stale callbacks, restart and a malformed response. The [presenter tests](../gui/tests/SyncPresenter_test.cpp) advance the clock during Compare, Sync, confirmation, cancellation and engine restart.
+- Live check with the earlier bundle (`a4e84365`), isolated `UNISON` and disposable folders. Start with identical 192 MiB files and a second matching file. Abort on a scan path event, rescan, replace the large file on the left with a short file and remove the second file on the left. Compare, sync and send Abort on the first `Checking` status. Zero transfers completed and one action was unstarted. The right file retained its original size and the second file retained its contents. Retry transferred both actions and a final scan was clean.
+- The Windows-only [read fixture](../test/win_read_fixture.c) simulates a blocked driver and a slow query with regular progress. Run `opam exec -- dune exec test/win_read_tests.exe` to check cancellation, a 250 ms idle timeout, renewal on progress and the single outstanding SSD probe limit. The test holds all eight slots to exercise the real listing, identity and case query failure paths. Both listing paths stop the scan, SSD detection selects serial reads, and retry finds the original file. An empty directory and a missing directory have separate checks.
+
+The [directory workload](../test/bench_updates.py) used 200 new folders with one 4 KiB file each on the local workspace drive, six repetitions per build in alternating order. Median Compare went from 148.0 ms (`a4e84365`) to 174.5 ms (`feeb1a39`). Median Sync went from 1,342.3 to 1,420.5 ms. The runs overlapped other tests and timings varied. Every plan, transferred file and clean rescan was verified.
+
+After the suites finished, a separate local IPC check used 1,000 directories per replica with one identical four-byte file in each. Alternate the two engines over four rounds with separate state per build. Open a fresh process, warm up with one scan, then time two scans and require existing archives and zero differences. Over eight warm scans per build, median Compare rose from 291.8 to 354.9 ms (about 63 ms or 22%). This workload emphasizes directory overhead.
+
+The [Windows watchdog](../src/win_io_watchdog.c) defaults to 30,000 ms of inactivity and checks every 250 ms. [Directory and device waits](../src/win_read_job.c) poll every 100 ms and abandon late results. The optional SSD probe uses at most 1,000 ms overall. Set `UNISON_IO_TIMEOUT_MS` before launch to override the idle limit (`0` disables both deadlines). The five-second desktop message runs independently.
+
+Synchronous calls still depend on driver support for cancellation. These include per-file metadata, preallocation, cloning and flushes. Buffered archive I/O and renames can still block. Physical USB stalls, unplugging a drive and the interactive slow-drive walkthrough remain untested.
 
 ## December 14, 2026
 

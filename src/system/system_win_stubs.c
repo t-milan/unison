@@ -22,6 +22,8 @@
 #endif
 #include <caml/osdeps.h>
 #include "../win_storage.h"
+#include "../win_io_watchdog.h"
+#include "../win_read_job.h"
 
 #if OCAML_VERSION_MAJOR < 5
 #define caml_uerror uerror
@@ -345,32 +347,101 @@ static value win_alloc_stats(uintnat dev, uintnat ino, uintnat kind,
   CAMLreturn (v);
 }
 
-/* Read type and full ID together. Never treat a reparse point as an
-   ordinary directory before the caller has applied lstat's tag policy. */
-CAMLprim value win_directory_id(value path)
-{
-  CAMLparam1(path);
-  CAMLlocal2(result, identity);
+/* Directory enumeration and volume queries may not respond to
+   CancelSynchronousIo. Give the worker its own path and handles. Only
+   the waiting thread converts a complete result to OCaml values. */
+#define VELO_DIRECTORY_BUFFER (64 * 1024)
+typedef struct listing_block {
+  struct listing_block *next;
+  size_t used;
+  BYTE data[VELO_DIRECTORY_BUFFER];
+} listing_block;
+
+typedef struct {
+  win_read_job read;
+  wchar_t *path;
+  DWORD err;
+  BOOL fast;
+  DWORD flags;
   BY_HANDLE_FILE_INFORMATION info;
-  char id[27];
-  DWORD err = ERROR_SUCCESS;
+  listing_block *first, *last;
+} path_job;
+
+static void destroy_path_job(win_read_job *read)
+{
+  path_job *job = (path_job *)read;
+  while (job->first) {
+    listing_block *next = job->first->next;
+    free(job->first);
+    job->first = next;
+  }
+  free(job->path);
+  free(job);
+}
+
+/* Only optional performance probes omit the operation name. */
+static path_job *run_path_job(value path, value poll, void (*run)(win_read_job *),
+                              const char *operation)
+{
+  CAMLparam2(path, poll);
   wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
-  caml_release_runtime_system();
-  HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+  path_job *job = calloc(1, sizeof(*job));
+  if (job) job->path = _wcsdup(wpath);
+  caml_stat_free(wpath);
+  if (!job || !job->path) {
+    free(job);
+    caml_raise_out_of_memory();
+  }
+  job->read.run = run;
+  job->read.destroy = destroy_path_job;
+  job->read.optional = operation == NULL;
+  uint64_t timeout = win_io_watchdog_get_timeout_ms();
+  if (!operation && timeout > 1000) timeout = 1000;
+  DWORD err = win_read_wait(&job->read, timeout, poll);
+  if (err != ERROR_SUCCESS) {
+    win_read_release(&job->read);
+    if (operation) win_storage_error(err, operation, path);
+    CAMLreturnT(path_job *, NULL);
+  }
+  CAMLreturnT(path_job *, job);
+}
+
+static void query_directory(win_read_job *read, BOOL case_flag)
+{
+  path_job *job = (path_job *)read;
+  HANDLE h = CreateFileW(job->path, FILE_READ_ATTRIBUTES,
                          FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
                          NULL, OPEN_EXISTING,
                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                          NULL);
   if (h == INVALID_HANDLE_VALUE) {
-    err = GetLastError();
-  } else {
-    if (!GetFileInformationByHandle(h, &info))
-      err = GetLastError();
-    if (!CloseHandle(h) && err == ERROR_SUCCESS)
-      err = GetLastError();
+    job->err = GetLastError();
+    return;
   }
-  caml_stat_free(wpath);
-  caml_acquire_runtime_system();
+  if (win_read_progress(read)) {
+    BOOL ok = case_flag
+      ? GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)23,
+                                     &job->flags, sizeof job->flags)
+      : GetFileInformationByHandle(h, &job->info);
+    if (!ok) job->err = GetLastError();
+  }
+  if (!CloseHandle(h) && !job->err) job->err = GetLastError();
+}
+
+static void read_id(win_read_job *read) { query_directory(read, FALSE); }
+static void read_case(win_read_job *read) { query_directory(read, TRUE); }
+
+/* Read type and full ID together. Never treat a reparse point as an
+   ordinary directory before the caller has applied lstat's tag policy. */
+CAMLprim value win_directory_id(value path, value poll)
+{
+  CAMLparam2(path, poll);
+  CAMLlocal2(result, identity);
+  char id[27];
+  path_job *job = run_path_job(path, poll, read_id, "reading replica directory ID");
+  BY_HANDLE_FILE_INFORMATION info = job->info;
+  DWORD err = job->err;
+  win_read_release(&job->read);
   if (err != ERROR_SUCCESS) {
     win_storage_error(err, "reading replica directory ID", path);
   }
@@ -392,28 +463,13 @@ CAMLprim value win_directory_id(value path)
 /* FileCaseSensitiveInfo (23) and FILE_CS_FLAG_CASE_SENSITIVE_DIR (1)
    are missing from older MinGW headers. An unsupported query must not
    silently authorize exact-name synchronization. */
-CAMLprim value win_case_sensitive(value path)
+CAMLprim value win_case_sensitive(value path, value poll)
 {
-  CAMLparam1(path);
-  DWORD flags = 0;
-  DWORD err = ERROR_SUCCESS;
-  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
-  caml_release_runtime_system();
-  HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
-                         FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                         NULL, OPEN_EXISTING,
-                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                         NULL);
-  caml_stat_free(wpath);
-  if (h == INVALID_HANDLE_VALUE) {
-    err = GetLastError();
-  } else {
-    if (!GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)23,
-                                      &flags, sizeof(flags)))
-      err = GetLastError();
-    CloseHandle(h);
-  }
-  caml_acquire_runtime_system();
+  CAMLparam2(path, poll);
+  path_job *job = run_path_job(path, poll, read_case, "reading directory case sensitivity");
+  DWORD flags = job->flags;
+  DWORD err = job->err;
+  win_read_release(&job->read);
   if (err != ERROR_SUCCESS) {
     win_storage_error(err, "reading directory case sensitivity", path);
   }
@@ -423,7 +479,7 @@ CAMLprim value win_case_sensitive(value path)
 /* True only if the storage driver says the local volume holding [path]
    has no seek penalty, the media type Optimize Drives shows as a solid
    state drive. Network, removable and unidentified devices and any failure
-   give false, so callers treat them as hard disks. Never raises.
+   give false, so callers treat them as hard disks.
    IOCTL_STORAGE_QUERY_PROPERTY with StorageDeviceSeekPenaltyProperty (7)
    is defined here because older MinGW headers lack it. A volume handle
    opened without access rights answers it without elevation. */
@@ -439,14 +495,11 @@ typedef struct {
   BOOLEAN IncursSeekPenalty;
 } win_seek_penalty_descriptor;
 
-CAMLprim value win_no_seek_penalty(value path)
+static void query_seek_penalty(win_read_job *read)
 {
-  CAMLparam1(path);
-  BOOL fast = FALSE;
+  path_job *job = (path_job *)read;
   wchar_t mount[MAX_PATH + 1], volume[MAX_PATH + 1];
-  wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
-  caml_release_runtime_system();
-  if (GetVolumePathNameW(wpath, mount, MAX_PATH + 1) &&
+  if (GetVolumePathNameW(job->path, mount, MAX_PATH + 1) &&
       GetDriveTypeW(mount) == DRIVE_FIXED &&
       GetVolumeNameForVolumeMountPointW(mount, volume, MAX_PATH + 1)) {
     size_t len = wcslen(volume);
@@ -457,15 +510,23 @@ CAMLprim value win_no_seek_penalty(value path)
       win_storage_property_query query = {7, 0, {0}};
       win_seek_penalty_descriptor desc = {0, 0, TRUE};
       DWORD returned = 0;
-      fast = DeviceIoControl(h, 0x002D1400 /* IOCTL_STORAGE_QUERY_PROPERTY */,
-                             &query, sizeof query, &desc, sizeof desc,
-                             &returned, NULL) &&
-             returned >= sizeof desc && !desc.IncursSeekPenalty;
+      job->fast = DeviceIoControl(h, 0x002D1400 /* IOCTL_STORAGE_QUERY_PROPERTY */,
+                                  &query, sizeof query, &desc, sizeof desc,
+                                  &returned, NULL) &&
+                  returned >= sizeof desc && !desc.IncursSeekPenalty;
       CloseHandle(h);
     }
   }
-  caml_acquire_runtime_system();
-  caml_stat_free(wpath);
+}
+
+CAMLprim value win_no_seek_penalty(value path, value poll)
+{
+  CAMLparam2(path, poll);
+  /* This is only a performance hint. Give the entire probe one second. */
+  path_job *job = run_path_job(path, poll, query_seek_penalty, NULL);
+  if (!job) CAMLreturn(Val_false);
+  BOOL fast = job->fast;
+  win_read_release(&job->read);
   CAMLreturn(Val_bool(fast));
 }
 
@@ -476,8 +537,10 @@ CAMLprim value win_link_is_directory(value path)
   CAMLparam1(path);
   wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
   caml_release_runtime_system();
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
   DWORD attrs = GetFileAttributesW(wpath);
-  DWORD err = GetLastError();
+  DWORD err = win_io_watch_result(&watch, GetLastError());
   caml_stat_free(wpath);
   caml_acquire_runtime_system();
   if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
@@ -496,41 +559,74 @@ CAMLprim value win_link_is_directory(value path)
    on NTFS that was most of the cost of listing a directory. Errors use the
    same operation names as OCaml's Unix.opendir and Unix.readdir, so a
    failure after the first entry can still be reported by readdir. */
-CAMLprim value win_list_directory(value dir, value pattern)
+static listing_block *add_block(path_job *job)
 {
-  CAMLparam2(dir, pattern);
-  CAMLlocal3(list, cell, name);
-  WIN32_FIND_DATAW data;
-  DWORD err = 0;
-  BOOL ok;
-  HANDLE h;
-  wchar_t *wpattern = caml_stat_strdup_to_utf16(String_val(pattern));
-
-  list = Val_emptylist;
-  caml_release_runtime_system();
-  h = FindFirstFileExW(wpattern, (FINDEX_INFO_LEVELS)1 /* FindExInfoBasic */,
-                       &data, FindExSearchNameMatch, NULL,
-                       FIND_FIRST_EX_LARGE_FETCH);
-  if (h == INVALID_HANDLE_VALUE) err = GetLastError();
-  caml_acquire_runtime_system();
-  caml_stat_free(wpattern);
-  if (h == INVALID_HANDLE_VALUE) {
-    if (err == ERROR_NO_MORE_FILES) CAMLreturn(Val_emptylist);
-    win_storage_error(err, "opendir", dir);
+  listing_block *block = malloc(sizeof(*block));
+  if (!block) {
+    job->err = ERROR_NOT_ENOUGH_MEMORY;
+    return NULL;
   }
-  do {
-    name = caml_copy_string_of_utf16(data.cFileName);
-    cell = caml_alloc_small(2, Tag_cons);
-    Field(cell, 0) = name;
-    Field(cell, 1) = list;
-    list = cell;
-    caml_release_runtime_system();
-    ok = FindNextFileW(h, &data);
-    if (!ok) err = GetLastError();
-    caml_acquire_runtime_system();
-  } while (ok);
+  block->next = NULL;
+  block->used = 0;
+  if (job->last) job->last->next = block;
+  else job->first = block;
+  job->last = block;
+  return block;
+}
+
+static void list_names(win_read_job *read)
+{
+  path_job *job = (path_job *)read;
+  WIN32_FIND_DATAW data;
+  HANDLE h = FindFirstFileExW(job->path, (FINDEX_INFO_LEVELS)1 /* FindExInfoBasic */,
+                              &data, FindExSearchNameMatch, NULL,
+                              FIND_FIRST_EX_LARGE_FETCH);
+  if (h == INVALID_HANDLE_VALUE) {
+    job->err = GetLastError();
+    return;
+  }
+  while (win_read_progress(read)) {
+    size_t bytes = (wcslen(data.cFileName) + 1) * sizeof(WCHAR);
+    listing_block *block = job->last;
+    if (!block || block->used + bytes > VELO_DIRECTORY_BUFFER)
+      block = add_block(job);
+    if (!block) break;
+    memcpy(block->data + block->used, data.cFileName, bytes);
+    block->used += bytes;
+    if (!FindNextFileW(h, &data)) {
+      job->err = GetLastError();
+      break;
+    }
+  }
   FindClose(h);
-  if (err != ERROR_NO_MORE_FILES) win_storage_error(err, "readdir", dir);
+}
+
+CAMLprim value win_list_directory(value dir, value pattern, value poll)
+{
+  CAMLparam3(dir, pattern, poll);
+  CAMLlocal3(list, cell, name);
+  path_job *job = run_path_job(pattern, poll, list_names, "listing directory");
+  DWORD err = job->err;
+  if (err != ERROR_NO_MORE_FILES) {
+    BOOL opened = job->first != NULL;
+    win_read_release(&job->read);
+    if (!opened && err == ERROR_FILE_NOT_FOUND)
+      win_storage_error(err, "empty wildcard match", dir);
+    win_storage_error(err, opened ? "readdir" : "opendir", dir);
+  }
+  list = Val_emptylist;
+  for (listing_block *block = job->first; block; block = block->next) {
+    for (size_t pos = 0; pos < block->used;) {
+      const WCHAR *entry = (const WCHAR *)(block->data + pos);
+      name = caml_copy_string_of_utf16(entry);
+      cell = caml_alloc_small(2, Tag_cons);
+      Field(cell, 0) = name;
+      Field(cell, 1) = list;
+      list = cell;
+      pos += (wcslen(entry) + 1) * sizeof(WCHAR);
+    }
+  }
+  win_read_release(&job->read);
   CAMLreturn(list);
 }
 
@@ -555,7 +651,6 @@ typedef struct {
 #define VELO_FILE_ID_EXTD_DIRECTORY_INFO 0x13
 #define VELO_FILE_ID_EXTD_DIRECTORY_RESTART_INFO 0x14
 #define VELO_FILE_REMOTE_PROTOCOL_INFO 13
-#define VELO_DIRECTORY_BUFFER (64 * 1024)
 
 /* Stats for one directory entry, computed exactly as [win_stat] computes
    them from FILE_ALL_INFORMATION, or None when only opening the file gives
@@ -600,52 +695,84 @@ static value win_entry_stats(const velo_id_extd_dir_info *e)
    client may cache directory entries) or a file system without
    FileIdExtdDirectoryInfo. Errors after the first batch are reported like
    [win_list_directory]'s readdir errors. */
-CAMLprim value win_directory_stats(value dir)
+static void list_stats(win_read_job *read)
 {
-  CAMLparam1(dir);
-  CAMLlocal5(list, cell, name, stats, pair);
+  path_job *job = (path_job *)read;
   BYTE remote[256];
-  wchar_t namebuf[512 + 1];
-  DWORD err = ERROR_SUCCESS;
-  BOOL ok, first = TRUE, is_remote;
-  HANDLE h;
-  BYTE *buffer;
-  wchar_t *wdir;
-
-  win_init();
-  if (!nt_api_available) CAMLreturn(Val_none);
-  wdir = caml_stat_strdup_to_utf16(String_val(dir));
-  caml_release_runtime_system();
-  /* Follow a link to a directory, as FindFirstFileExW does, so that a
-     followed link lists its target's entries. */
-  h = CreateFileW(wdir, FILE_LIST_DIRECTORY,
-                  FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                  NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-  is_remote = h != INVALID_HANDLE_VALUE &&
-    GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)VELO_FILE_REMOTE_PROTOCOL_INFO,
-                                 remote, sizeof remote);
-  caml_acquire_runtime_system();
-  caml_stat_free(wdir);
-  if (h == INVALID_HANDLE_VALUE) CAMLreturn(Val_none);
-  if (is_remote) { CloseHandle(h); CAMLreturn(Val_none); }
-
-  buffer = caml_stat_alloc(VELO_DIRECTORY_BUFFER);
-  list = Val_emptylist;
-  for (;;) {
-    caml_release_runtime_system();
-    ok = GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)
+  /* Follow a link to a directory, as FindFirstFileExW does. */
+  HANDLE h = CreateFileW(job->path, FILE_LIST_DIRECTORY,
+                         FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    job->err = GetLastError();
+    return;
+  }
+  if (!win_read_progress(read) ||
+      GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)VELO_FILE_REMOTE_PROTOCOL_INFO,
+                                   remote, sizeof remote)) {
+    CloseHandle(h);
+    return;
+  }
+  DWORD probe = GetLastError();
+  if (probe == ERROR_SEM_TIMEOUT || probe == ERROR_TIMEOUT) {
+    job->err = probe;
+    CloseHandle(h);
+    return;
+  }
+  while (win_read_progress(read)) {
+    BOOL first = !job->first;
+    listing_block *block = add_block(job);
+    if (!block) break;
+    if (!GetFileInformationByHandleEx(h, (FILE_INFO_BY_HANDLE_CLASS)
                                       (first ? VELO_FILE_ID_EXTD_DIRECTORY_RESTART_INFO
                                              : VELO_FILE_ID_EXTD_DIRECTORY_INFO),
-                                      buffer, VELO_DIRECTORY_BUFFER);
-    if (!ok) err = GetLastError();
-    caml_acquire_runtime_system();
-    if (!ok) break;
-    first = FALSE;
+                                      block->data, VELO_DIRECTORY_BUFFER)) {
+      job->err = GetLastError();
+      break;
+    }
+    block->used = VELO_DIRECTORY_BUFFER;
+  }
+  CloseHandle(h);
+}
+
+CAMLprim value win_directory_stats(value dir, value poll)
+{
+  CAMLparam2(dir, poll);
+  CAMLlocal5(list, cell, name, stats, pair);
+  wchar_t namebuf[512 + 1];
+  win_init();
+  if (!nt_api_available) CAMLreturn(Val_none);
+  path_job *job = run_path_job(dir, poll, list_stats, "listing directory metadata");
+  DWORD err = job->err;
+  BOOL first = !job->first || !job->first->used;
+  if (first || err != ERROR_NO_MORE_FILES) {
+    win_read_release(&job->read);
+    /* Unsupported metadata queries can use FindFirstFileExW. Do not retry
+       a timeout, a storage failure or an incomplete listing that way. */
+    if (first && (!err || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED ||
+                  err == ERROR_INVALID_FUNCTION || err == ERROR_ACCESS_DENIED ||
+                  err == ERROR_NO_MORE_FILES || err == ERROR_FILE_NOT_FOUND ||
+                  err == ERROR_PATH_NOT_FOUND || err == ERROR_DIRECTORY ||
+                  err == ERROR_SHARING_VIOLATION || err == ERROR_CALL_NOT_IMPLEMENTED))
+      CAMLreturn(Val_none);
+    win_storage_error(err, "readdir", dir);
+  }
+  list = Val_emptylist;
+  for (listing_block *block = job->first; block && block->used; block = block->next) {
     for (DWORD offset = 0;;) {
-      const velo_id_extd_dir_info *e = (const velo_id_extd_dir_info *)(buffer + offset);
+      const size_t header = offsetof(velo_id_extd_dir_info, FileName);
+      const velo_id_extd_dir_info *e = (const velo_id_extd_dir_info *)(block->data + offset);
       size_t len = e->FileNameLength / sizeof(WCHAR);
-      if (len > 512) { err = ERROR_INVALID_DATA; break; }
-      memcpy(namebuf, e->FileName, len * sizeof(WCHAR));
+      size_t remaining = block->used - offset;
+      if (!len || len > 512 || e->FileNameLength % sizeof(WCHAR) ||
+          header + e->FileNameLength > remaining ||
+          (e->NextEntryOffset && (e->NextEntryOffset % 8 ||
+           e->NextEntryOffset < header + e->FileNameLength ||
+           e->NextEntryOffset > remaining - header))) {
+        win_read_release(&job->read);
+        win_storage_error(ERROR_INVALID_DATA, "readdir", dir);
+      }
+      memcpy(namebuf, e->FileName, e->FileNameLength);
       namebuf[len] = 0;
       if (!(len == 1 && namebuf[0] == L'.') &&
           !(len == 2 && namebuf[0] == L'.' && namebuf[1] == L'.')) {
@@ -662,21 +789,14 @@ CAMLprim value win_directory_stats(value dir)
       if (e->NextEntryOffset == 0) break;
       offset += e->NextEntryOffset;
     }
-    if (err != ERROR_SUCCESS) break;
   }
-  caml_stat_free(buffer);
-  CloseHandle(h);
-  /* A first batch that fails never means an empty folder: an NTFS folder
-     always returns "." and "..". Let the name listing decide, with its
-     established errors, for unsupported file systems and anything else. */
-  if (first) CAMLreturn(Val_none);
-  if (err != ERROR_NO_MORE_FILES) win_storage_error(err, "readdir", dir);
+  win_read_release(&job->read);
   CAMLreturn(caml_alloc_some(list));
 }
 
 CAMLprim value win_stat(value path, value lstat)
 {
-  uintnat dev;
+  uintnat dev = 0;
   uintnat ino;
   uintnat kind;
   uintnat mode;
@@ -706,19 +826,19 @@ CAMLprim value win_stat(value path, value lstat)
 
   caml_release_runtime_system();
 
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
   h = CreateFileW (wpath, FILE_READ_ATTRIBUTES,
                    FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
                    NULL, OPEN_EXISTING,
                    FILE_FLAG_BACKUP_SEMANTICS | FILE_ATTRIBUTE_READONLY |
                    (do_lstat ? FILE_FLAG_OPEN_REPARSE_POINT : 0), NULL);
-  caml_stat_free(wpath);
-
   if (h == INVALID_HANDLE_VALUE) {
     err = GetLastError();
-    caml_acquire_runtime_system();
-    win_storage_error(err, fname, path);
+    goto stat_done;
   }
 
+  win_io_watch_heartbeat(&watch);
   if (nt_api_available) {
     nt_status = pNtQueryInformationFile(h, &io_status, &file_info,
                                         sizeof file_info, FileAllInformation);
@@ -726,9 +846,7 @@ CAMLprim value win_stat(value path, value lstat)
     /* Buffer overflow (a warning status code) is expected here. */
     if (NT_ERROR(nt_status)) {
       err = pRtlNtStatusToDosError(nt_status);
-      (void) CloseHandle(h);
-      caml_acquire_runtime_system();
-      win_storage_error(err, fname, path);
+      goto stat_done;
     }
     attrs = file_info.BasicInformation.FileAttributes;
     dev = 0;
@@ -736,9 +854,7 @@ CAMLprim value win_stat(value path, value lstat)
     res = GetFileInformationByHandle (h, &info);
     if (res == 0) {
       err = GetLastError();
-      (void) CloseHandle (h);
-      caml_acquire_runtime_system();
-      win_storage_error(err, fname, path);
+      goto stat_done;
     }
     attrs = info.dwFileAttributes;
     dev = info.dwVolumeSerialNumber;
@@ -754,8 +870,14 @@ CAMLprim value win_stat(value path, value lstat)
     /* A name surrogate may redirect the entire subtree. Never retry lstat
        as a following stat for junctions, unknown redirects or unreadable
        tags. Ordinary symlinks retain the engine's explicit follow policy. */
-    if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, sizeof(buffer), &read, NULL)
-        || read < offsetof(REPARSE_DATA_BUFFER, GenericReparseBuffer.DataBuffer)) {
+    win_io_watch_heartbeat(&watch);
+    BOOL inspected = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, sizeof(buffer), &read, NULL);
+    if (!inspected || read < offsetof(REPARSE_DATA_BUFFER, GenericReparseBuffer.DataBuffer)) {
+      if (!inspected) {
+        DWORD failure = GetLastError();
+        if (failure == ERROR_OPERATION_ABORTED || failure == ERROR_TIMEOUT ||
+            failure == ERROR_SEM_TIMEOUT) err = failure;
+      }
       unsafe_reparse = "cannot inspect Windows reparse point";
     } else {
       const REPARSE_DATA_BUFFER *data = (const REPARSE_DATA_BUFFER *)buffer;
@@ -771,14 +893,12 @@ CAMLprim value win_stat(value path, value lstat)
     }
   }
 
-  res = CloseHandle (h);
-  if (res == 0) {
-    err = GetLastError();
-    caml_acquire_runtime_system();
-    win_storage_error(err, fname, path);
-  }
-
+stat_done:
+  if (h != INVALID_HANDLE_VALUE && !CloseHandle(h) && !err) err = GetLastError();
+  err = win_io_watch_result(&watch, err);
+  caml_stat_free(wpath);
   caml_acquire_runtime_system();
+  if (err) win_storage_error(err, fname, path);
 
   if (unsafe_reparse) {
     caml_win32_maperr(ERROR_ACCESS_DENIED);
@@ -844,9 +964,8 @@ static void win_unix_time_to_filetime(double t, LARGE_INTEGER *ft)
    by path three times. [atime]/[mtime] are NaN to leave times unchanged;
    [perm] < 0 leaves the read-only bit unchanged. Returns [None] whenever
    the fast path does not apply (reparse point, times on a directory, NT API
-   missing)
-   or anything fails, so the caller falls back to the portable calls, which
-   also produce the usual error messages. */
+   missing) or fails, except that timeouts stop the job instead of retrying
+   the same operation through the portable calls. */
 CAMLprim value win_set_times_perm(value path, value v_atime, value v_mtime,
                                   value v_perm)
 {
@@ -868,6 +987,9 @@ CAMLprim value win_set_times_perm(value path, value v_atime, value v_mtime,
   wchar_t *wpath = caml_stat_strdup_to_utf16(String_val(path));
   caml_release_runtime_system();
 
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
+  DWORD err = ERROR_SUCCESS;
   /* Do not follow reparse points: callers compare against [lstat]. Plain
      files are the same either way; anything else takes the fallback. */
   h = CreateFileW(wpath, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
@@ -875,14 +997,16 @@ CAMLprim value win_set_times_perm(value path, value v_atime, value v_mtime,
                   NULL, OPEN_EXISTING,
                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                   NULL);
-  caml_stat_free(wpath);
-
-  if (h != INVALID_HANDLE_VALUE) {
+  if (h == INVALID_HANDLE_VALUE) {
+    err = GetLastError();
+  } else {
+    win_io_watch_heartbeat(&watch);
     /* Directories only for permission changes: [Unix.utimes] does not open
        directories, so times on them keep the portable path. */
-    if (GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))
-        && !(basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        && !(set_times && (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
+    if (!GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic))) {
+      err = GetLastError();
+    } else if (!(basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+               && !(set_times && (basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))) {
       /* Zero fields in FILE_BASIC_INFO mean "leave unchanged". */
       basic.CreationTime.QuadPart = 0;
       basic.ChangeTime.QuadPart = 0;
@@ -914,19 +1038,26 @@ CAMLprim value win_set_times_perm(value path, value v_atime, value v_mtime,
       } else {
         basic.FileAttributes = 0;
       }
+      win_io_watch_heartbeat(&watch);
       if (SetFileInformationByHandle(h, FileBasicInfo, &basic, sizeof(basic))) {
+        win_io_watch_heartbeat(&watch);
         nt_status = pNtQueryInformationFile(h, &io_status, &file_info,
                                             sizeof file_info,
                                             FileAllInformation);
         /* Buffer overflow (a warning status code) is expected here. */
         ok = !NT_ERROR(nt_status);
-      }
+        if (!ok) err = pRtlNtStatusToDosError(nt_status);
+      } else err = GetLastError();
     }
-    CloseHandle(h);
+    if (!CloseHandle(h) && !err) err = GetLastError();
   }
 
+  err = win_io_watch_result(&watch, err);
+  caml_stat_free(wpath);
   caml_acquire_runtime_system();
 
+  if (err == ERROR_SEM_TIMEOUT || err == ERROR_TIMEOUT)
+    win_storage_error(err, "setting file metadata", path);
   if (!ok) CAMLreturn(Val_none);
 
   uintnat ino, kind, mode, nlink;
@@ -1172,8 +1303,17 @@ CAMLprim value win_long_path_name(value path)
     caml_raise_out_of_memory();
   }
   lbuf[0] = L'\0';
+  caml_release_runtime_system();
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
   DWORD res = GetLongPathNameW(wpath, lbuf, 32768);
+  DWORD err = win_io_watch_result(&watch, res ? ERROR_SUCCESS : GetLastError());
   caml_stat_free(wpath);
+  caml_acquire_runtime_system();
+  if (err == ERROR_SEM_TIMEOUT || err == ERROR_TIMEOUT) {
+    free(lbuf);
+    win_storage_error(err, "reading long path", path);
+  }
 
   value ret = (res == 0 || res > 32767) ? path : caml_copy_string_of_utf16(lbuf);
   free(lbuf);

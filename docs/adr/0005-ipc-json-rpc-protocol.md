@@ -61,7 +61,7 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 - `diff` `{index: int}` → `{title, text}`
 - `sync` `{confirm_big_deletes?: bool}` → runs two-phase propagation, handles interactive `confirm_big_deletes` and `confirm_merge` via `prompt` events + `prompt_reply` requests, commits & unlocks archives; returns `{transferred, skipped, failed, partial, not_started, aborted, exit_code}`
 - `prompt_reply` `{prompt_id: int, accept: bool}` → answers an active `prompt` event
-- `abort` requests cooperative cancellation during scan or sync by polling stdin.
+- `abort` requests cooperative cancellation by polling stdin. On Windows the engine polls while waiting for directory listings, directory identity, case sensitivity or SSD detection during `open_profile`, `scan` and `sync`. During Sync this sets a flag for the next safe stopping point. Sync also polls before transfers, during transfer progress and large fingerprint rechecks, and before deletions. Rechecks can emit the existing `status` event without adding to byte counts. Other blocking system calls can delay polling.
 - `quit` → unlocks archives and exits cleanly
 
 **Events**:

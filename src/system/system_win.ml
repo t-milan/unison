@@ -78,15 +78,23 @@ let sys_error e =
 external stat_impl : string -> bool -> Unix.LargeFile.stats = "win_stat"
 external windows_create_stage : string -> Unix.file_descr option = "win_create_stage"
 external windows_remove_stage : Unix.file_descr -> unit = "win_remove_stage"
-external directory_id : string -> bool * string option = "win_directory_id"
+let read_poll = Domain.DLS.new_key (fun () -> ignore)
+let with_read_poll poll f =
+  let previous = Domain.DLS.get read_poll in
+  Domain.DLS.set read_poll poll;
+  Fun.protect ~finally:(fun () -> Domain.DLS.set read_poll previous) f
+
+external directory_id : string -> (unit -> unit) -> bool * string option = "win_directory_id"
 external windows_link_is_directory : string -> bool = "win_link_is_directory"
-external windows_case_sensitive : string -> bool = "win_case_sensitive"
-external windows_no_seek_penalty : string -> bool = "win_no_seek_penalty"
+external case_sensitive : string -> (unit -> unit) -> bool = "win_case_sensitive"
+external no_seek_penalty : string -> (unit -> unit) -> bool = "win_no_seek_penalty"
+let windows_case_sensitive path = case_sensitive path (Domain.DLS.get read_poll)
+let windows_no_seek_penalty path = no_seek_penalty path (Domain.DLS.get read_poll)
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
 
 let windows_directory_id path =
-  let reparse, id = directory_id path in
+  let reparse, id = directory_id path (Domain.DLS.get read_poll) in
   (* Preserve lstat's tag checks and distinction between a directory link
      and a directory. Never accept a link's own file index as a root ID. *)
   if reparse && (lstat path).Unix.LargeFile.st_kind <> S_DIR then None else id
@@ -217,7 +225,7 @@ let badFileRe =
 let winFileNsPathRe2 =
   Re.compile (Re.whole_string (Re.Posix.re ~opts:[`NoSub] "[/\\][/\\][?][/\\].+"))
 
-external list_directory : string -> string -> string list = "win_list_directory"
+external list_directory : string -> string -> (unit -> unit) -> string list = "win_list_directory"
 
 let opendir d =
   (* Windows uses wildcards to retrieve the list of files in a directory.
@@ -228,8 +236,16 @@ let opendir d =
     raise (Unix.Unix_error (Unix.ENOENT, "opendir", d));
   (* Unix.opendir would also read 8.3 names; see win_list_directory. *)
   let remaining =
-    match list_directory d (Filename.concat d "*.*") with
+    match list_directory d (Filename.concat d "*.*") (Domain.DLS.get read_poll) with
     | names -> ref (Ok (List.rev names))
+    | exception Unix.Unix_error (Unix.ENOENT, "empty wildcard match", _) ->
+        (* Some filesystems return FILE_NOT_FOUND for an empty wildcard
+           match. Confirm that the directory itself still exists. *)
+        let e = Unix.Unix_error (Unix.ENOENT, "opendir", d) in
+        (match stat d with
+         | st when st.Unix.LargeFile.st_kind = Unix.S_DIR -> ref (Ok [])
+         | exception Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) -> raise e
+         | _ -> raise e)
     | exception (Unix.Unix_error (_, "readdir", _) as e) -> ref (Error e)
   in
   { System_generic.readdir = (fun () ->
@@ -240,13 +256,13 @@ let opendir d =
     closedir = (fun () -> remaining := Ok []) }
 
 external directory_stats_impl :
-  string -> (string * Unix.LargeFile.stats option) list option
+  string -> (unit -> unit) -> (string * Unix.LargeFile.stats option) list option
   = "win_directory_stats"
 
 let directory_stats d =
   let d' = if Re.execp winFileNsPathRe2 d then String.sub d 4 (String.length d - 4) else d in
   (* Leave opendir's error for a name with wildcards. *)
-  if Re.execp badFileRe d' then None else directory_stats_impl d
+  if Re.execp badFileRe d' then None else directory_stats_impl d (Domain.DLS.get read_poll)
 
 (****)
 

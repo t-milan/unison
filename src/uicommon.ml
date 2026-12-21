@@ -1471,6 +1471,7 @@ module Session = struct
       ?(verify_merge = fun _ _ -> true)
       ?(wrap_transport = fun f -> f ())
       ?(abort_requested = fun () -> false)
+      ?(poll_abort = fun () -> ())
       ?(commit_archive = true)
       reconItemList =
     Lwt_main.run (Update.checkReplicaRoots ());
@@ -1591,14 +1592,20 @@ module Session = struct
         (fun () ->
           transportStart ();
           wrap_transport (fun () ->
+              (* transportStart resets Abort. Honor cancellation queued
+                 during root checks before starting even a one-item job. *)
+              poll_abort ();
               transportItems items
                 (fun { ri; _ } -> not (Common.isDeletion ri))
                 ui_wrapper;
-              if Array.exists (fun { ri; _ } -> Common.isDeletion ri) items then
+              if not (Abort.isAll ()) &&
+                 Array.exists (fun { ri; _ } -> Common.isDeletion ri) items then begin
                 Lwt_main.run (Update.checkReplicaRoots ());
-              transportItems items
-                (fun { ri; _ } -> Common.isDeletion ri)
-                ui_wrapper);
+                poll_abort ();
+                transportItems items
+                  (fun { ri; _ } -> Common.isDeletion ri)
+                  ui_wrapper
+              end);
           transportFinish ());
       if commit_archive then begin
         if not (Prefs.read Trace.terse) then

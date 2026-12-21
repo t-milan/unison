@@ -112,11 +112,9 @@ let allChildrenOf fspath path =
       let directory =
         try
           Some (Fs.opendir absolutePath)
-        with Unix.Unix_error (Unix.ENOENT, _, _) ->
-          (* FIX (in Ocaml): under Windows, when a directory is empty
-             (not even "." and ".."), FindFirstFile fails with
-             ERROR_FILE_NOT_FOUND while ocaml expects the error
-             ERROR_NO_MORE_FILES *)
+        with Unix.Unix_error (Unix.ENOENT, _, _) when not Sys.win32 ->
+          (* Windows handles an empty wildcard match in System.opendir.
+             A missing directory must never turn into an empty listing. *)
           None
       in
       match directory with
