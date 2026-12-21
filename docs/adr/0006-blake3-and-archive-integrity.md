@@ -19,6 +19,14 @@ Because this fork intentionally diverges from upstream wire and archive compatib
 
 ## Decision
 
+**Implementation update, December 21, 2026.** The [official C library](../../src/vendor/blake3/README.md)
+now implements the same unkeyed 256-bit BLAKE3 digest. The original
+self-contained implementation described below was replaced after the
+[first comparison benchmarks](../BENCHMARKING.md#first-comparison-with-official-blake3).
+The OCaml bindings retain the same update, finalization, file descriptor
+and copy interfaces. No new runtime dependency, archive version change
+or protocol change is required. The current archive format is 25.
+
 1. **Standardize on 256-bit BLAKE3 (`src/blake3_stubs.c`, `src/blake3.ml`, `src/blake3.mli`)**:
    - Vendor a self-contained, zero-dependency, strict C99 implementation of **BLAKE3 v1.0** with OCaml C stubs (`create`/`update`/`finalize` streaming + one-shot hashing, GC-safe custom blocks, bounds checking, `-Wall -Wextra` clean).
    - Verify against the official BLAKE3 v1.0 test vectors (empty input, `"abc"`, 1025-byte multi-chunk boundary, 102,400-byte multi-level Merkle tree, irregular streaming updates, and channel reads) in `test/unit_tests.ml`.

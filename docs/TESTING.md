@@ -213,7 +213,20 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
-## Last local verification · December 14, 2026
+## Last local verification · December 21, 2026
+
+### Diagnostic BLAKE3 comparison
+
+Both [isolated builds](BENCHMARKING.md#first-comparison-with-official-blake3)
+passed 415 unit and property checks each. Windows long-path fixtures ran
+outside the sandbox. The [probe](bench/2026-12-21-blake3.ml) compared
+24 input lengths from empty to 64 MiB, including chunk and read boundaries.
+One-shot and streaming digests with 1,009-byte and 65,536-byte updates matched
+within each build and across builds. The headless desktop harness completed
+[180 scans](bench/2026-12-21-blake3-compare.jsonl) with isolated state and
+disposable replicas. The shipped engine and desktop bundle were unchanged.
+
+## December 14, 2026
 
 ### Automatic parallel reads on SSDs
 

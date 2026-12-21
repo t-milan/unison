@@ -40,7 +40,7 @@
 #include <caml/unixsupport.h>
 #include <caml/version.h>
 
-#include "blake3_c.h"
+#include "vendor/blake3/blake3.h"
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
@@ -510,7 +510,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 
   /* Copy hasher state off the OCaml heap before releasing the runtime lock
      so OCaml 5 multicore GC can move the custom block safely. */
-  unison_b3_hasher h = *(unison_b3_hasher *)Data_custom_val(v_b3_state);
+  blake3_hasher h = *(blake3_hasher *)Data_custom_val(v_b3_state);
 
 #ifdef _WIN32
   HANDLE hin = Handle_val(v_in_fd);
@@ -555,7 +555,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
     }
     if (nread == 0) break;
 
-    unison_b3_hasher_update(&h, buf, (size_t)nread);
+    blake3_hasher_update(&h, buf, (size_t)nread);
 
     DWORD off = 0;
     while (off < nread) {
@@ -584,7 +584,7 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
     }
     if (nread == 0) break;
 
-    unison_b3_hasher_update(&h, buf, (size_t)nread);
+    blake3_hasher_update(&h, buf, (size_t)nread);
 
     size_t off = 0;
     while (off < (size_t)nread) {
@@ -622,6 +622,6 @@ CAMLprim value unison_copy_and_hash_chunk(value v_in_fd, value v_out_fd,
 #endif
   }
 
-  *(unison_b3_hasher *)Data_custom_val(v_b3_state) = h;
+  *(blake3_hasher *)Data_custom_val(v_b3_state) = h;
   CAMLreturn(Val_long((intnat)total));
 }

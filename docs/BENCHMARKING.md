@@ -380,14 +380,85 @@ What the baseline shows:
 - **The cold SATA disk pays about one seek per small file**, even when only
   comparing. The USB disk does not, so this is likely layout on that fuller
   disk rather than access order in Unison.
-- **Hashing is never the bottleneck on spinning disks.** BLAKE3 runs at
-  1.4–2.1 GiB/s; the disks deliver 50–107 MiB/s. Avoiding extra reads matters
-  there; faster hashing does not.
+- **The measured HDD reads were storage limited.** BLAKE3 ran at
+  1.4–2.1 GiB/s while the disks delivered 50–107 MiB/s. Faster hashing can
+  matter for [large files already in cache](#first-comparison-with-official-blake3).
 - **Scanning cost with cold metadata is not measured yet.** This needs an
   elevated `cold-system` run, and decides whether batched directory
   enumeration is worth doing.
 
 ## Results log
+
+### First comparison with official BLAKE3
+
+December 21, 2026. Two isolated MinGW builds from the Windows working tree
+based on `485766ec`, including the directory query watchdog. The local engine
+(`6857816a`) used the previous in-tree implementation.
+The diagnostic engine (`64805350`) uses the [official BLAKE3 1.8.2 C
+library](https://github.com/BLAKE3-team/BLAKE3/tree/df610ddc3b93841ffc59a87e3da659a15910eb46/c)
+with Windows x86-64 assembly. Both use the same OCaml stubs, 64 KiB file
+reads, cancellation checks, automatic parallel read policy and 32-byte
+digests. No production dependency changed.
+
+On a Ryzen 7 3700X, the [memory benchmark](bench/2026-12-21-blake3.ml)
+timed one thread through the OCaml API. Each build ran six times, alternating
+order. Up to 64 KiB it used one call per digest. Larger inputs used streaming
+updates of 64 KiB. [Raw samples](bench/2026-12-21-blake3-cpu.jsonl) are
+nanoseconds per digest. Median throughput in MiB/s was
+
+| Input | Local | Official |
+|---|---:|---:|
+| 4 KiB | 698 | 2,738 |
+| 64 KiB | 2,234 | 4,480 |
+| 1 MiB | 2,197 | 4,401 |
+| 64 MiB | 1,844 | 3,579 |
+
+The desktop [comparison harness](../test/bench_compare.py) used identical
+generated files on the workspace NVMe drive. The client (`3f546e43`) checked
+equal counts and bytes, then verified the unchanged and changed scans.
+Each initial scan started without archives. The table uses warm file data
+and excludes repetition zero, since only one implementation gets the first
+read of freshly written files. [Full timings](bench/2026-12-21-blake3-compare.jsonl)
+include all phases. An unrelated comparison was active during the experiment.
+
+| Files per side | Runs per build | Local median | Official median | Change |
+|---|---:|---:|---:|---:|
+| 1,800 × 32 B | 4 | 865 ms | 884 ms | +2% |
+| 1,200 × 4 KiB | 4 | 627 ms | 660 ms | +5% |
+| 400 × 256 KiB | 4 | 326 ms | 320 ms | −2% |
+| 48 × 4 MiB | 6 | 582 ms | 471 ms | −19% |
+| 8 × 16 MiB | 4 | 390 ms | 243 ms | −38% |
+| 4 × 64 MiB | 6 | 464 ms | 327 ms | −30% |
+
+Official BLAKE3 won 15 of 16 paired runs with files of 4 MiB or larger.
+There was no consistent gain on smaller files. These timings include opens,
+reads, reconciliation and archive work. At 40 MiB/s, reading 1 GiB takes
+25.6 seconds. Using the 64 MiB memory rates, hashing that data would take
+about 0.56 or 0.29 seconds respectively. Even if reads and hashing never
+overlap, that difference saves about 1% of elapsed time. This is an estimate.
+The two builds have yet to be compared on cold HDD data.
+
+To repeat the experiment on Windows after integration, use an unused
+`_build/compare-b3` directory, Git history including `485766ec` and a
+built desktop benchmark. The [build script](bench/2026-12-21-blake3.py)
+creates isolated source copies. It restores the old hash core from Git in
+one copy and keeps the vendored library in the other. Both use the current
+scan scheduler and bindings, so the executable hashes will differ from
+the original experiment. Run from the repository root.
+
+```powershell
+opam exec -- python -B docs/bench/2026-12-21-blake3.py
+python -B docs/bench/2026-12-21-blake3.py --measure
+$work = "_build/compare-b3"
+$client = "gui/build/bin/unison_compare_bench.exe"
+foreach ($case in @(@(1800,32,4), @(1200,4096,4), @(400,262144,4), @(48,4194304,6), @(8,16777216,4), @(4,67108864,6))) {
+    $count, $size, $reps = $case
+    python -B test/bench_compare.py --pair $work $work --target local `
+        --build local $client "$work/local/_build/default/src/linktext.exe" `
+        --build official $client "$work/official/_build/default/src/linktext.exe" `
+        --files $count --file-size $size --reps $reps --out "$work/compare.jsonl"
+}
+```
 
 ### Parallel file fingerprinting
 

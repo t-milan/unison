@@ -39,6 +39,18 @@
   (language c)
   (flags :standard -Wall -Wextra -Wno-unused-parameter)
   (names bytearray_stubs osxsupport pty blake3_stubs props_xattr props_acl copy_stubs os_durability_stubs ipc_stubs system_win_stubs win_stage lwt_poll_stubs))
+ (foreign_stubs
+  (language c)
+  (flags :standard -DBLAKE3_USE_NEON=0 -DBLAKE3_ATOMICS=1)
+  (include_dirs vendor/blake3)
+  (names blake3 blake3_portable b3_dispatch))
+ ; Dune treats foreign sources as C. Select the assembler preprocessor
+ ; for the four upstream x86-64 backends, each in its own translation unit.
+ (foreign_stubs
+  (language c)
+  (flags :standard -x assembler-with-cpp)
+  (include_dirs vendor/blake3)
+  (names b3_sse2 b3_sse41 b3_avx2 b3_avx512))
  (c_library_flags (:include c_library_flags.sexp))
  (libraries lwt lwt.unix threads re str unix))
 
