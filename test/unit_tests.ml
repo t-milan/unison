@@ -978,6 +978,69 @@ let test_session_callbacks () =
     Context.with_context b report;
     check "reset drops peer forwarders" (!seen = ["warning"; "message"]))
 
+let test_paired_reads () =
+  let open Paired_read in
+  check "different physical disks permit concurrent reads"
+    (independent (Some 0) (Some 3));
+  check "shared and unidentified disks keep the roots sequential"
+    (List.for_all (fun (a,b) -> not (independent a b))
+       [Some 1, Some 1; None, Some 0; Some 2, None; None, None; Some (-1), Some 1]);
+  let main = Domain.self () in
+  let entered = Atomic.make 0 and completed = ref 0 in
+  let scope _ =
+    let cache = Fpcache.State.create () in
+    fun f -> Fpcache.State.with_state cache f
+  in
+  let scan name =
+    let cache = Fpcache.State.current () in
+    let verify () =
+      if Domain.self () <> main || Fpcache.State.current () != cache then
+        failwith "wrong resume context"
+    in
+    let progress () = verify (); incr completed in
+    let s = read ~progress (fun checkpoint ->
+        Atomic.incr entered;
+        let rec wait n =
+          if Atomic.get entered = 2 then ()
+          else if n = 0 then failwith "readers did not overlap"
+          else (Thread.delay 0.001; wait (n-1))
+        in
+        wait 2000;
+        checkpoint ();
+        name)
+    in
+    verify ();
+    s ^ read ~progress (fun _ -> name)
+  in
+  let before = Fpcache.State.current () in
+  let result = run ~scope scan "a" "b" in
+  check "overlap preserves progress, root order and state"
+    (result = ("aa", "bb") && !completed = 2 && Fpcache.State.current () == before);
+  let finished = ref 0 in
+  let interrupted _ =
+    Fun.protect ~finally:(fun () -> incr finished) (fun () ->
+        read ~progress:(fun () -> raise Exit) (fun checkpoint ->
+            checkpoint (); "unused"))
+  in
+  check_raises "cancelling a paired scan propagates the original exception"
+    (function Exit -> true | _ -> false)
+    (fun () -> run ~scope interrupted 0 1);
+  check "cancellation unwinds both traversals and restores serial reads"
+    (!finished = 2 && read ~progress:ignore (fun _ -> "serial") = "serial");
+  with_temp_dir "unison_paired" (fun dir ->
+    let root = Fspath.canonize (Some dir) in
+    let contents = String.make 4_194_305 'x' in
+    let file = Filename.concat dir "file" in
+    Out_channel.with_open_bin file (fun oc -> output_string oc contents);
+    let digest name =
+      try Some (Fingerprint.file root (Path.fromString name))
+      with Util.Transient _ -> None
+    in
+    let good, missing = run ~scope digest "file" "missing" in
+    check "read errors reach only their own path"
+      (good = Some (Fingerprint.of_blake3 (Blake3.string contents)) && missing = None);
+    Unix.unlink file)
+
 let test_parallel_hash () =
   with_temp_dir "unison_hash_pool" (fun dir ->
     let root = Fspath.canonize (Some dir) in
@@ -1425,6 +1488,7 @@ let () =
   test_lock_fsync_fpcache ();
   test_json ();
   test_context_and_domains ();
+  test_paired_reads ();
   test_parallel_hash ();
   test_set_times_perm ();
   test_list_directory ();

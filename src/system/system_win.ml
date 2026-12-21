@@ -90,6 +90,14 @@ external case_sensitive : string -> (unit -> unit) -> bool = "win_case_sensitive
 external no_seek_penalty : string -> (unit -> unit) -> bool = "win_no_seek_penalty"
 let windows_case_sensitive path = case_sensitive path (Domain.DLS.get read_poll)
 let windows_no_seek_penalty path = no_seek_penalty path (Domain.DLS.get read_poll)
+external physical_disk : string -> (unit -> unit) -> int option = "win_physical_disk"
+let windows_physical_disk path =
+  let path = extendedPath path in
+  (* Never try to establish disk identity for a UNC or device namespace. *)
+  if String.length path >= 7 && String.starts_with ~prefix:"\\\\?\\" path &&
+     is_ascii_alpha path.[4] && path.[5] = ':' && path.[6] = '\\'
+  then physical_disk path (Domain.DLS.get read_poll)
+  else None
 let stat f = stat_impl f false
 let lstat f = stat_impl f true
 

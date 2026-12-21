@@ -216,6 +216,49 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 ## Last local verification · December 21, 2026
 
+### Independent drives and official BLAKE3
+
+Windows working tree based on `485766ec`. The separate Release build
+under `gui/build/paired` kept an earlier running desktop session undisturbed.
+Its bundled engine and watcher matched Dune (SHA-256 prefixes `070256b0`
+and `8ed8c516`). All five CTest targets passed, including 109 presenter,
+47 view and 24 live C++ IPC checks. The engine suite passed 421 unit and
+property checks, 329 IPC checks and 15 Windows query checks.
+
+- [Unit tests](../test/unit_tests.ml) require two readers to enter before
+  either returns. They check root order, per-root cache state, progress on
+  the caller, cancellation cleanup, error attribution and fallback for
+  missing, invalid or identical disk numbers. The [Windows read tests](../test/win_read_tests.ml)
+  also check fallback when the optional probe cannot run.
+- [Live fixture](../test/paired_compare.py) uses private folders and an
+  isolated state directory. It checks that scan progress returns to the
+  first root during overlapping reads, cancels, retries, syncs in both
+  directions, verifies a clean rescan and checks a conflict with matching
+  names, sizes and times. The harness checks serial mode separately.
+  Automatic mode paired the internal SATA and external USB HDDs and a
+  mixed NVMe/HDD pair. The reversed HDD order also passed. Two folders
+  on the same NVMe disk scanned in sequence.
+  Disabling parallel reads kept every pair sequential.
+- Reopened an archive created by the earlier `feeb1a39` engine using the
+  updated engine. Changed a 6,275,000-byte file, synced it, verified the
+  exact bytes, then reopened the pair with the earlier engine and checked
+  for zero differences. The [benchmark helper](bench/2026-12-21-blake3.py)
+  also checked all 24 digest lengths against the previous implementation.
+  Across six runs, hashing 64 MiB in 64 KiB updates took a median of 46.1 ms
+  with the previous code and 23.1 ms with the official library.
+- The Windows filesystem suite passed all 69 standard cases. The
+  workstation tests did not exercise Linux, actual drive removal or a
+  cold disk speed comparison.
+
+For a scheduling check, substitute writable parent directories on two
+independent physical disks for the first pair. Each invocation creates
+and removes only its own test directories.
+
+```powershell
+python -B test/paired_compare.py --pair D:\ E:\ --expect paired
+python -B test/paired_compare.py --pair _build _build --expect serial
+```
+
 ### Diagnostic BLAKE3 comparison
 
 Both [isolated builds](BENCHMARKING.md#first-comparison-with-official-blake3)

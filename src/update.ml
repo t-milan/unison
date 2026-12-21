@@ -1697,7 +1697,9 @@ let parallelHash =
      drives and unidentified devices are read one file at a time. On a cold \
      USB hard drive, parallel reads made a first comparison 67% slower. \
      {\\tt true} forces parallel reads and {\\tt false} disables them. \
-     Sync checks are always serial."
+     When two Windows roots have verified distinct physical disks, Compare \
+     can also overlap their reads. False disables this too. Sync checks \
+     are always serial."
 
 (* Decided per replica, since a pair can join an SSD and a hard drive. *)
 let parallelReads fspath =
@@ -2886,6 +2888,58 @@ let mergePropsdataOnRoot =
      end;
      Lwt.return (Props.Data.extern `New))
 
+(* Use the normal local traversal, suspending only for uncached file
+   reads. Keep each root's cache writer and temp suffix across resumes.
+   Link observations are keyed by root and retained through review. *)
+let findPaired ~onRoot pathList subpaths left right =
+  (* Sequential scans leave the suffix of the last root in canonical
+     order for staging, regardless of the order selected in the UI. *)
+  let last = if Fspath.compare left right < 0 then right else left in
+  let shown = ref None in
+  let select root () =
+    if !shown <> Some root then (shown := Some root; onRoot root)
+  in
+  let scope root =
+    let cache = Fpcache.State.create () in
+    let temp = if root = last then Os.Temp.current () else Os.Temp.create () in
+    fun f -> Fpcache.State.with_state cache (fun () ->
+      Os.Temp.with_state temp (fun () -> Uutil.withStatusRoot (select root) f))
+  in
+  let scan root =
+    select root ();
+    findLocal false root pathList subpaths
+  in
+  Fileinfo.withLinkScans [left; right] (fun () ->
+      let a, b = Paired_read.run ~scope scan left right in
+      [a; b])
+
+let independentDisks left right =
+  let disk root =
+    System.windows_physical_disk (Fspath.toString root)
+  in
+  match disk left with
+  | None -> false
+  | Some _ as first -> Paired_read.independent first (disk right)
+
+let collectChanges ~wantWatcher ~onRoot pathList subpaths =
+  match Globals.rootsList () with
+  | [Local, left; Local, right]
+    when Sys.win32 && not !Trace.runningasserver && not wantWatcher &&
+         not (Fswatch.connected ()) && Pred.extern Path.followPred = [] &&
+         Prefs.read parallelHash <> `False && independentDisks left right ->
+      debug (fun () -> Util.msg "Overlapping reads on independent physical disks\n");
+      Lwt.return (findPaired ~onRoot pathList subpaths left right)
+  | _ ->
+      Globals.allRootsMapWithWaitingAction (fun r ->
+        (match r with Local, root -> onRoot root | Remote _, _ -> ());
+        debug (fun() -> Util.msg "findOnRoot %s\n" (root2string r));
+        findOnRoot r (wantWatcher, pathList, subpaths))
+        (fun (host, _) ->
+          match host with
+          | Remote _ -> Uutil.showUpdateStatus "";
+                        Trace.statusDetail "Waiting for changes from server"
+          | Local -> ())
+
 let findUpdatesOnPaths ?(wantWatcher=false) ~onRoot pathList subpaths =
   Lwt_main.run
     (lockArchives () >>= (fun () ->
@@ -2908,16 +2962,7 @@ let findUpdatesOnPaths ?(wantWatcher=false) ~onRoot pathList subpaths =
             Lwt.return ()
           end >>= fun () ->
           let t = Trace.startTimer "Collecting changes" in
-          Globals.allRootsMapWithWaitingAction (fun r ->
-            (match r with Local, root -> onRoot root | Remote _, _ -> ());
-            debug (fun() -> Util.msg "findOnRoot %s\n" (root2string r));
-            findOnRoot r (wantWatcher, pathList, subpaths))
-            (fun (host, _) ->
-              begin match host with
-                Remote _ -> Uutil.showUpdateStatus "";
-                            Trace.statusDetail "Waiting for changes from server"
-              | _        -> ()
-              end)
+          collectChanges ~wantWatcher ~onRoot pathList subpaths
             >>= (fun updates ->
           checkReplicaRoots () >>= fun () ->
           begin Globals.allRootsIter (fun r ->

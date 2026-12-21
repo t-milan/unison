@@ -89,12 +89,14 @@ module LinkState = struct
 end
 module Links = Session_state.Make (LinkState)
 
-let withLinkScan fspath f =
+let withLinkScans roots f =
   if not Sys.win32 then f () else
   let state = Links.current () in
-  Hashtbl.replace state.roots fspath (Hashtbl.create 8);
+  List.iter (fun root -> Hashtbl.replace state.roots root (Hashtbl.create 8)) roots;
   state.scanning <- true;
   Fun.protect ~finally:(fun () -> state.scanning <- false) f
+
+let withLinkScan root = withLinkScans [root]
 
 let checkFollowedLink fspath path fullpath isLink =
   let state = Links.current () in

@@ -226,8 +226,8 @@ inline std::string normalizeFilterRule(const std::string& raw) {
     return "Name " + norm;
 }
 
-// The engine's parallelhash preference. Automatic reads several new files
-// at once only on replicas whose drive reports no seek penalty, i.e. SSDs.
+// Automatic can overlap two verified independent disks and also read
+// several small new files at once on a volume reporting no seek penalty.
 // Forced is CLI-only. The desktop keeps it but offers Automatic and Off.
 enum class ParallelReads { Automatic, Off, Forced };
 

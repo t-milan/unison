@@ -57,6 +57,7 @@ val showProgress : File.t -> Filesize.t -> string -> unit
 val setUpdateStatusPrinter : (string -> unit) option -> unit
 val withUpdateStatusPrinter : (string -> unit) option -> (unit -> 'a) -> 'a
 val showUpdateStatus : string -> unit
+val withStatusRoot : (unit -> unit) -> (unit -> 'a) -> 'a
 
 (* Utility function to transfer bytes from one file descriptor to another
    until EOF *)

@@ -80,7 +80,7 @@ let file fspath path =
     end;
     Abort.checkAll ()
   in
-  checked_read f (fun () -> read_file_interruptible f progress)
+  checked_read f (fun () -> Paired_read.read ~progress (read_file_interruptible f))
 
 (* Only raw file reads run on other domains. In particular error conversion
    can log or stop a scan for a storage failure and belongs to the caller. *)
@@ -140,9 +140,12 @@ let submit pool fspath path =
       Condition.signal pool.ready);
   fun () ->
     checked_read job.file (fun () ->
-        Mutex.protect pool.lock (fun () ->
-            while job.result = None do Condition.wait pool.finished pool.lock done;
-            match Option.get job.result with Ok fp -> fp | Error e -> raise e))
+        (* If an SSD window has outstanding work, let the other root
+           advance while we wait. Never consume a result out of order. *)
+        Paired_read.read ~progress:ignore (fun _ ->
+            Mutex.protect pool.lock (fun () ->
+                while job.result = None do Condition.wait pool.finished pool.lock done;
+                match Option.get job.result with Ok fp -> fp | Error e -> raise e)))
 
 let maxLength = Uutil.Filesize.ofInt max_int
 let subfile path offset len =

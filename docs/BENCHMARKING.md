@@ -571,7 +571,7 @@ read is a separate extent and the data exceeds a typical drive cache
   were within 1.3% of each other.
 - **CPU is not the limit.** Engine CPU time was 1.4 s serial and 1.6 s
   parallel against 24–40 s elapsed.
-- **Keep `parallelhash` off for hard drives.** The 47% gain with 32-byte
+- **Avoid forced read-ahead on a single hard drive.** The 47% gain with 32-byte
   files and the warm HDD gains above come from overlapping CPU work and do
   not carry over to real data on a cold disk. The SATA HDD has not been
   measured this way. It is expected to behave similarly.

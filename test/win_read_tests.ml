@@ -14,6 +14,13 @@ let timeout label f =
 
 let () =
   Context.init ();
+  if Array.length Sys.argv > 1 then begin
+    for i = 1 to Array.length Sys.argv - 1 do
+      let disk = System.windows_physical_disk (System.extendedPath Sys.argv.(i)) in
+      Printf.printf "Root %d disk %s\n%!" i (Option.fold ~none:"unknown" ~some:string_of_int disk)
+    done;
+    exit 0
+  end;
   let dir = Filename.concat (Filename.get_temp_dir_name ())
       (Printf.sprintf "velo-query-%d" (Unix.getpid ())) in
   Unix.mkdir dir 0o700;
@@ -58,6 +65,7 @@ let () =
         ["name scan stops", (fun () -> ignore (Os.childrenOf root Path.empty));
          "metadata scan stops", (fun () -> ignore (Os.childrenWithStats root Path.empty))];
       check "SSD query defaults to serial" (not (System.windows_no_seek_penalty dir));
+      check "disk identity defaults to unknown" (System.windows_physical_disk dir = None);
       hold false;
       List.iter Thread.join workers;
       hold true;

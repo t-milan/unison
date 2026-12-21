@@ -130,6 +130,12 @@ let showUpdateStatus path =
     Some f -> f path
   | None   -> Trace.statusDetail path
 
+let withStatusRoot select f =
+  match (State.current ()).status with
+  | None -> f ()
+  | Some report ->
+      withUpdateStatusPrinter (Some (fun path -> select (); report path)) f
+
 (*****************************************************************************)
 (*               Copy bytes from one file_desc to another                    *)
 (*****************************************************************************)
