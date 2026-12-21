@@ -43,6 +43,7 @@ public:
     // ISyncView implementation
     void setWindowTitle(const std::string& title) override;
     void setArchiveDir(const std::string& path) override;
+    void setEngineExecutablePath(const std::string& path) { engineExePath_ = path; }
     void setConfigurations(const std::vector<ProfileInfo>& configs, const std::string& activeName) override;
     void setFolderPairs(const std::vector<FolderPair>& pairs) override;
     void setSettings(const SyncSettings& settings) override;
@@ -118,6 +119,7 @@ private:
     std::vector<ProfileInfo> configs_;
     std::string activeConfig_;
     std::string archiveDir_;
+    std::string engineExePath_;
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
     ViewFilterState filters_;

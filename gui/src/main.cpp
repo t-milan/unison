@@ -28,6 +28,7 @@ int main(int argc, char* argv[]) try {
     velo::Application app;
     unison::EngineProcess engine(enginePath, [&app](std::function<void()> fn) { app.post(std::move(fn)); });
     unison::VeloSyncView view(app);
+    view.setEngineExecutablePath(enginePath);
     unison::SyncPresenter presenter(engine, view, initialProfile);
 
     std::string err;

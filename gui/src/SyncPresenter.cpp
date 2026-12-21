@@ -182,8 +182,16 @@ void SyncPresenter::shutdown() { engine_.stop(); }
 void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     engine_.onReady = [this, initialProfile = std::move(initialProfile)](const EngineReadyInfo& info) {
         engineVersion_ = info.unisonVersion;
-        view_.setWindowTitle("Unison " + engineVersion_);
         view_.setArchiveDir(info.unisonDir);
+        if (state_ == BusyState::Comparing) return; // Reconnected for a new comparison.
+        if (restartingEngine_) {
+            restartingEngine_ = false;
+            view_.setWindowTitle(activeConfig_.empty() ? ("Unison " + engineVersion_) : ("Unison — " + activeConfig_));
+            view_.setStatusText("Comparison cancelled.");
+            updateCapabilities();
+            return;
+        }
+        view_.setWindowTitle("Unison " + engineVersion_);
         view_.setStatusText("Ready — loading configurations...");
         refreshConfigs(initialProfile);
     };
@@ -191,6 +199,10 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     engine_.onStatus = [this](const std::string& msg) {
         // Scan events already describe these phases and include the entry count.
         if (msg.empty() || state_ == BusyState::Comparing || (isBusy() && abortRequested_)) return;
+        if (state_ == BusyState::Syncing) {
+            lastProgressAt_ = std::chrono::steady_clock::now();
+            lastActivity_ = msg;
+        }
         view_.setStatusText(isBusy() ? pairLabel_ + msg : msg);
     };
 
@@ -200,8 +212,8 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
 
     engine_.onScanProgress = [this](const ScanProgress& p) {
         if (state_ != BusyState::Comparing || abortRequested_) return;
+        lastProgressAt_ = std::chrono::steady_clock::now();
         std::ostringstream oss;
-        oss << pairLabel_;
         if (p.phase == "loading") oss << "Loading sync history";
         else if (p.phase == "reconciling") oss << "Comparing changes";
         else if (p.phase == "saving") oss << "Saving sync history";
@@ -215,11 +227,14 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
                 oss << '/';
             oss << p.path;
         }
-        view_.setStatusText(oss.str());
+        lastActivity_ = oss.str();
+        view_.setStatusText(pairLabel_ + lastActivity_);
     };
 
     engine_.onTransferProgress = [this](const TransferProgress& p) {
         if (state_ != BusyState::Syncing || abortRequested_ || activeEnginePair_ < 0) return;
+        lastProgressAt_ = std::chrono::steady_clock::now();
+        lastActivity_ = p.path.empty() ? "Synchronizing" : p.path;
         const double fraction = std::clamp(p.percent / 100.0, 0.0, 1.0);
         double overall = fraction;
         std::ostringstream oss;
@@ -244,6 +259,10 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     };
 
     engine_.onItemDone = [this](const ItemDoneEvent& ev) {
+        if (state_ == BusyState::Syncing && !abortRequested_) {
+            lastProgressAt_ = std::chrono::steady_clock::now();
+            lastActivity_ = ev.path;
+        }
         auto it = itemIndexMap_.find(itemLookupKey(activeEnginePair_, ev.index));
         if (it == itemIndexMap_.end()) return;
         size_t i = it->second;
@@ -261,6 +280,7 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     };
 
     engine_.onPrompt = [this](const PromptEvent& ev) {
+        awaitingPrompt_ = true;
         if (ev.kind == "confirm_big_deletes") {
             view_.showConfirmPrompt(ev.promptId, "Confirm Large Deletion", ev.message, "Delete Anyway", "Cancel Sync");
         } else if (ev.kind == "confirm_merge") {
@@ -272,7 +292,10 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
     };
 
     engine_.onDisconnected = [this](const std::string& reason) {
+        ++compareGeneration_;
         state_            = BusyState::Idle;
+        abortRequested_   = false;
+        restartingEngine_ = false;
         hasCompared_      = false;
         activeEnginePair_ = -1;
         view_.setProgress(0.0, false);
@@ -315,6 +338,7 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onCompare            = [this]() { runCompare(); };
     view_.onSync               = [this]() { runSync(); };
     view_.onAbort              = [this]() { abortSync(); };
+    view_.onBusyTick           = [this]() { checkStall(); };
     view_.onToggleItemCheck    = [this](size_t vis) { toggleItemCheck(vis); };
     view_.onCycleItemDirection = [this](size_t vis) { cycleItemDirection(vis); };
     view_.onSetDirection       = [this](const std::vector<size_t>& rows, const std::string& dir) {
@@ -351,7 +375,11 @@ void SyncPresenter::wireViewCallbacks() {
         updateCapabilities();
     };
 
-    view_.onPromptReply = [this](int promptId, bool accepted) { engine_.replyPrompt(promptId, accepted); };
+    view_.onPromptReply = [this](int promptId, bool accepted) {
+        awaitingPrompt_ = false;
+        lastProgressAt_ = std::chrono::steady_clock::now();
+        engine_.replyPrompt(promptId, accepted);
+    };
 }
 
 void SyncPresenter::refreshConfigs(const std::string& compareName) {
@@ -611,19 +639,45 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
 }
 
 void SyncPresenter::runCompare() {
-    if (state_ != BusyState::Idle) return;
+    if (isBusy()) return;
     auto vp = validPairs();
     if (vp.empty()) {
         view_.showError("Compare", "Select both a Left and a Right folder before comparing.");
         return;
     }
 
+    if (!engine_.isRunning()) {
+        std::string err;
+        if (!initialize(err)) return;
+    }
+    ++compareGeneration_;
     state_ = BusyState::Comparing;
     abortRequested_ = false;
+    awaitingPrompt_ = false;
     clearResults();
     updateCapabilities();
 
     comparePairStep(0, std::move(vp));
+}
+
+void SyncPresenter::checkStall(std::chrono::steady_clock::time_point now) {
+    if (!isBusy() || awaitingPrompt_) return;
+    const auto stalledSecs =
+        std::chrono::duration_cast<std::chrono::seconds>(now - lastProgressAt_).count();
+    if (stalledSecs < 5) return;
+    if (restartingEngine_) {
+        view_.setStatusText("Waiting for the engine to restart. Cancel to stop waiting.");
+        return;
+    }
+    if (abortRequested_ && state_ == BusyState::Comparing) return;
+    std::ostringstream oss;
+    oss << pairLabel_;
+    if (abortRequested_) oss << "Cancelling sync — waiting for a safe stopping point";
+    else oss << "Still waiting for progress";
+    oss << " (" << stalledSecs << "s)";
+    if (!abortRequested_) oss << "   ·   Cancel to request a stop";
+    if (!lastActivity_.empty()) oss << "   ·   Last update — " << lastActivity_;
+    view_.setStatusText(oss.str());
 }
 
 void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPairIndices) {
@@ -635,20 +689,25 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
         finishCompare(false);
         return;
     }
+    const uint64_t gen    = compareGeneration_;
     const size_t pairIdx  = validPairIndices[stepIdx];
     const FolderPair& fp  = pairs_[pairIdx];
     const auto prefs      = buildPrefsList(fp);
     const bool singlePair = (validPairIndices.size() == 1);
     pairLabel_ = pairLabel(pairIdx, validPairIndices.size(), pairs_.size());
+    lastProgressAt_ = std::chrono::steady_clock::now();
+    lastActivity_ = "Opening folders";
     view_.setStatusText(pairLabel_ + "Opening folders...");
 
-    auto onOpened = [this, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
+    auto onOpened = [this, gen, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
+        if (gen != compareGeneration_) return;
         if (abortRequested_) {
             cancelCompare();
             return;
         }
         engine_.scan(
-            [this, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
+            [this, gen, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
+                if (gen != compareGeneration_) return;
                 if (res.aborted || abortRequested_) {
                     cancelCompare();
                     return;
@@ -672,7 +731,8 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                     comparePairStep(stepIdx + 1, std::move(validPairIndices));
                 }
             },
-            [this](const std::string&, const std::string& msg) {
+            [this, gen](const std::string&, const std::string& msg) {
+                if (gen != compareGeneration_) return;
                 if (abortRequested_) {
                     cancelCompare();
                     return;
@@ -686,7 +746,8 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
             settings_.toScanFilter());
     };
 
-    auto onOpenErr = [this](const std::string&, const std::string& msg) {
+    auto onOpenErr = [this, gen](const std::string&, const std::string& msg) {
+        if (gen != compareGeneration_) return;
         if (abortRequested_) {
             cancelCompare();
             return;
@@ -703,6 +764,7 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
 }
 
 void SyncPresenter::invalidateComparison() {
+    ++compareGeneration_;
     engine_.closeProfile(nullptr, nullptr);
     if (hasScanResult_ || state_ != BusyState::Idle || activeEnginePair_ >= 0 || !allItems_.empty() || !equalItems_.empty()) {
         clearResults();
@@ -737,6 +799,25 @@ void SyncPresenter::cancelCompare() {
     updateCapabilities();
 }
 
+void SyncPresenter::forceCancelCompare() {
+    ++compareGeneration_;
+    state_          = BusyState::Idle;
+    abortRequested_ = false;
+    clearResults();
+    engine_.stop();
+    lastProgressAt_ = std::chrono::steady_clock::now();
+    std::string err;
+    if (!engine_.start(err)) {
+        restartingEngine_ = false;
+        view_.setStatusText("Comparison stopped, but engine failed to restart: " + err);
+        view_.showError("Unison Engine Error", err);
+    } else {
+        restartingEngine_ = true;
+        view_.setStatusText("Stopping comparison and restarting engine...");
+    }
+    updateCapabilities();
+}
+
 void SyncPresenter::finishCompare(bool anyEqualUpdates) {
     state_         = BusyState::Idle;
     hasScanResult_ = true;
@@ -762,6 +843,9 @@ void SyncPresenter::runSync() {
 
     state_ = BusyState::Syncing;
     abortRequested_ = false;
+    awaitingPrompt_ = false;
+    lastProgressAt_ = std::chrono::steady_clock::now();
+    lastActivity_ = "Starting synchronization";
     pairLabel_ = pairLabel(vp.front(), vp.size(), pairs_.size());
     view_.setStatusText("Starting synchronization...");
     view_.setProgress(0.0, true);
@@ -808,6 +892,8 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         return;
     }
     pairLabel_ = pairLabel(pairIdx, validPairIndices.size(), pairs_.size());
+    lastProgressAt_ = std::chrono::steady_clock::now();
+    lastActivity_ = "Starting synchronization";
     view_.setStatusText(pairLabel_ + "Starting synchronization...");
     auto fail = [this](const std::string&, const std::string& msg) {
         invalidateComparison();
@@ -877,14 +963,28 @@ void SyncPresenter::finishSync(const SyncResult& res) {
 }
 
 void SyncPresenter::abortSync() {
-    if (!isBusy() || abortRequested_) return;
-    abortRequested_ = true;
+    if (restartingEngine_) {
+        engine_.stop();
+        restartingEngine_ = false;
+        view_.setStatusText("Engine stopped. Compare again to restart.");
+        updateCapabilities();
+        return;
+    }
+    if (state_ == BusyState::Idle) return;
     if (state_ == BusyState::Syncing) {
+        if (abortRequested_) return;
+        abortRequested_ = true;
+        lastProgressAt_ = std::chrono::steady_clock::now();
         view_.setStatusText("Aborting synchronization...");
         engine_.abortSync();
     } else if (state_ == BusyState::Comparing) {
-        view_.setStatusText("Cancelling comparison...");
-        engine_.abortSync();
+        if (!abortRequested_) {
+            abortRequested_ = true;
+            view_.setStatusText("Cancelling comparison... (click Cancel again to force stop)");
+            engine_.abortSync();
+        } else {
+            forceCancelCompare();
+        }
     }
 }
 
@@ -1854,15 +1954,16 @@ std::string SyncPresenter::formatSummaryBanner() const {
 
 void SyncPresenter::updateCapabilities() {
     UiCapabilities caps;
+    const bool ready     = (state_ == BusyState::Idle && !restartingEngine_);
     caps.reviewing       = hasCompared_;
-    caps.busy            = (state_ != BusyState::Idle);
-    caps.canCompare      = (state_ == BusyState::Idle && !validPairs().empty());
-    caps.canSync         = (state_ == BusyState::Idle && hasCompared_ && !pendingEdits_ && stats_.activeItems > 0);
-    caps.canAbort        = (state_ == BusyState::Comparing || state_ == BusyState::Syncing);
-    caps.canActOnItems   = (state_ == BusyState::Idle && hasCompared_ && !selectedVisibleRows_.empty());
-    caps.canDiff         = (state_ == BusyState::Idle && hasCompared_ && selectedVisibleRows_.size() == 1);
-    caps.canSaveConfig   = (state_ == BusyState::Idle && !validPairs().empty());
-    caps.canDeleteConfig = (state_ == BusyState::Idle && !activeConfig_.empty());
+    caps.busy            = !ready;
+    caps.canCompare      = (ready && !validPairs().empty());
+    caps.canSync         = (ready && hasCompared_ && !pendingEdits_ && stats_.activeItems > 0);
+    caps.canAbort        = caps.busy;
+    caps.canActOnItems   = (ready && hasCompared_ && !selectedVisibleRows_.empty());
+    caps.canDiff         = (ready && hasCompared_ && selectedVisibleRows_.size() == 1);
+    caps.canSaveConfig   = (ready && !validPairs().empty());
+    caps.canDeleteConfig = (ready && !activeConfig_.empty());
     view_.setCapabilities(caps);
 }
 

@@ -68,6 +68,15 @@ int main() {
         check("NaN encoded as null", stringify(Value(std::nan(""))) == "null");
     }
 
+    std::atomic<bool> stopped{true};
+    bool cancelled = false;
+    try {
+        (void)parse("[1,2,3]", &stopped);
+    } catch (const ParseError&) {
+        cancelled = true;
+    }
+    check("shutdown can interrupt parsing a response", cancelled);
+
     // Malformed inputs rejected strictly
     expectParseErr("reject empty", "");
     expectParseErr("reject trailing garbage", "123 456");

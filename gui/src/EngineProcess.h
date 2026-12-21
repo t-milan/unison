@@ -68,17 +68,23 @@ private:
                      std::function<void(const json::Value&)> onResult, ErrorFn onErr);
     void sendRequestWorker(const std::string& method, json::Object params,
                            std::function<void(json::Value&&)> onResultWorker, ErrorFn onErr);
-    bool writeLine(const std::string& line);
+    void sendCall(const std::string& method, json::Object params, PendingCall call);
+    void writeLine(int64_t id, std::string line);
+    void failWrite(int64_t id);
+    void post(std::function<void()> fn);
     void readerLoop();
 #ifdef _WIN32
     static unsigned long __stdcall winReaderEntry(void* param);
+    static unsigned long __stdcall winWriterEntry(void* param);
+    void writerLoop();
 #endif
-    void handleLine(const std::string& line);
+    bool handleLine(const std::string& line);
     void dispatchEvent(const std::string& name, const json::Value& data);
     void closeHandles();
 
     std::string exePath_;
     Dispatcher post_;
+    std::shared_ptr<int> session_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stopping_{false};
     std::atomic<int64_t> nextId_{1};
@@ -92,6 +98,7 @@ private:
     void* stdinWrite_    = nullptr;
     void* stdoutRead_    = nullptr;
     void* readerThread_  = nullptr;
+    void* writerThread_  = nullptr;
 #else
     int childPid_   = -1;
     int stdinWrite_ = -1;

@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- The desktop shows the last update after five quiet seconds during Compare or Sync. Large requests to a busy Windows engine no longer block the window while waiting for pipe space. [Cancel](docs/USER_GUIDE.md#follow-progress) can restart a stuck comparison. Sync checks for cancellation before transfers, during large file rechecks and again before deletions.
 - On Windows, folder listings and checks of folder identity and case sensitivity time out after 30 seconds without progress. The engine discards incomplete listings and stops the job. If drive detection takes more than a second, Compare reads files one at a time.
 - Windows also tries to interrupt stalled file reads, copies, metadata changes and disk flushes. A storage timeout stops the job so pending deletions stay pending.
 - The Windows [progress display](docs/USER_GUIDE.md#follow-progress) shows elapsed time, comparison phases, paths and entries checked. Sync shows the current path and pair progress alongside an overall bar for multi-pair jobs. Cancelling between pairs prevents the next transfer from starting.

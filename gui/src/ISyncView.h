@@ -233,6 +233,7 @@ public:
     std::function<void()> onCompare;
     std::function<void()> onSync;
     std::function<void()> onAbort;
+    std::function<void()> onBusyTick;
 
     std::function<void(size_t visibleRow)> onToggleItemCheck;
     std::function<void(size_t visibleRow)> onCycleItemDirection;

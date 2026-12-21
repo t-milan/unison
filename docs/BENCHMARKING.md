@@ -164,7 +164,7 @@ The harness records the SHA-256 of both executables.
 ```powershell
 python -B test/bench_compare.py --pair C:\test C:\test --target NVMe `
     --build d74a3a5 C:\bench\d74a3a5\unison_compare_bench.exe C:\bench\unison.exe `
-    --build 1a2b3c4 gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --build 1a2b3c4 gui/build/tests/unison_compare_bench.exe _build/default/src/linktext.exe `
     --files 10000 --dense --reps 5 --out compare.jsonl
 ```
 
@@ -450,7 +450,7 @@ the original experiment. Run from the repository root.
 opam exec -- python -B docs/bench/2026-12-21-blake3.py
 python -B docs/bench/2026-12-21-blake3.py --measure
 $work = "_build/compare-b3"
-$client = "gui/build/bin/unison_compare_bench.exe"
+$client = "gui/build/tests/unison_compare_bench.exe"
 foreach ($case in @(@(1800,32,4), @(1200,4096,4), @(400,262144,4), @(48,4194304,6), @(8,16777216,4), @(4,67108864,6))) {
     $count, $size, $reps = $case
     python -B test/bench_compare.py --pair $work $work --target local `
@@ -507,9 +507,9 @@ preliminary build (`a2cdfdf4`) gave the same picture.
 
 ```powershell
 python -B test/bench_compare.py --pair C:\test C:\test --target NVMe `
-    --build serial gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
-    --build parallel gui/build/bin/unison_compare_bench.exe _build/default/src/linktext.exe `
-    --build baseline gui/build/bin/unison_compare_bench.exe C:\bench\2ea2326b.exe `
+    --build serial gui/build/tests/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --build parallel gui/build/tests/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --build baseline gui/build/tests/unison_compare_bench.exe C:\bench\2ea2326b.exe `
     --parallel-hash serial off --parallel-hash parallel on --files 10000 --reps 3 --out nvme.jsonl
 ```
 

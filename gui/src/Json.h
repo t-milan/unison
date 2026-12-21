@@ -2,6 +2,7 @@
 
 // Minimal, strict, zero-dependency RFC 8259 JSON codec for Unison IPC.
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -168,7 +169,7 @@ inline void stringifyValue(std::string& out, const Value& v) {
 
 class Parser {
 public:
-    explicit Parser(std::string_view src) : src_(src) {}
+    explicit Parser(std::string_view src, const std::atomic<bool>* stop) : src_(src), stop_(stop) {}
 
     Value parse() {
         Value v = parseValue(0);
@@ -326,6 +327,7 @@ private:
     }
 
     Value parseValue(int depth) {
+        if (stop_ && stop_->load(std::memory_order_relaxed)) fail("cancelled");
         if (depth > kMaxDepth) fail("maximum nesting depth exceeded");
         skipWs();
         if (pos_ >= src_.size()) fail("unexpected end of input");
@@ -389,6 +391,7 @@ private:
     }
 
     std::string_view src_;
+    const std::atomic<bool>* stop_;
     size_t pos_ = 0;
 };
 
@@ -401,6 +404,8 @@ inline std::string stringify(const Value& v) {
     return out;
 }
 
-inline Value parse(std::string_view s) { return detail::Parser(s).parse(); }
+inline Value parse(std::string_view s, const std::atomic<bool>* stop = nullptr) {
+    return detail::Parser(s, stop).parse();
+}
 
 } // namespace unison::json

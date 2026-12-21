@@ -31,6 +31,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [x] [Bound Windows directory and device queries](TESTING.md#stalled-comparisons-and-transfers). Discard incomplete listings and fall back to serial reads if the optional SSD query stalls.
 - [ ] Profile the [extra 63 ms on 1,000 unchanged folders per side](TESTING.md#stalled-comparisons-and-transfers). Check whether reusing worker resources can lower the cost while keeping cancellation and the outstanding request limit.
 - [ ] Measure how long Windows takes to finish archive writes and renames during a device stall. Check recovery after a failed commit before changing cancellation during installation.
+- [ ] Walk through a slow USB HDD comparison and sync in the desktop window. Check cancellation while opening folders, listing directories, flushing state or preparing a large result, and lock release on window close. Measure the longest gap between updates on healthy drives. Is 30 seconds an appropriate default for stalled file I/O on removable media?
 
 ## 4. Make mistakes recoverable
 

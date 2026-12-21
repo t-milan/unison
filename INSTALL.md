@@ -31,7 +31,7 @@ ctest --test-dir gui/build --output-on-failure -V
 .\gui\build\bin\unison-gui.exe
 ```
 
-The output directory should contain `unison-gui.exe`, `unison.exe`, `unison-fsmonitor.exe`, the `icons` directory and the SDL runtime DLLs. The default build refreshes the engine copies even when only OCaml code changed. Rebuild both layers after an IPC change. See [Testing](docs/TESTING.md) for bundle verification.
+The portable application is in `gui/build/bin`. Keep `unison-gui.exe`, `unison.exe`, `unison-fsmonitor.exe`, the `icons` directory and the SDL runtime DLLs together. CMake puts the test and benchmark executables in `gui/build/tests`. The default build refreshes the engine copies even when only OCaml code changed. Rebuild both layers after an IPC change. See [Testing](docs/TESTING.md) for bundle verification.
 
 ## Troubleshooting
 

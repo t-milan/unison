@@ -403,8 +403,8 @@ int main(int argc, char** argv) {
     sdltest::clickCenter(settingsDialog, "chkParallelHash");
     sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
     fx.app.processEvents();
-    check("direct checks take priority without forgetting the choice",
-          !parallel->isChecked() && !parallel->isEnabled());
+    check("direct metadata checks still allow choosing independent drive reads",
+          !parallel->isChecked() && parallel->isEnabled());
     sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
     sdltest::clickCenter(settingsDialog, "dlgSetOk");
     fx.app.processEvents();

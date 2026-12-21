@@ -18,7 +18,13 @@ The bottom bar shows elapsed time across all pairs. Hover over the status text t
 
 - **Compare** shows which pair and folder it is scanning, how many entries it has checked and when it is loading history, comparing changes, saving history or preparing results. The count starts over for each pair and includes both sides. A file present on both sides can count twice. The total is unknown until the scan finishes.
 - **Synchronize** shows the current path, actions, bytes, speed and estimated time remaining for the active pair when available. With several pairs, the bar tracks the whole job. Larger transfers contribute more to the overall percentage. Check the final message for any failures.
-- **Abort** requests cancellation. A long disk operation may need to finish first. The clock keeps running even when the path and counts stay still. Completed transfers remain in place.
+- After five seconds without progress, the status bar shows how long it has been waiting and the last update it received. The last file shown may already be finished. Checking a large destination or saving history can take time even when the progress bar looks full.
+- **Cancel** (or **Abort** in the menu) requests a stop. During **Compare**, pressing **Cancel** again stops the engine and starts a fresh one. Your folder choices stay in place. If the restart itself stalls, press **Cancel** to stop waiting and **Compare** to retry.
+- During **Synchronize**, cancellation waits for a safe stopping point. Repeated clicks won't force the engine to quit. Completed changes remain in place. Compare again before retrying.
+
+On Windows, if a folder stops returning entries for 30 seconds, the engine discards the incomplete list and stops the job. The same limit applies when checking folder identity and case sensitivity. If Windows takes more than a second to identify an SSD, Compare continues reading one file at a time.
+
+The engine also tries to interrupt stalled file reads, copies, metadata changes and disk flushes after 30 seconds without progress. Some drivers can take longer to respond. If a timeout stops the job, check that both original drives are connected and compare again. Changes already completed may remain.
 
 ## Choose a mode
 
@@ -65,7 +71,11 @@ Compare reports Windows junctions and volume mount points as errors. If you [pre
 
 Compare reads each file's size and modification time from the folder listing. Windows can leave a listing out of date in two cases. One is a file with several [hard links](https://learn.microsoft.com/en-us/windows/win32/fileio/hard-links-and-junctions) that was changed through another name. The other is a file a program is still writing. Compare then misses the change until the file is next opened through this folder, or until the program closes it. Sync still checks each file again before replacing it. If your folders contain hard-linked files that change, turn on **Check each file directly when comparing** in the settings, or set `openeachfile = true` in a CLI profile. Compare is then several times slower on large folders.
 
-**Read new files in parallel on SSDs during Compare** is on by default. Compare then reads up to four new files of up to 1 MiB at a time from each folder that Windows reports as an SSD. The fastest gain is on a first comparison of freshly copied files: 10,000 such files on an NVMe drive took 22 seconds instead of 89. Unchanged files are not read again, so later comparisons gain little. Each folder is checked separately. Hard drives, network shares, removable drives and drives that Windows cannot identify are read one file at a time, because reading several files at once made a first comparison on a USB hard drive [67% slower](BENCHMARKING.md#parallel-reads-during-compare). Turn the setting off if Compare uses too much CPU or Windows misreports a drive. It has no effect when **Check each file directly when comparing** is on. In a CLI profile, `parallelhash = false` turns it off and `parallelhash = true` forces parallel reads on every drive. Sync checks files the same way with any setting.
+**Read separate drives and small SSD files in parallel** is on by default. When Windows confirms the folders are on different physical disks, Compare can read both at once. The displayed folder may switch between sides. Each hard drive normally reads one file at a time. Two folders on the same disk, a network share or an uncertain disk layout are scanned one side at a time.
+
+On SSDs, Compare can also read up to four new files of up to 1 MiB at once within a folder. **Check each file directly when comparing** disables this SSD optimization. The two drives can still be read together. Turn parallel reads off to read one file at a time across both folders. Sync checks stay sequential.
+
+In a CLI profile, `parallelhash = false` turns off both optimizations. The `true` setting forces small-file read-ahead even on hard drives, where it can [slow a comparison](BENCHMARKING.md#parallel-reads-during-compare). It never overrides the requirement to verify separate disks before reading both folders together.
 
 ## When something goes wrong
 

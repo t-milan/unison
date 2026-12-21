@@ -241,7 +241,7 @@ constexpr std::string_view kSaveConfigDialogMarkup = R"xaml(
 )xaml";
 
 constexpr std::string_view kSettingsDialogMarkup = R"xaml(
-<Window title="Synchronization Settings" width="800" height="636" resizable="true">
+<Window title="Synchronization Settings" width="800" height="680" resizable="true">
     <Grid rows="*,auto" padding="16" rowspacing="12">
         <TabControl id="settingsTabs" row="0" tabstyle="selector">
             <!-- Tab 0: Modern FreeFileSync-inspired Filter (F7) -->
@@ -385,7 +385,8 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
 
             <!-- Tab 1: Synchronization & Comparison Settings (F8) -->
             <TabItem header="Synchronization (F8)">
-                <Grid rows="auto,auto,auto,*" padding="10" rowspacing="10">
+                <ScrollViewer vscroll="auto" hscroll="disabled">
+                <Grid rows="auto,auto,auto,auto,*" padding="10" rowspacing="10">
                     <!-- Card 1: Mode & Archive -->
                     <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
                         <Grid rows="auto,auto,auto,auto,auto,auto" rowspacing="6">
@@ -413,7 +414,7 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                             </Grid>
                             <Grid row="5" columns="*,auto" columnspacing="6">
                                 <CheckBox id="chkParallelHash" column="0"
-                                          text="Read new files in parallel on SSDs during Compare"
+                                          text="Read separate drives and small SSD files in parallel"
                                           checked="true" valign="center" />
                                 <InfoBadge id="infoParallelHash" column="1" valign="center" />
                             </Grid>
@@ -463,7 +464,29 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                             </Grid>
                         </Grid>
                     </Border>
+
+                    <!-- Card 4: Windows Security Exclusion Helper -->
+                    <Border row="3" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto" rowspacing="8">
+                            <Grid row="0" columns="*,auto" columnspacing="6">
+                                <Label column="0" text="Windows Security Exclusion (Optional)" style="bodystrong"
+                                       valign="center" />
+                                <InfoBadge id="infoWinSecurity" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="1" columns="*,auto,auto" columnspacing="8">
+                                <Border column="0" background="card" borderbrush="card" cornerradius="4" padding="8,6">
+                                    <Label id="lblEngineExe" text="(Engine path unavailable)" style="caption"
+                                           color="secondary" valign="center" />
+                                </Border>
+                                <Button id="btnCopyEngineExe" column="1" text="Copy Path" width="96" height="30"
+                                        valign="center" />
+                                <Button id="btnOpenWinSecurity" column="2" text="Windows Security" width="136" height="30"
+                                        valign="center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
                 </Grid>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
 
@@ -1073,6 +1096,8 @@ public:
         }
     }
 
+    std::function<void()> onTick;
+
     Uint64 nextTick() const override { return next_; }
     bool tick(Uint64 now) override {
         const auto seconds = (now - start_) / 1000;
@@ -1082,6 +1107,7 @@ public:
         if (seconds >= 3600) clock << seconds / 3600 << ':';
         clock << std::setw(2) << seconds / 60 % 60 << ':' << std::setw(2) << seconds % 60;
         setText(clock.str());
+        if (seconds > 0 && onTick) onTick();
         return true;
     }
 
@@ -1322,6 +1348,9 @@ void VeloSyncView::wireEvents() {
     };
     if (btnAbort_) btnAbort_->onClick = [this]() { if (onAbort) onAbort(); };
     if (mnuAbort_) mnuAbort_->onClick = [this]() { if (onAbort) onAbort(); };
+    if (auto* elapsed = window_.getById<SyncElapsed>("syncElapsed")) {
+        elapsed->onTick = [this]() { if (onBusyTick) onBusyTick(); };
+    }
     if (btnSettings_) btnSettings_->onClick = [this]() { openSettingsDialog(); };
     if (mnuSettings_) mnuSettings_->onClick = [this]() { openSettingsDialog(); };
     if (btnFilter_) btnFilter_->onClick = [this]() { openFilterDialog(); };
@@ -1707,7 +1736,7 @@ void VeloSyncView::updateModeIndicators() {
         if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
         if (settings_.openEachFile) txt += "  |  Each file checked";
-        else if (settings_.parallelReads == ParallelReads::Off) txt += "  |  No parallel reads";
+        if (settings_.parallelReads == ParallelReads::Off) txt += "  |  No parallel reads";
         else if (settings_.parallelReads == ParallelReads::Forced) txt += "  |  Parallel reads forced";
         if (settings_.hasSizeFilter()) txt += "  |  Size filter";
         if (settings_.hasTimeFilter()) txt += "  |  Time filter";
@@ -2661,13 +2690,11 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
 
     wireInfo(
         "infoParallelHash",
-        "Compare reads up to four new files of up to 1 MiB at a time from folders on SSDs. "
-        "This made a first comparison of freshly copied files about four times as fast.\n\n"
-        "Each folder is checked separately. Hard drives, network shares, removable drives and drives that "
-        "Windows cannot identify are read one file at a time, because parallel reads made a hard drive "
-        "about 67% slower.\n\n"
-        "Turn this off if Compare uses too much CPU or Windows misreports a drive. "
-        "Checking each file directly takes priority. Sync still checks files before replacing them.");
+        "Compare can read both folders at once when Windows confirms they are on separate physical drives. "
+        "Otherwise it scans one folder at a time. Each hard drive normally reads one file at a time.\n\n"
+        "On SSDs, Compare can also read up to four new files of up to 1 MiB at once. "
+        "Checking each file directly disables this SSD optimization.\n\n"
+        "Turn this off to read one file at a time across both folders. Sync checks stay sequential.");
 
     wireInfo(
         "infoBigDel",
@@ -2688,6 +2715,15 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "- Sync archives (ar* files): Compact snapshots of the last synced state of each folder pair, used for fast scans and two-way deletion/conflict detection.\n"
         "- Saved configurations (.prf files): Your saved job definitions and filter rules.\n\n"
         "To change where Unison stores archives, set the UNISON environment variable before launching.");
+
+    wireInfo(
+        "infoWinSecurity",
+        "Adding unison.exe as a Process exclusion in Windows Security can speed up first comparisons and syncing of many small files or binaries, and prevents antivirus scans from stalling file reads.\n\n"
+        "Why a Process exclusion: unison.exe only copies bytes and never executes synced files, so Windows Security will still scan any file when you open or run it with another app.\n\n"
+        "How to add it:\n"
+        "1. Click Copy Path.\n"
+        "2. Click Windows Security -> Virus & threat protection -> Manage settings -> Exclusions.\n"
+        "3. Choose Add an exclusion -> Process, then paste the copied path.");
 
     // ---- Tab 0: Filter widgets ----
     auto* lblExclCount     = dlg.getById<velo::Label>("lblExcludeCount");
@@ -3037,10 +3073,13 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     auto* chkBigDel         = dlg.getById<velo::CheckBox>("chkBigDel");
     auto* chkMerge          = dlg.getById<velo::CheckBox>("chkConfirmMerge");
     auto* chkAuto           = dlg.getById<velo::CheckBox>("chkAutoAccept");
-    auto* lblArchiveDir     = dlg.getById<velo::Label>("lblArchiveDir");
-    auto* btnOpenArchiveDir = dlg.getById<velo::Button>("btnOpenArchiveDir");
-    auto* btnOk             = dlg.getById<velo::Button>("dlgSetOk");
-    auto* btnCancel         = dlg.getById<velo::Button>("dlgSetCancel");
+    auto* lblArchiveDir       = dlg.getById<velo::Label>("lblArchiveDir");
+    auto* btnOpenArchiveDir   = dlg.getById<velo::Button>("btnOpenArchiveDir");
+    auto* lblEngineExe        = dlg.getById<velo::Label>("lblEngineExe");
+    auto* btnCopyEngineExe    = dlg.getById<velo::Button>("btnCopyEngineExe");
+    auto* btnOpenWinSecurity  = dlg.getById<velo::Button>("btnOpenWinSecurity");
+    auto* btnOk               = dlg.getById<velo::Button>("dlgSetOk");
+    auto* btnCancel           = dlg.getById<velo::Button>("dlgSetCancel");
 
     if (cmbSyncMode) {
         cmbSyncMode->setItems({
@@ -3064,15 +3103,8 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
     if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
     if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
-    if (chkParallelHash) {
+    if (chkParallelHash)
         chkParallelHash->setChecked(settings_.parallelReads != ParallelReads::Off);
-        if (chkOpenEachFile) {
-            chkOpenEachFile->onChanged = [chkOpenEachFile, chkParallelHash]() {
-                chkParallelHash->setEnabled(!chkOpenEachFile->isChecked());
-            };
-            chkOpenEachFile->onChanged();
-        }
-    }
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
     if (chkMerge) chkMerge->setChecked(settings_.confirmMerge);
     if (chkAuto) chkAuto->setChecked(settings_.autoAccept);
@@ -3085,6 +3117,25 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         btnOpenArchiveDir->setEnabled(!archiveDir_.empty());
         btnOpenArchiveDir->setToolTip("Open the Unison archive and profiles folder in File Explorer");
         btnOpenArchiveDir->onClick = [this]() { openDirectoryInShell(archiveDir_); };
+    }
+    if (lblEngineExe) {
+        lblEngineExe->setText(engineExePath_.empty() ? "(Engine path unavailable)" : engineExePath_);
+        if (!engineExePath_.empty()) lblEngineExe->setToolTip(engineExePath_);
+    }
+    if (btnCopyEngineExe) {
+        btnCopyEngineExe->setEnabled(!engineExePath_.empty());
+        btnCopyEngineExe->setToolTip("Copy the unison.exe path to the clipboard for adding a Process exclusion");
+        btnCopyEngineExe->onClick = [this, btnCopyEngineExe]() {
+            if (!engineExePath_.empty()) {
+                SDL_SetClipboardText(engineExePath_.c_str());
+                btnCopyEngineExe->setText("Copied!");
+            }
+        };
+    }
+    if (btnOpenWinSecurity) {
+        btnOpenWinSecurity->setToolTip(
+            "Open Windows Security (go to Virus & threat protection -> Manage settings -> Exclusions -> Add an exclusion -> Process)");
+        btnOpenWinSecurity->onClick = []() { openDirectoryInShell("ms-settings:windowsdefender"); };
     }
 
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };

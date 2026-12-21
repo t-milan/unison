@@ -58,6 +58,8 @@ add_custom_target(unison_engine_bundle ALL
 
 if(UNISON_GUI_BUILD_TESTS)
     enable_testing()
+    # Keep the portable application directory free of developer tools.
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 
     add_executable(unison_json_tests tests/Json_test.cpp)
     target_include_directories(unison_json_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

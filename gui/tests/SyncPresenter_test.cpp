@@ -36,6 +36,8 @@ public:
     int syncCalls  = 0;
     int abortCalls = 0;
     int saveCalls  = 0;
+    int startCalls = 0;
+    int stopCalls  = 0;
     int lastPromptId        = -1;
     bool lastPromptAccepted = false;
     std::string lastDirRequested;
@@ -53,10 +55,14 @@ public:
     ScanFilterParams lastScanFilter;
 
     bool start(std::string&) override {
+        ++startCalls;
         running = true;
         return true;
     }
-    void stop() override { running = false; }
+    void stop() override {
+        ++stopCalls;
+        running = false;
+    }
     bool isRunning() const override { return running; }
 
     void emitReady() {
@@ -485,13 +491,24 @@ int main() {
     check("progress bar updated to 50%", view.progressVisible && view.progress > 0.49 && view.progress < 0.51);
     check("sync shows the path, rate and ETA", view.status.find("docs/guide.md") != std::string::npos &&
           view.status.find("/s") != std::string::npos && view.status.find("ETA 00:00:01") != std::string::npos);
+    const auto later = [] { return std::chrono::steady_clock::now() + std::chrono::seconds(7); };
+    presenter.checkStall(later());
+    check("quiet sync shows last reported file and preserves progress",
+          view.status.find("Still waiting") != std::string::npos &&
+          view.status.find("docs/guide.md") != std::string::npos && view.progress == 0.5);
+    engine.onStatus("Saving synchronizer state");
+    check("sync status clears wait message", view.status.find("Still waiting") == std::string::npos);
     engine.onPrompt(PromptEvent{9, "confirm_big_deletes", "", "Emptied", {""}});
+    presenter.checkStall(later());
+    check("time awaiting confirmation does not count as a stall", view.status.find("Still waiting") == std::string::npos);
     check("confirm prompt shown", view.lastPromptId == 9);
     view.onPromptReply(9, false);
     check("prompt reply forwarded", engine.lastPromptId == 9 && !engine.lastPromptAccepted);
     view.onAbort();
     engine.onTransferProgress(halfway);
     check("abort forwarded and remains visible", engine.abortCalls == 2 && view.status == "Aborting synchronization...");
+    presenter.checkStall(later());
+    check("slow sync cancellation explains wait", view.status.find("safe stopping point") != std::string::npos);
     engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
     check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
           view.status.find("1 not started") != std::string::npos);
@@ -531,7 +548,7 @@ int main() {
     check("abort during compare forwarded to engine", engine.abortCalls == prevAborts + 1);
     engine.onScanProgress({"scanning", "", "delayed", 3000});
     engine.onStatus("Looking for changes");
-    check("late progress leaves cancellation visible", view.status == "Cancelling comparison...");
+    check("late progress leaves cancellation visible", view.status.rfind("Cancelling comparison...", 0) == 0);
     ScanResult abortedScan;
     abortedScan.aborted = true;
     engine.pendingScanOk(abortedScan);
@@ -637,6 +654,86 @@ int main() {
     view.onSwapFolderPair(0);
     engine.pendingDirection(DirectionResult{1, engine.nextScan.items, {}});
     check("late edit cannot restore an obsolete plan", !view.stats.hasCompared && !view.rows.size());
+
+    // 13. Second Cancel during Compare force-stops and restarts a hung engine; Sync stays cooperative
+    view.onSelectConfig("work", false);
+    const auto savedPairs = presenter.folderPairs();
+    engine.deferScan      = true;
+    view.onCompare();
+    const int abortsBefore = engine.abortCalls;
+    const int stopsBefore  = engine.stopCalls;
+    const int startsBefore = engine.startCalls;
+    view.onAbort();
+    check("first Compare cancel is cooperative",
+          engine.abortCalls == abortsBefore + 1 && engine.stopCalls == stopsBefore &&
+              view.status.find("force stop") != std::string::npos);
+    auto staleScanCb = engine.pendingScanOk;
+    view.onAbort();
+    check("second Compare cancel stops and restarts engine",
+          engine.stopCalls == stopsBefore + 1 && engine.startCalls == startsBefore + 1 &&
+              presenter.isBusy() && !view.caps.canCompare);
+    // A late scan result posted before stop() must be ignored.
+    if (staleScanCb) staleScanCb(engine.nextScan);
+    check("stale scan callback after force-cancel is ignored", !view.stats.hasCompared && !view.rows.size());
+    engine.emitReady();
+    check("engine ready after force-cancel restores idle state and active config",
+          !presenter.isBusy() && view.caps.canCompare && view.status == "Comparison cancelled." &&
+              presenter.activeConfig() == "work" && presenter.folderPairs().size() == savedPairs.size());
+
+    // Sync cancel stays strictly cooperative even on repeated clicks
+    engine.deferScan = false;
+    view.onCompare();
+    engine.deferSync = true;
+    view.onSync();
+    const int syncStopsBefore = engine.stopCalls;
+    view.onAbort();
+    view.onAbort();
+    check("repeated Sync cancel does not force-kill engine", engine.stopCalls == syncStopsBefore);
+    engine.deferSync = false;
+    SyncResult abortedSync;
+    abortedSync.aborted = true;
+    if (engine.pendingSyncOk) engine.pendingSyncOk(abortedSync);
+
+    // 14. Compare stall hint appears after 5s of no scan progress and clears when progress resumes
+    engine.deferScan = true;
+    view.onCompare();
+    engine.onScanProgress({"scanning", "C:/Work", "deep/keygen", 42});
+    const auto t0 = std::chrono::steady_clock::now();
+    presenter.checkStall(t0 + std::chrono::seconds(3));
+    check("no stall warning before 5s", view.status.find("Still waiting") == std::string::npos);
+    presenter.checkStall(t0 + std::chrono::seconds(7));
+    check("stall warning shows path and elapsed seconds after 5s",
+          view.status.find("C:/Work/deep/keygen") != std::string::npos &&
+              view.status.find("42 entries checked") != std::string::npos &&
+              view.status.find("7s") != std::string::npos &&
+              view.status.find("Cancel") != std::string::npos);
+    engine.onScanProgress({"scanning", "C:/Work", "deep/next.txt", 43});
+    check("new scan progress clears stall warning",
+          view.status.find("Still waiting") == std::string::npos &&
+              view.status.find("deep/next.txt") != std::string::npos);
+    view.onAbort();
+    presenter.checkStall(t0 + std::chrono::seconds(20));
+    check("stall check does not overwrite cancelling message",
+          view.status.rfind("Cancelling comparison...", 0) == 0);
+    engine.deferScan = false;
+    if (engine.pendingScanOk) {
+        ScanResult abortedScan2;
+        abortedScan2.aborted = true;
+        engine.pendingScanOk(abortedScan2);
+    }
+
+    engine.deferScan = true;
+    view.onCompare();
+    view.onAbort();
+    view.onAbort();
+    presenter.checkStall(later());
+    check("stuck restart can be cancelled", view.caps.canAbort && view.status.find("restart") != std::string::npos);
+    view.onAbort();
+    check("cancelling restart restores Compare", !engine.running && view.caps.canCompare);
+    view.onCompare();
+    engine.emitReady();
+    check("Compare reconnects with the existing folders", engine.running && presenter.isBusy() &&
+          presenter.folderPairs().size() == savedPairs.size());
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

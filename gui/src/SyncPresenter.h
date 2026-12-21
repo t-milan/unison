@@ -3,6 +3,7 @@
 #include "IEngineClient.h"
 #include "ISyncView.h"
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -29,7 +30,8 @@ public:
     const std::vector<size_t>& visibleItemIndices() const { return visibleToAll_; }
     const ViewStats& stats() const { return stats_; }
     const ViewFilterState& filters() const { return filters_; }
-    bool isBusy() const { return state_ != BusyState::Idle; }
+    bool isBusy() const { return state_ != BusyState::Idle || restartingEngine_; }
+    void checkStall(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
 private:
     enum class BusyState { Idle, Comparing, Syncing };
@@ -56,6 +58,7 @@ private:
     void invalidateComparison();
     void clearResults();
     void cancelCompare();
+    void forceCancelCompare();
 
     void runSync();
     void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum);
@@ -114,7 +117,12 @@ private:
     SyncSettings settings_;
 
     BusyState state_           = BusyState::Idle;
-    bool abortRequested_ = false;
+    bool abortRequested_       = false;
+    bool restartingEngine_     = false;
+    uint64_t compareGeneration_ = 0;
+    std::chrono::steady_clock::time_point lastProgressAt_{};
+    std::string lastActivity_;
+    bool awaitingPrompt_ = false;
     std::string pairLabel_;
     std::vector<double> pairWork_;
     bool hasCompared_          = false;

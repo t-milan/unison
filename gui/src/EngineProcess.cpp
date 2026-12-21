@@ -1,5 +1,7 @@
 #include "EngineProcess.h"
 
+#include <algorithm>
+#include <deque>
 #include <filesystem>
 #include <utility>
 
@@ -210,6 +212,9 @@ std::wstring quoteWinArg(const std::wstring& arg) {
 #ifdef _WIN32
 struct EngineProcess::SyncPrimitives {
     CRITICAL_SECTION writeCs{};
+    CONDITION_VARIABLE writable = CONDITION_VARIABLE_INIT;
+    std::deque<std::pair<int64_t, std::string>> writes;
+    bool closePipes = false;
     CRITICAL_SECTION pendingCs{};
     SyncPrimitives() {
         InitializeCriticalSection(&writeCs);
@@ -231,6 +236,21 @@ unsigned long __stdcall EngineProcess::winReaderEntry(void* param) {
     static_cast<EngineProcess*>(param)->readerLoop();
     return 0;
 }
+
+unsigned long __stdcall EngineProcess::winWriterEntry(void* param) {
+    static_cast<EngineProcess*>(param)->writerLoop();
+    return 0;
+}
+
+// Keep handles and session state alive until both
+// threads exit, including when shutdown races the start of a blocking call.
+static void joinPipeThread(void*& thread) {
+    if (!thread) return;
+    while (WaitForSingleObject(thread, 25) == WAIT_TIMEOUT)
+        CancelSynchronousIo(thread);
+    CloseHandle(thread);
+    thread = nullptr;
+}
 #else
 struct EngineProcess::SyncPrimitives {
     std::mutex writeMu;
@@ -243,6 +263,13 @@ EngineProcess::EngineProcess(std::string executablePath, Dispatcher postToUi)
     : exePath_(std::move(executablePath)), post_(std::move(postToUi)), sync_(std::make_unique<SyncPrimitives>()) {}
 
 EngineProcess::~EngineProcess() { stop(); }
+
+void EngineProcess::post(std::function<void()> fn) {
+    // Queued UI events (including disconnect) belong to one engine only.
+    post_([session = std::weak_ptr<int>(session_), fn = std::move(fn)] {
+        if (!session.expired()) fn();
+    });
+}
 
 std::string EngineProcess::findDefaultExecutable(const char* argv0) {
     namespace fs = std::filesystem;
@@ -272,6 +299,8 @@ std::string EngineProcess::findDefaultExecutable(const char* argv0) {
 
 bool EngineProcess::start(std::string& errorOut) {
     if (running_.load()) return true;
+    if (session_) stop();
+    session_ = std::make_shared<int>();
     stopping_.store(false);
 
 #ifdef _WIN32
@@ -352,10 +381,13 @@ bool EngineProcess::start(std::string& errorOut) {
 
     running_.store(true);
 #ifdef _WIN32
+    sync_->closePipes = false;
     readerThread_ = CreateThread(nullptr, 0, &EngineProcess::winReaderEntry, this, 0, nullptr);
-    if (!readerThread_) {
+    if (readerThread_)
+        writerThread_ = CreateThread(nullptr, 0, &EngineProcess::winWriterEntry, this, 0, nullptr);
+    if (!writerThread_) {
         running_.store(false);
-        closeHandles();
+        stop();
         errorOut = "CreateThread failed";
         return false;
     }
@@ -373,21 +405,15 @@ void EngineProcess::stop() {
         req["id"]     = nextId_.fetch_add(1);
         req["method"] = "quit";
         req["params"] = json::Object{};
-        writeLine(json::stringify(json::Value(std::move(req))));
+        writeLine(0, json::stringify(json::Value(std::move(req))));
     }
     closeHandles();
-#ifdef _WIN32
-    if (readerThread_) {
-        HANDLE ht = static_cast<HANDLE>(readerThread_);
-        WaitForSingleObject(ht, 2000);
-        CloseHandle(ht);
-        readerThread_ = nullptr;
-    }
-#else
+#ifndef _WIN32
     if (sync_->reader.joinable()) {
         sync_->reader.join();
     }
 #endif
+    session_.reset();
     running_.store(false);
 #ifdef _WIN32
     ScopedLock lk(sync_->pendingCs);
@@ -399,13 +425,6 @@ void EngineProcess::stop() {
 
 void EngineProcess::closeHandles() {
 #ifdef _WIN32
-    {
-        ScopedLock lk(sync_->writeCs);
-        if (stdinWrite_) {
-            CloseHandle(static_cast<HANDLE>(stdinWrite_));
-            stdinWrite_ = nullptr;
-        }
-    }
     if (processHandle_) {
         HANDLE hp = static_cast<HANDLE>(processHandle_);
         if (WaitForSingleObject(hp, 500) == WAIT_TIMEOUT) {
@@ -414,6 +433,18 @@ void EngineProcess::closeHandles() {
         }
         CloseHandle(hp);
         processHandle_ = nullptr;
+    }
+    {
+        ScopedLock lk(sync_->writeCs);
+        sync_->closePipes = true;
+        sync_->writes.clear();
+        WakeConditionVariable(&sync_->writable);
+    }
+    joinPipeThread(writerThread_);
+    joinPipeThread(readerThread_);
+    if (stdinWrite_) {
+        CloseHandle(static_cast<HANDLE>(stdinWrite_));
+        stdinWrite_ = nullptr;
     }
     if (stdoutRead_) {
         CloseHandle(static_cast<HANDLE>(stdoutRead_));
@@ -442,74 +473,83 @@ void EngineProcess::closeHandles() {
 #endif
 }
 
-bool EngineProcess::writeLine(const std::string& line) {
-    std::string payload = line + "\n";
+void EngineProcess::writeLine(int64_t id, std::string line) {
+    line += '\n';
 #ifdef _WIN32
+    // A direction list can exceed the pipe buffer. Never wait for the
+    // engine to read stdin on the UI thread, even for abort or quit.
     ScopedLock lk(sync_->writeCs);
-    if (!stdinWrite_) return false;
-    DWORD written = 0;
-    const char* p = payload.data();
-    size_t rem    = payload.size();
-    while (rem > 0) {
-        if (!WriteFile(static_cast<HANDLE>(stdinWrite_), p, static_cast<DWORD>(rem), &written, nullptr)) {
-            return false;
-        }
-        p += written;
-        rem -= written;
-    }
-    return true;
+    sync_->writes.emplace_back(id, std::move(line));
+    WakeConditionVariable(&sync_->writable);
 #else
     std::lock_guard<std::mutex> lk(sync_->writeMu);
-    if (stdinWrite_ < 0) return false;
-    const char* p = payload.data();
-    size_t rem    = payload.size();
-    while (rem > 0) {
-        ssize_t n = write(stdinWrite_, p, rem);
-        if (n <= 0) return false;
-        p += n;
-        rem -= static_cast<size_t>(n);
+    size_t offset = 0;
+    while (offset < line.size()) {
+        ssize_t n = write(stdinWrite_, line.data() + offset, line.size() - offset);
+        if (n <= 0) return failWrite(id);
+        offset += static_cast<size_t>(n);
     }
-    return true;
 #endif
+}
+
+#ifdef _WIN32
+void EngineProcess::writerLoop() {
+    for (;;) {
+        std::pair<int64_t, std::string> request;
+        {
+            ScopedLock lk(sync_->writeCs);
+            while (!sync_->closePipes && sync_->writes.empty())
+                SleepConditionVariableCS(&sync_->writable, &sync_->writeCs, INFINITE);
+            if (sync_->closePipes) return;
+            request = std::move(sync_->writes.front());
+            sync_->writes.pop_front();
+        }
+        const auto& line = request.second;
+        size_t offset = 0;
+        while (offset < line.size()) {
+            DWORD n = 0;
+            const auto size = static_cast<DWORD>(std::min<size_t>(65536, line.size() - offset));
+            if (!WriteFile(stdinWrite_, line.data() + offset, size, &n, nullptr) || !n) {
+                failWrite(request.first);
+                break;
+            }
+            offset += n;
+        }
+    }
+}
+#endif
+
+void EngineProcess::failWrite(int64_t id) {
+    ErrorFn err;
+    {
+#ifdef _WIN32
+        ScopedLock lk(sync_->pendingCs);
+#else
+        std::lock_guard<std::mutex> lk(sync_->pendingMu);
+#endif
+        auto it = pending_.find(id);
+        if (it == pending_.end()) return;
+        err = std::move(it->second.onError);
+        pending_.erase(it);
+    }
+    if (err) post([err = std::move(err)] { err("io_error", "Failed to write to Unison engine stdin"); });
 }
 
 void EngineProcess::sendRequest(const std::string& method, json::Object params,
                                 std::function<void(const json::Value&)> onResult, ErrorFn onErr) {
-    int64_t id = nextId_.fetch_add(1);
-    {
-#ifdef _WIN32
-        ScopedLock lk(sync_->pendingCs);
-#else
-        std::lock_guard<std::mutex> lk(sync_->pendingMu);
-#endif
-        pending_[id] = PendingCall{std::move(onResult), nullptr, std::move(onErr)};
-    }
-    json::Object req;
-    req["id"]     = id;
-    req["method"] = method;
-    req["params"] = json::Value(std::move(params));
-    if (!writeLine(json::stringify(json::Value(std::move(req))))) {
-        PendingCall call;
-        {
-#ifdef _WIN32
-            ScopedLock lk(sync_->pendingCs);
-#else
-            std::lock_guard<std::mutex> lk(sync_->pendingMu);
-#endif
-            auto it = pending_.find(id);
-            if (it != pending_.end()) {
-                call = std::move(it->second);
-                pending_.erase(it);
-            }
-        }
-        if (call.onError) {
-            post_([err = std::move(call.onError)] { err("io_error", "Failed to write to Unison engine stdin"); });
-        }
-    }
+    sendCall(method, std::move(params), {std::move(onResult), nullptr, std::move(onErr)});
 }
 
 void EngineProcess::sendRequestWorker(const std::string& method, json::Object params,
                                       std::function<void(json::Value&&)> onResultWorker, ErrorFn onErr) {
+    sendCall(method, std::move(params), {nullptr, std::move(onResultWorker), std::move(onErr)});
+}
+
+void EngineProcess::sendCall(const std::string& method, json::Object params, PendingCall call) {
+    if (!running_.load() || stopping_.load()) {
+        if (call.onError) call.onError("disconnected", "Unison engine is not running");
+        return;
+    }
     int64_t id = nextId_.fetch_add(1);
     {
 #ifdef _WIN32
@@ -517,37 +557,21 @@ void EngineProcess::sendRequestWorker(const std::string& method, json::Object pa
 #else
         std::lock_guard<std::mutex> lk(sync_->pendingMu);
 #endif
-        pending_[id] = PendingCall{nullptr, std::move(onResultWorker), std::move(onErr)};
+        pending_[id] = std::move(call);
     }
     json::Object req;
     req["id"]     = id;
     req["method"] = method;
     req["params"] = json::Value(std::move(params));
-    if (!writeLine(json::stringify(json::Value(std::move(req))))) {
-        PendingCall call;
-        {
-#ifdef _WIN32
-            ScopedLock lk(sync_->pendingCs);
-#else
-            std::lock_guard<std::mutex> lk(sync_->pendingMu);
-#endif
-            auto it = pending_.find(id);
-            if (it != pending_.end()) {
-                call = std::move(it->second);
-                pending_.erase(it);
-            }
-        }
-        if (call.onError) {
-            post_([err = std::move(call.onError)] { err("io_error", "Failed to write to Unison engine stdin"); });
-        }
-    }
+    writeLine(id, json::stringify(json::Value(std::move(req))));
 }
 
 void EngineProcess::readerLoop() {
     std::string buf;
     buf.reserve(65536);
     std::vector<char> chunk(65536);
-    while (true) {
+    bool valid = true;
+    while (valid && !stopping_.load()) {
         size_t prevSize = buf.size();
 #ifdef _WIN32
         DWORD n = 0;
@@ -569,8 +593,9 @@ void EngineProcess::readerLoop() {
         while ((nl = buf.find('\n', searchPos)) != std::string::npos) {
             size_t lineLen = nl - lineStart;
             if (lineLen > 0 && buf[nl - 1] == '\r') --lineLen;
-            if (lineLen > 0) {
-                handleLine(buf.substr(lineStart, lineLen));
+            if (lineLen > 0 && !stopping_.load()) {
+                valid = handleLine(buf.substr(lineStart, lineLen));
+                if (!valid) break;
             }
             lineStart = nl + 1;
             searchPos = lineStart;
@@ -596,36 +621,40 @@ void EngineProcess::readerLoop() {
         leftover.swap(pending_);
     }
     if (!stopping_.load()) {
-        post_([this, leftover = std::move(leftover)]() mutable {
+        post([this, valid, leftover = std::move(leftover)]() mutable {
+            const char* reason = valid ? "Unison engine process exited unexpectedly"
+                                       : "Invalid response from Unison engine";
+            stop();
             for (auto& [id, call] : leftover) {
                 (void)id;
-                if (call.onError) call.onError("disconnected", "Unison engine process exited unexpectedly");
+                if (call.onError) call.onError("disconnected", reason);
             }
-            if (onDisconnected) onDisconnected("Unison engine process exited");
+            if (onDisconnected) onDisconnected(reason);
         });
     }
 }
 
-void EngineProcess::handleLine(const std::string& line) {
+bool EngineProcess::handleLine(const std::string& line) {
     json::Value msg;
     try {
-        msg = json::parse(line);
+        msg = json::parse(line, &stopping_);
     } catch (const std::exception&) {
-        return;
+        return false;
     }
-    if (!msg.isObject()) return;
+    if (!msg.isObject()) return false;
 
     if (auto* ev = msg.get("event"); ev && ev->isString()) {
         json::Value* data = msg.get("data");
         auto dataPtr      = std::make_shared<json::Value>(data ? std::move(*data) : json::Value(nullptr));
         std::string evName = ev->asString();
-        post_([this, evName = std::move(evName), dataPtr = std::move(dataPtr)] {
+        post([this, evName = std::move(evName), dataPtr = std::move(dataPtr)] {
             dispatchEvent(evName, *dataPtr);
         });
-        return;
+        return true;
     }
 
     if (auto* idVal = msg.get("id"); idVal && idVal->isInt()) {
+        if (!msg.get("result") && (!msg.get("error") || !msg.get("error")->isObject())) return false;
         int64_t id = idVal->asInt64();
         PendingCall call;
         {
@@ -635,7 +664,7 @@ void EngineProcess::handleLine(const std::string& line) {
             std::lock_guard<std::mutex> lk(sync_->pendingMu);
 #endif
             auto it = pending_.find(id);
-            if (it == pending_.end()) return;
+            if (it == pending_.end()) return true;
             call = std::move(it->second);
             pending_.erase(it);
         }
@@ -643,7 +672,7 @@ void EngineProcess::handleLine(const std::string& line) {
             std::string code    = err->get("code") ? err->get("code")->asString() : "error";
             std::string message = err->get("message") ? err->get("message")->asString() : "Unknown error";
             if (call.onError) {
-                post_([cb = std::move(call.onError), code = std::move(code), message = std::move(message)] {
+                post([cb = std::move(call.onError), code = std::move(code), message = std::move(message)] {
                     cb(code, message);
                 });
             }
@@ -652,10 +681,12 @@ void EngineProcess::handleLine(const std::string& line) {
                 call.onResultWorker(std::move(*res));
             } else if (call.onResult) {
                 auto resPtr = std::make_shared<json::Value>(std::move(*res));
-                post_([cb = std::move(call.onResult), resPtr = std::move(resPtr)] { cb(*resPtr); });
+                post([cb = std::move(call.onResult), resPtr = std::move(resPtr)] { cb(*resPtr); });
             }
         }
+        return true;
     }
+    return false;
 }
 
 void EngineProcess::dispatchEvent(const std::string& name, const json::Value& data) {
@@ -882,7 +913,7 @@ void EngineProcess::scan(std::function<void(ScanResult)> onOk, ErrorFn onErr, co
             if (auto* x = res.get("aborted")) out->aborted = x->asBool(false);
             out->equalItems = parseEqualItems(res.get("equal_items"));
             if (cb) {
-                post_([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+                post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
             }
         },
         std::move(onErr));
@@ -904,7 +935,7 @@ void EngineProcess::setDirection(const std::vector<int>& indices, const std::str
             out->items   = parseReconItems(res.get("items"));
             out->summary = parseSummary(res.get("summary"));
             if (cb) {
-                post_([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+                post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
             }
         },
         std::move(onErr));

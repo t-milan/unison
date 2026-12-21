@@ -49,6 +49,23 @@ std::string readFile(const std::filesystem::path& p) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    // Test child only. Keep stdout open, never drain stdin, and exit on
+    // our own if a regression blocks the parent before it can stop us.
+    if (argc == 3 && std::string(argv[1]) == "-ui" && std::string(argv[2]) == "ipc") {
+        std::puts(R"({"event":"ready","data":{}})");
+        std::fflush(stdout);
+        if (std::getenv("VELO_TEST_INVALID_RESPONSE")) {
+            char request[1024];
+            if (std::fgets(request, sizeof(request), stdin)) {
+                std::puts("{broken response}");
+                std::fflush(stdout);
+            }
+        }
+        Sleep(5000);
+        return 0;
+    }
+#endif
     namespace fs = std::filesystem;
     std::string enginePath;
     bool explicitEngine = false;
@@ -206,6 +223,42 @@ int main(int argc, char* argv[]) {
 
     engine.stop();
     check("engine stopped cleanly", !engine.isRunning());
+
+#ifdef _WIN32
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int> posted{0};
+    unison::EngineProcess stalled(fs::absolute(argv[0]).string(), [&](std::function<void()> fn) {
+        ui.post(std::move(fn));
+        ++posted;
+    });
+    int readyCount = 0;
+    stalled.onReady = [&](const unison::EngineReadyInfo&) { ++readyCount; };
+    check("start unresponsive child", stalled.start(startErr));
+    for (int i = 0; i < 400 && !posted.load(); ++i) Sleep(5);
+    check("old ready event queued", posted.load() == 1);
+    const auto startTime = Clock::now();
+    stalled.openRoots("left", "right", {std::string(256 * 1024, 'x')}, nullptr, nullptr);
+    stalled.abortSync();
+    check("full stdin pipe does not block UI requests", Clock::now() - startTime < std::chrono::seconds(2));
+    stalled.stop();
+    check("shutdown joins blocked pipe threads", Clock::now() - startTime < std::chrono::seconds(4));
+    ui.waitUntil([] { return true; });
+    check("queued ready discarded after stop", readyCount == 0);
+    check("restart after blocked pipes", stalled.start(startErr));
+    check("old engine callbacks discarded on restart",
+          ui.waitUntil([&] { return posted.load() >= 2 && readyCount >= 1; }) && readyCount == 1);
+    stalled.stop();
+
+    _putenv_s("VELO_TEST_INVALID_RESPONSE", "1");
+    check("start child with broken response", stalled.start(startErr));
+    _putenv_s("VELO_TEST_INVALID_RESPONSE", "");
+    bool disconnected = false, failed = false;
+    stalled.onDisconnected = [&](const std::string&) { disconnected = true; };
+    stalled.scan(nullptr, [&](const std::string&, const std::string&) { failed = true; });
+    check("malformed response releases pending scan",
+          ui.waitUntil([&] { return disconnected; }, 3000) && failed && !stalled.isRunning());
+    stalled.stop();
+#endif
 
     fs::remove_all(tmp, ec);
     std::printf("C++ EngineProcess <-> OCaml IPC tests: %d passed, %d failed\n", gPassed, gFailed);

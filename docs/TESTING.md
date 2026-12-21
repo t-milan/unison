@@ -220,6 +220,8 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 
 Windows working tree based on `485766ec`. The separate Release build
 under `gui/build/paired` kept an earlier running desktop session undisturbed.
+After that session closed, the standard Release build in `gui/build/bin`
+replaced the temporary bundle. All five CTest targets passed from `gui/build/tests`.
 Its bundled engine and watcher matched Dune (SHA-256 prefixes `070256b0`
 and `8ed8c516`). All five CTest targets passed, including 109 presenter,
 47 view and 24 live C++ IPC checks. The engine suite passed 421 unit and
