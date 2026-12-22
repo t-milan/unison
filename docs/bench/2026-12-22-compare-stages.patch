@@ -1,0 +1,203 @@
+diff --git a/src/fpcache.ml b/src/fpcache.ml
+index e230fc47..c4176fa3 100644
+--- a/src/fpcache.ml
++++ b/src/fpcache.ml
+@@ -338,12 +338,12 @@ let fastercheckUNSAFE =
+        ^ "that this flag be set only for the initial run of Unison, so that new archives "
+        ^ "can be created quickly, and then turned off for normal use.")
+ 
+-(* Leave even potentially stale cache entries to the normal lookup. *)
+ let canPrefetch path =
+   not (Prefs.read fastercheckUNSAFE) &&
+   not (PathTbl.mem (State.current ()).tbl (Path.toString path))
+ 
+ let fingerprint ?(newfile=false) ?observed fastCheck currfspath path info optFp =
++  Stage_time.measure "fingerprint" @@ fun () ->
+   let res =
+     try
+       let (cachedDesc, cachedFp, cachedStamp, cachedRess) =
+diff --git a/src/stage_time.ml b/src/stage_time.ml
+new file mode 100644
+index 00000000..9ba27d25
+--- /dev/null
++++ b/src/stage_time.ml
+@@ -0,0 +1,17 @@
++(* Diagnostic counters for Compare. Not part of the production engine. *)
++external now : unit -> float = "stage_now"
++let times = Hashtbl.create 24
++let add key dt =
++  let n, sec = Option.value ~default:(0, 0.) (Hashtbl.find_opt times key) in
++  Hashtbl.replace times key (n + 1, sec +. dt)
++let measure key f =
++  let t = now () in
++  Fun.protect ~finally:(fun () -> add key (now () -. t)) f
++let dump () =
++  match Sys.getenv_opt "STAGE_PROFILE" with
++  | None -> ()
++  | Some file ->
++      let oc = open_out_gen [Open_creat; Open_append; Open_text] 0o600 file in
++      Hashtbl.iter (fun k (n, sec) -> Printf.fprintf oc "%s %d %.6f\n" k n sec) times;
++      output_string oc "end\n";
++      close_out oc
+diff --git a/src/system/system_win_stubs.c b/src/system/system_win_stubs.c
+index 6bc642f9..bd110ded 100644
+--- a/src/system/system_win_stubs.c
++++ b/src/system/system_win_stubs.c
+@@ -25,6 +25,14 @@
+ #include "../win_io_watchdog.h"
+ #include "../win_read_job.h"
+ 
++CAMLprim value stage_now(value unit) {
++  static LARGE_INTEGER hz;
++  LARGE_INTEGER t;
++  if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
++  QueryPerformanceCounter(&t);
++  return caml_copy_double((double)t.QuadPart / hz.QuadPart);
++}
++
+ #if OCAML_VERSION_MAJOR < 5
+ #define caml_uerror uerror
+ #define caml_win32_maperr win32_maperr
+diff --git a/src/uicommon.ml b/src/uicommon.ml
+index 1496eb13..1392f915 100644
+--- a/src/uicommon.ml
++++ b/src/uicommon.ml
+@@ -1436,13 +1436,13 @@ module Session = struct
+     finalize_roots_and_connect ~displayWaitMessage ()
+ 
+   let scan ?wantWatcher ?(pathsOpt = None) ?on_status ?(on_phase=ignore) ~displayWaitMessage () =
+-    connectRoots ~displayWaitMessage ();
++    Stage_time.measure "scan-connect" (fun () -> connectRoots ~displayWaitMessage ());
+     Trace.status "Looking for changes";
+     on_phase `Loading;
+     let onRoot root = on_phase (`Scanning root) in
+     let updates =
+       Uutil.withUpdateStatusPrinter on_status
+-        (fun () -> Update.findUpdates ?wantWatcher ~onRoot pathsOpt)
++        (fun () -> Stage_time.measure "find-updates" (fun () -> Update.findUpdates ?wantWatcher ~onRoot pathsOpt))
+     in
+     on_phase `Reconciling;
+     let items, any_equal_updates, dangerous_paths =
+@@ -1450,8 +1450,9 @@ module Session = struct
+          Never install a subset after a Windows scan error, e.g. two
+          children mapping to one name. Independent items can still sync. *)
+       let allowPartial = not (Prefs.read Globals.someHostIsRunningWindows) in
+-      Recon.reconcileAll ~allowPartial updates
++      Stage_time.measure "reconcile" (fun () -> Recon.reconcileAll ~allowPartial updates)
+     in
++    Stage_time.measure "scan-commit" @@ fun () ->
+     let found_archives = Update.foundArchives () in
+     if not found_archives || (items = [] && Prefs.read repeat = `NoRepeat) then begin
+       on_phase `Saving;
+diff --git a/src/uiipc.ml b/src/uiipc.ml
+index 8b6fe66a..d3292738 100644
+--- a/src/uiipc.ml
++++ b/src/uiipc.ml
+@@ -1440,6 +1440,7 @@ let handle_scan params =
+           ("equal_bytes", Json.int64 0L);
+         ]
+   | Ok res ->
++      Stage_time.measure "ipc-prepare" @@ fun () ->
+       let filtered_items = apply_scan_filter_to_items scan_flt res.items in
+       let items_arr = Array.of_list filtered_items in
+       let equal_json, equal_count, equal_bytes = collect_equal_items scan_flt items_arr in
+@@ -1456,7 +1457,7 @@ let handle_scan params =
+               filter = scan_flt;
+               dangerous_paths = res.dangerous_paths;
+             };
+-      let items_json, summary_json = items_and_summary_json items_arr in
++      let items_json, summary_json = Stage_time.measure "json-build" (fun () -> items_and_summary_json items_arr) in
+       Json.Object
+         [
+           ("aborted", Json.bool false);
+@@ -1838,8 +1839,8 @@ let dispatch_request id method_name params =
+       send_result id (handle_delete_profile params);
+       true
+   | "open_profile" ->
+-      send_result id (System.with_read_poll (poll_comparison "open_profile")
+-                        (fun () -> handle_open_profile params));
++      send_result id (Stage_time.measure "rpc-open" (fun () -> System.with_read_poll (poll_comparison "open_profile")
++                        (fun () -> handle_open_profile params)));
+       true
+   | "select_session" ->
+       send_result id (handle_select_session params);
+@@ -1848,7 +1849,9 @@ let dispatch_request id method_name params =
+       send_result id (handle_close_profile ());
+       true
+   | "scan" ->
+-      send_result id (with_active_context (fun () -> handle_scan params));
++      let result = Stage_time.measure "rpc-scan" (fun () -> with_active_context (fun () -> handle_scan params)) in
++      Stage_time.measure "json-send" (fun () -> send_result id result);
++      Stage_time.dump ();
+       true
+   | "set_direction" ->
+       send_result id (with_active_context (fun () -> handle_set_direction params));
+diff --git a/src/update.ml b/src/update.ml
+index 955fed70..85e89a1f 100644
+--- a/src/update.ml
++++ b/src/update.ml
+@@ -586,6 +586,9 @@ let loadArchiveLocal fspath (thisRoot: string) :
+            (System.fspathToDebugString fspath));
+       None))
+ 
++let loadArchiveLocal fspath thisRoot =
++  Stage_time.measure "archive-load" (fun () -> loadArchiveLocal fspath thisRoot)
++
+ (* Inverse to loadArchiveLocal: writes header + Umarshal payload + 32-byte BLAKE3 trailer *)
+ let storeArchiveLocal fspath thisRoot archive hash magic properties =
+  debug (fun() ->
+@@ -831,6 +834,9 @@ let checkReplicaRoot ?path fspath =
+     Option.iter (Fileinfo.checkWindowsParents ~rootChecked:(Option.is_some actual) fspath) path
+   end
+ 
++let checkReplicaRoot ?path fspath =
++  Stage_time.measure "root-check" (fun () -> checkReplicaRoot ?path fspath)
++
+ let checkRootOnHost =
+   Remote.registerRootCmd "checkReplicaRoot" Umarshal.bool Umarshal.unit
+     (fun (fspath, opening) ->
+@@ -1251,6 +1257,8 @@ let lockArchiveLocal fspath =
+     Some (Printf.sprintf "Archive lock in use: %s on host %s"
+             lockFile (Os.myCanonicalHostName ()))
+ 
++let lockArchiveLocal fspath = Stage_time.measure "archive-lock" (fun () -> lockArchiveLocal fspath)
++
+ let lockArchiveOnRoot: Common.root -> unit -> string option Lwt.t =
+   Remote.registerRootCmd
+     "lockArchive" Umarshal.unit Umarshal.(option string) (fun (fspath, ()) -> Lwt.return (lockArchiveLocal fspath))
+@@ -2133,7 +2141,7 @@ let rec buildUpdateChildren
+     end
+   end else
+   let (children, childStats) =
+-    getChildrenWithStats scanInfo.listingStats fspath path in
++    Stage_time.measure "list-dir" (fun () -> getChildrenWithStats scanInfo.listingStats fspath path) in
+   let curChildren = ref children in
+   let emptied = not (NameMap.is_empty archChi) && !curChildren = [] in
+   let hasIgnoredChildren = ref false in
+@@ -2244,7 +2252,7 @@ and buildUpdateRecWithStats ?read stats archive currfspath path scanInfo =
+       | true, false, ArchiveDir (archDesc, _) -> Some archDesc
+       | _ -> None
+     in
+-    let info = Fileinfo.get ?archProps ?stats true currfspath path in
++    let info = Stage_time.measure "stat" (fun () -> Fileinfo.get ?archProps ?stats true currfspath path) in
+     match (info.Fileinfo.typ, archive) with
+       (`ABSENT, NoArchive) ->
+         debug (fun() -> Util.msg "  buildUpdate -> Absent and no archive\n");
+@@ -2779,7 +2787,7 @@ let t1 = Unix.gettimeofday () in
+   in
+   let (cacheFilename, _) = archiveName fspath FPCache in
+   let cacheFile = Util.fileInUnisonDir cacheFilename in
+-  Fpcache.init scanInfo.fastCheck (Prefs.read ignoreArchives) cacheFile;
++  Stage_time.measure "fpcache-init" (fun () -> Fpcache.init scanInfo.fastCheck (Prefs.read ignoreArchives) cacheFile);
+   let prevOpts = (State.current ()).previousFindOptions in
+   let unchangedOptions =
+     try
+@@ -2877,7 +2885,7 @@ let findOnRoot =
+     Umarshal.(list (prod3 Path.mlocal Common.mupdateItem (list Props.m) id id))
+     (fun (fspath, (wantWatcher, pathList, subpaths)) ->
+        Lwt.return (Fileinfo.withLinkScan fspath (fun () ->
+-         findLocal wantWatcher fspath pathList subpaths)))
++         Stage_time.measure "find-local" (fun () -> findLocal wantWatcher fspath pathList subpaths))))
+ 
+ let mergePropsdataOnRoot =
+   Remote.registerRootCmd "propsdata" Props.Data.m Props.Data.m

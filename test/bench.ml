@@ -668,7 +668,10 @@ let bench_engine reps =
             List.iter (fun (path, fp) ->
                 Fpcache.save path (fst props, fp, Fileinfo.RescanStamp, Osx.ressDummy)) files;
             Fpcache.finish ());
-        timed "fpcache-read" (fun () -> Fpcache.init true false cache);
+        timed "fpcache-read" (fun () ->
+            (* The first lookup reads the file *)
+            Fpcache.init true false cache;
+            ignore (Fpcache.canPrefetch Path.empty));
         check "uncached files" ~expected:0
           (List.length (List.filter (fun (path, _) -> Fpcache.canPrefetch path) files));
         Fpcache.finish ();

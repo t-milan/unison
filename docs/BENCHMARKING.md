@@ -281,8 +281,9 @@ python -B test/bench_compare.py --summarize compare.jsonl
 
 ### Timing Compare stages
 
-The [compare-stage patch](bench/2026-12-13-compare-stages.patch) targets
-`4ca0dc9` and adds counters to a separate diagnostic engine. Export and build
+The [compare-stage patch](bench/2026-12-22-compare-stages.patch) targets
+`88161dc6` ([an older one](bench/2026-12-13-compare-stages.patch) targets
+`4ca0dc9`) and adds counters to a separate diagnostic engine. Export and build
 it as for the [staging patch](#timing-individual-operations), then add
 `--profile-stages` to the harness. Each row gets a `stages` object with call
 counts and total milliseconds. `--summarize` prints a table for each phase.
@@ -501,6 +502,41 @@ What the baseline shows:
 
 ## Results log
 
+### Loading the fingerprint cache on demand
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+The [compare-stage patch](#timing-compare-stages) at `88161dc6` showed where an
+unchanged Compare of 10,000 files per side on NVMe spends its time
+([records](bench/2026-12-22-compare-stages.jsonl), medians of five runs, 245 ms
+with the timers):
+
+| Stage, both replicas | ms |
+|---|---:|
+| Loading the fingerprint cache | 60 |
+| Loading the archives | 60 |
+| Listing directories | 51 |
+| Collecting the matching-file sample | 13 |
+| File metadata from the listing | 9 |
+| Locking the archives | 7 |
+
+The cache holds the digests of files hashed by an earlier scan. An unchanged
+Compare never looks anything up in it. It is now read at the first lookup.
+Seven samples each ([records](bench/2026-12-22-lazy-cache.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Unchanged | 226 ms | 174 ms | −23% |
+| 1% changed | 222 ms | 199 ms | −10% |
+| Every file changed | 397 ms | 371 ms | −7% |
+| First comparison | 1,106 ms | 1,113 ms | noise |
+
+The engine's peak memory for an unchanged Compare fell from 37 to 29 MiB.
+`after-copy`, the same new engine from another file, gave the same verdicts.
+
+Two other attempts were dropped. Decoding integers without boxing changed
+`archive-read` from 245 to 233 ms, within noise. A minor heap of 1 or 4 million
+words instead of 256,000 did not make the generated-data stages faster.
+
 ### Fewer calls per hashed file
 
 December 22, 2026, on the [reference machine](#reference-machine), not elevated.
@@ -523,6 +559,11 @@ A real tree on NVMe, 10,000 files per side, six samples each
 | Unchanged | 212 ms | 211 ms | noise | same |
 
 `after-copy`, the same new engine from another file, gave the same verdicts.
+
+On the internal SATA hard drive with 3,000 files per side, warm, five samples
+each ([records](bench/2026-12-22-file-calls-sata.jsonl)), a first comparison
+took 741 instead of 846 ms (p = 0.03, not enough for a verdict). The other
+phases were within noise.
 
 With 2,000 files, [the automatic parallel mode](bench/2026-12-22-file-calls-modes.jsonl)
 made 326 more calls per comparison than `parallelhash = true` and 354 more than

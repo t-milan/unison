@@ -69,10 +69,6 @@ let rand_string max_len =
   let len = Random.State.int rng (max_len + 1) in
   String.init len (fun _ -> Char.chr (Random.State.int rng 256))
 
-let rand_ascii max_len =
-  let len = Random.State.int rng (max_len + 1) in
-  String.init len (fun _ -> Char.chr (32 + Random.State.int rng 95))
-
 (* ------------------------------------------------------------------------- *)
 (* 1. Umarshal round-trip & adversarial/fuzzing tests                        *)
 (* ------------------------------------------------------------------------- *)
@@ -856,8 +852,39 @@ let test_lock_fsync_fpcache () =
     Fpcache.finish ();
     check "Fpcache file exists after finish" (Sys.file_exists cache);
     check "Fpcache .tmp removed after finish" (not (Sys.file_exists (cache ^ ".tmp")));
-    let _ = rand_ascii 8 in
-    ()
+    let known name = not (Fpcache.canPrefetch (Path.fromString name)) in
+    let reopen () = Fpcache.init true false cache in
+    let save name =
+      Fpcache.save (Path.fromString name)
+        (Props.dummy, fp_dummy, Fileinfo.NoStamp, Osx.ressDummy) in
+    reopen ();
+    check "Fpcache is read at the first lookup" (known "x" && not (known "y"));
+    Fpcache.finish ();
+    check "Fpcache forgets its entries after finish" (not (known "x"));
+    reopen ();
+    Fpcache.finish ();
+    check "Fpcache left unread is not read after finish" (not (known "x"));
+    reopen ();
+    check "Fpcache survives a scan without lookups or changes" (known "x");
+    save "y";
+    check "Fpcache keeps the loaded entries while writing" (known "x");
+    Fpcache.finish ();
+    reopen ();
+    save "z";
+    check "Fpcache can be read after a save" (known "y" && not (known "x"));
+    Fpcache.finish ();
+    let data = In_channel.with_open_bin cache In_channel.input_all in
+    let damaged = Bytes.of_string data in
+    let last = Bytes.length damaged - 1 in
+    Bytes.set damaged last (Char.chr (Char.code data.[last] lxor 1));
+    Out_channel.with_open_bin cache (fun oc -> output_bytes oc damaged);
+    reopen ();
+    check "Damaged Fpcache is ignored" (not (known "z"));
+    Fpcache.finish ();
+    Sys.remove cache;
+    reopen ();
+    check "Missing Fpcache is ignored" (not (known "z"));
+    Fpcache.finish ()
   )
 
 (* ------------------------------------------------------------------------- *)

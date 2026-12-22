@@ -52,9 +52,10 @@ module State = struct
   type t = {
     tbl : (Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp) PathTbl.t;
     mutable writer : writer_state option;
+    mutable unread : (unit -> unit) option; (* loads [tbl] when first needed *)
   }
 
-  let create () = { tbl = PathTbl.create 101; writer = None }
+  let create () = { tbl = PathTbl.create 101; writer = None; unread = None }
   let key : t Domain.DLS.key = Domain.DLS.new_key create
   let current () = Domain.DLS.get key
 
@@ -65,8 +66,16 @@ module State = struct
 
   let reset st =
     PathTbl.clear st.tbl;
+    st.unread <- None;
     st.writer <- None
 end
+
+(* Most scans find no changed file and never look anything up. The cache
+   file stays in place until [finish] renames its replacement over it. *)
+let table () =
+  let st = State.current () in
+  Option.iter (fun load -> st.unread <- None; load ()) st.unread;
+  st.tbl
 
 (****)
 
@@ -188,6 +197,7 @@ let rec write ?(tries = 1) state =
 let finish () =
   let cur = State.current () in
   PathTbl.clear cur.tbl;
+  cur.unread <- None;
   match cur.writer with
     Some st -> if st.queue <> [] then write st;
                closeOut ~commit:true st
@@ -198,7 +208,8 @@ let magic = "Unison fingerprint cache format 4 (BLAKE3)"
 let init fastCheck ignorearchives fspath =
   finish ();
   if fastCheck && not ignorearchives then begin
-    begin try
+    (State.current ()).unread <- Some (fun () ->
+      try
       debug (fun () -> Util.msg "opening cache file %s for input\n"
                          (System.fspathToDebugString fspath));
       let ic = System.open_in_bin fspath in
@@ -222,8 +233,7 @@ let init fastCheck ignorearchives fspath =
       end;
     with Sys_error error ->
       debug (fun () -> Util.msg "could not open cache file %s: %s\n"
-                         (System.fspathToDebugString fspath) error)
-    end;
+                         (System.fspathToDebugString fspath) error));
     let open_cache_file () =
       try
         let tmpPath = fspath ^ ".tmp" in
@@ -341,13 +351,13 @@ let fastercheckUNSAFE =
 (* Leave even potentially stale cache entries to the normal lookup. *)
 let canPrefetch path =
   not (Prefs.read fastercheckUNSAFE) &&
-  not (PathTbl.mem (State.current ()).tbl (Path.toString path))
+  not (PathTbl.mem (table ()) (Path.toString path))
 
 let fingerprint ?(newfile=false) ?observed fastCheck currfspath path info optFp =
   let res =
     try
       let (cachedDesc, cachedFp, cachedStamp, cachedRess) =
-        PathTbl.find (State.current ()).tbl (Path.toString path) in
+        PathTbl.find (table ()) (Path.toString path) in
       if
         not (clearlyUnchanged
                fastCheck path info cachedDesc cachedStamp cachedRess)

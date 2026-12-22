@@ -214,6 +214,13 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Loading the fingerprint cache on demand · December 22, 2026
+
+- `dune runtest --force` passed, including 488 unit and 332 IPC checks. All five CTest suites, `socket_tests.py`, `differential.py` and `paired_compare.py --expect serial` passed. The bundled engine matched the Dune build.
+- New unit checks cover a cache read at the first lookup, after a save and never, one kept through a scan without changes, and damaged and missing cache files.
+- For the open-handle check below, `paired_compare.py --expect paired` passed with the SATA hard drive and the NVMe drive.
+- Not run: the USB hard drive, because its volume needed repair at the time, SMB shares and cold metadata.
+
 ## Checking files through the open handle · December 22, 2026
 
 - `dune runtest --force` passed, including 480 unit and 332 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.

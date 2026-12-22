@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- [Comparing folders with few or no changes is faster](docs/BENCHMARKING.md#loading-the-fingerprint-cache-on-demand). With 10,000 files per side on an NVMe drive, an unchanged Compare took 174 ms instead of 226 ms.
 - [A first comparison is about 40% faster](docs/BENCHMARKING.md#fewer-calls-per-hashed-file) on an NVMe drive with 10,000 small files per side, because each new or changed file is opened once instead of twice.
 - [Reconciling many files is faster](docs/BENCHMARKING.md#faster-reconciliation). With 10,000 changed files per side on an NVMe drive, Compare took 352 ms instead of 392 ms.
 - Comparisons with many differences appear sooner and use less memory. With 10,000 changed files per side on an NVMe drive, Compare took [403 ms instead of 691 ms](docs/BENCHMARKING.md#smaller-comparison-results). The row tooltip now shows dates and sizes in the same style as the list. The desktop and engine must come from the same build.
