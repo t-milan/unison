@@ -38,11 +38,39 @@ let ispseudo f = String.length f <> Blake3.digest_length && Util.startswith f ps
 (* a short string of cryptographic quality representing it.                  *)
 let open_readonly f = Blake3.open_readonly (System.extendedPath (Fspath.toString f))
 
-let read_file f =
+type observed = { since : float; stats : Unix.LargeFile.stats }
+
+(* The time must be taken before the query. See [Fileinfo.unchanged]. *)
+let observe fd =
+  let since = Unix.gettimeofday () in
+  Option.map (fun stats -> { since; stats }) (System.windows_file_stats fd)
+
+let chunk_bytes = 4_194_304L
+
+(* Reading exactly [length] bytes needs no further read to find the end.
+   A file that grew no longer has the expected size when it is checked.
+   Read to the end if the size is unknown or zero, as some special files
+   report. *)
+let read_file ?(length = 0L) ?(checkpoint = ignore) f =
   let fd = open_readonly f in
   Fun.protect
     ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
-    (fun () -> Blake3.fd fd (-1L))
+    (fun () ->
+      let st = Blake3.create () in
+      let rec loop total =
+        let left = Int64.sub length total in
+        let want =
+          if length > 0L && left < chunk_bytes then left else chunk_bytes in
+        let n = Blake3.update_fd st fd want in
+        let total = Int64.add total n in
+        if n = want && total <> length then begin
+          checkpoint ();
+          loop total
+        end
+      in
+      loop 0L;
+      let fp = Blake3.finalize st in
+      (fp, if length > 0L then observe fd else None))
 
 let checked_read f read =
   Util.convertUnixErrorsToTransient ("digesting " ^ Fspath.toPrintString f) (fun () ->
@@ -51,25 +79,7 @@ let checked_read f read =
         (* A storage timeout must stop propagation before any deletions. *)
         raise (Unix.Unix_error (Unix.ETIMEDOUT, "reading file", Fspath.toPrintString f)))
 
-let chunk_bytes = 4_194_304L
-
-let read_file_interruptible f checkpoint =
-  let fd = open_readonly f in
-  Fun.protect
-    ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
-    (fun () ->
-      let st = Blake3.create () in
-      let rec loop () =
-        let n = Blake3.update_fd st fd chunk_bytes in
-        if n = chunk_bytes then begin
-          checkpoint ();
-          loop ()
-        end
-      in
-      loop ();
-      Blake3.finalize st)
-
-let file fspath path =
+let observed_file ?length fspath path =
   let f = Fspath.concat fspath path in
   let last_status = ref 0. in
   let progress () =
@@ -80,13 +90,23 @@ let file fspath path =
     end;
     Abort.checkAll ()
   in
-  checked_read f (fun () -> Paired_read.read ~progress (read_file_interruptible f))
+  let observed = ref None in
+  let fp =
+    checked_read f (fun () ->
+        Paired_read.read ~progress (fun checkpoint ->
+            let fp, after = read_file ?length ~checkpoint f in
+            observed := after;
+            fp)) in
+  (fp, !observed)
+
+let file fspath path = fst (observed_file fspath path)
 
 (* Only raw file reads run on other domains. In particular error conversion
    can log or stop a scan for a storage failure and belongs to the caller. *)
 type job = {
   file : Fspath.t;
-  mutable result : (t, exn) result option;
+  length : int64;
+  mutable result : (t * observed option, exn) result option;
 }
 
 type pool = {
@@ -108,7 +128,7 @@ let rec work pool =
   match job with
   | None -> ()
   | Some job ->
-      let result = try Ok (read_file job.file) with e -> Error e in
+      let result = try Ok (read_file ~length:job.length job.file) with e -> Error e in
       Mutex.protect pool.lock (fun () ->
           job.result <- Some result;
           Condition.signal pool.finished);
@@ -126,7 +146,7 @@ let with_pool f =
           Condition.broadcast pool.ready);
       List.iter Domain.join pool.workers)
 
-let submit pool fspath path =
+let submit pool ?(length = 0L) fspath path =
   (* No domains on unchanged scans. Keep them for the whole replica once
      started, including across directory boundaries. *)
   if pool.workers = [] then
@@ -134,18 +154,22 @@ let submit pool fspath path =
       let worker = Domain.spawn (fun () -> work pool) in
       pool.workers <- worker :: pool.workers
     done;
-  let job = { file = Fspath.concat fspath path; result = None } in
+  let job = { file = Fspath.concat fspath path; length; result = None } in
   Mutex.protect pool.lock (fun () ->
       Queue.add job pool.queue;
       Condition.signal pool.ready);
   fun () ->
-    checked_read job.file (fun () ->
+    let observed = ref None in
+    let fp = checked_read job.file (fun () ->
         (* If an SSD window has outstanding work, let the other root
            advance while we wait. Never consume a result out of order. *)
         Paired_read.read ~progress:ignore (fun _ ->
             Mutex.protect pool.lock (fun () ->
                 while job.result = None do Condition.wait pool.finished pool.lock done;
-                match Option.get job.result with Ok fp -> fp | Error e -> raise e)))
+                match Option.get job.result with
+                | Ok (fp, after) -> observed := after; fp
+                | Error e -> raise e))) in
+    (fp, !observed)
 
 let maxLength = Uutil.Filesize.ofInt max_int
 let subfile path offset len =

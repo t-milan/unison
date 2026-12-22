@@ -6,6 +6,33 @@ Results from one fast NVMe SSD say little about the spinning disks and USB
 drives many people sync to, so each change is measured on several kinds of
 storage.
 
+## Quick check
+
+For everyday engine changes, compare the new build with a saved copy of the
+old one:
+
+```powershell
+python -B test/bench_compare.py --quick --pair C:\test C:\test --target NVMe `
+    --build base gui/build/tests/unison_compare_bench.exe C:\bench\base.exe `
+    --build new gui/build/tests/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --out quick.jsonl
+```
+
+This alternates the builds for 10 repetitions over 5,000 small files per side
+and prints a verdict per phase. It took 43 s on the reference NVMe drive. It
+covers warm Compare only. Changes to transfers, file reads or hard drive
+behavior also need the suites below on the affected drives.
+
+The last column counts the engine's I/O calls. Windows keeps this count for
+every process, so it works with any engine build. Repeated
+unchanged runs gave the same count, and first comparisons varied by up to 10
+calls in 71,540. It includes reads, writes and
+operations such as listing a directory. It has not been checked whether opening
+a file counts, and calls do not all cost the same.
+
+For work that does not depend on the drive, use [generated data](#generated-data).
+It covers 100,000 entries without writing a file tree.
+
 ## Running
 
 ```
@@ -20,7 +47,7 @@ opam exec -- dune exec test/bench.exe -- --compare base.jsonl new.jsonl
 | `--pair SRC DST` | Sync from a replica on `SRC` to one on `DST`, e.g. SSD to USB disk. |
 | `--reps N` | Repetitions per measurement (default 3). |
 | `--cache warm\|cold\|both` | Cache state before each timed phase (default both). |
-| `--suites LIST` | Defaults to `micro,hash,small,large`. Request `workers` explicitly for the parallel fingerprint test. |
+| `--suites LIST` | Defaults to `micro,engine,hash,small,large`. Request `workers` explicitly for the parallel fingerprint test. |
 | `--scale F` | Multiply fixture sizes by `F`. |
 | `--out FILE` | Append one JSON line per measurement. |
 | `--label TEXT` | Free-form label stored with each result. |
@@ -36,6 +63,7 @@ normal Windows user.
 
 - **micro**: CPU only. BLAKE3 over 64 MiB in memory, archive-shaped
   `Umarshal` serialization of 40,000 nodes, and rsync checksum arrays.
+- **engine**: [Compare stages on generated entries](#generated-data).
 - **hash**: `Fingerprint.file` on one 64 MiB file and on 500 4 KiB files,
   read from the volume.
 - **workers**: [parallel file fingerprinting](#parallel-file-fingerprinting) on 4,000 small files per `--dir` target.
@@ -186,11 +214,17 @@ engines that predate `parallelhash`. Each build gets its own isolated
 | `one-percent` | Every hundredth left file rewritten with a later time. |
 | `all-changed` | With `--dense`, every left file rewritten. |
 
-Every row has a `cache` field. After the harness writes files, it times one
-extra repetition 0 with `cache` set to `fresh`. That run is the first to read
-the new files. Only the first build gets it, so never compare builds on it.
+Every row has a `cache` field. After writing files, the harness reads them
+once with 32 threads, outside the timers. The first read of a new file is slow,
+probably because Defender scans it. Reading 10,000 new files took 33 s with one
+thread and 5 s with 32. Later comparisons took about the same time either way.
+
+`--fresh` skips that step and times an extra repetition 0 with `cache` set to
+`fresh`. That run is the first to read the new files. Only the first build
+gets it, so never compare builds on it. Harness versions before December 22,
+2026 always did this. Add `--fresh` to reproduce their fresh rows.
 In the first measurements, fresh files took 39–99 seconds here instead of 2–4
-for 10,000 files. Repetitions 1 to `--reps` alternate the build order and
+for 10,000 files. Repetitions 1 to `--reps` (default 5) alternate the build order and
 are `warm` by default.
 
 `--cache cold` empties the system working set, writes modified pages and purges
@@ -215,6 +249,28 @@ repetition. Fresh runs never purge first.
   walks every result row to check path, descending order, selection and
   direction.
 
+With several builds, the harness ends by comparing `compare_ms` of each one
+with the first, using the [same test](#comparing) as the OCaml harness.
+The last column shows the median I/O calls for both builds.
+
+The harness copies every client and engine to its own temporary folder first.
+The same engine takes about 16 ms longer for a small Sync when run from `_build`
+or `gui/build/bin` than from a temporary folder, but 12 ms less for the Compare
+before it. The two together differ by 3 to 5 ms, about 3%. The cause is not
+known. An antivirus exclusion for one of the four executables tested made no
+difference. `bench_updates.py` also copies its engines. Comparisons made before December 22, 2026 with executables in different
+folders can contain this difference.
+
+After files are rewritten, each build first runs a repetition 0 with `cache`
+set to `unhashed`. It hashes the changed files and caches the result, so it is
+much slower than the repetitions that follow. Verdicts leave it out. Older
+records counted it as repetition 1, which explains their wide ranges for
+`all-changed`.
+
+Client builds before December 22, 2026 checked for the result only on 15.6 ms
+timer ticks. With the same engine they reported 158 instead of 142 ms for an
+unchanged comparison of 5,000 files. Use one current client for all engines.
+
 The per-run timeout is 960 seconds or 50 ms per file, whichever is larger.
 Override it with `--timeout`. Print medians and ranges for one or more
 result files with:
@@ -225,8 +281,9 @@ python -B test/bench_compare.py --summarize compare.jsonl
 
 ### Timing Compare stages
 
-The [compare-stage patch](bench/2026-12-13-compare-stages.patch) targets
-`4ca0dc9` and adds counters to a separate diagnostic engine. Export and build
+The [compare-stage patch](bench/2026-12-22-compare-stages.patch) targets
+`88161dc6` ([an older one](bench/2026-12-13-compare-stages.patch) targets
+`4ca0dc9`) and adds counters to a separate diagnostic engine. Export and build
 it as for the [staging patch](#timing-individual-operations), then add
 `--profile-stages` to the harness. Each row gets a `stages` object with call
 counts and total milliseconds. `--summarize` prints a table for each phase.
@@ -257,6 +314,52 @@ used `std::vector` rows. To measure it, build `Compare_bench.cpp` against
 the exported sources of that revision. Use a copy of
 [`FakeSyncView.h`](../gui/tests/FakeSyncView.h) that stores a vector and implements `updateRow`.
 
+## Generated data
+
+These benchmarks run production code on generated results in the shape of the
+desktop comparison tree. They measure CPU and memory work. They say nothing
+about directory listings, file reads, Defender or drives.
+
+```powershell
+opam exec -- dune exec test/bench.exe -- --suites engine --label new --out new.jsonl
+python -B test/bench_compare.py --client-only --target local `
+    --build base C:\bench\unison_compare_bench.exe _build/default/test/bench.exe `
+    --build new gui/build/tests/unison_compare_bench.exe _build/default/test/bench.exe `
+    --out client.jsonl
+```
+
+The `engine` suite takes about 23 s for three repetitions. `--scale` changes
+the 100,000 entries. Use `--compare` on two result files.
+
+| Phase | Covers |
+|---|---|
+| `reconcile-equal+save` | First comparison of matching replicas, including both archive writes to the state directory. |
+| `equal-json` | Collecting the matching-file sample and totals. |
+| `archive-write`, `archive-read` | Encoding and decoding one archive in memory, without its file, checksum or headers. |
+| `fpcache-write`, `fpcache-read` | Saving and loading one fingerprint cache file. |
+| `reconcile-changed` | Every file changed on one side. |
+| `json-build`, `json-encode` | Building the differences and turning them into text. Engines since protocol version 2 do nearly all of it in `json-build`, so compare the sum. |
+
+`--client-only` times the C++ client. `bench.exe` takes the engine's place
+and answers Compare at once with the same generated changes, encoded by the
+production code. The time covers the pipe, parsing and the presenter. Use one
+`bench.exe` for every client.
+
+On December 22, 2026, before the [smaller item format](#smaller-comparison-results),
+the results were close to the [stages measured on a real
+tree](#where-compare-spends-its-time) with an older engine. Milliseconds at
+100,000 files:
+
+| Stage | Generated | Real tree, December 13 |
+|---|---:|---:|
+| First reconcile | 1,499 | 1,596 |
+| Reconcile, all changed | 648 | 694 |
+| Archive read, per side | 243 | 248 |
+| Fingerprint cache read, per side | 261 | 241–287 |
+| JSON build | 1,079 | 1,110 |
+| JSON encoding (real tree includes sending) | 962 | 1,125 |
+| Client, all changed | 1,848 | about 1,800 |
+
 ## Cache modes
 
 The following modes apply to the OCaml harness.
@@ -279,19 +382,29 @@ models a dataset larger than RAM, or a sync run long after the last access.
 ## Comparing
 
 `--compare BASE NEW` matches measurements by suite, bench, target and cache
-mode and prints the change in median. The verdict is `faster` or `SLOWER` only
-when the ranges of the samples do not overlap; otherwise it is `within noise`.
-With the default three repetitions that is a conservative test. Raise
-`--reps` when a difference matters and the verdict is `within noise`.
+mode and prints the change in median. Runs appended to the same file are pooled.
+Each file must hold one label and commit. The verdict is `faster` or `SLOWER`
+when an exact two-sided rank-sum test gives p ≤ 0.01, otherwise `within noise`.
+`too few samples` means that no result could reach that level. Five samples per
+build are enough, so alternate at least two runs of three.
+The last line says how many false verdicts to expect from identical builds.
+Repeat an isolated, unexpected `SLOWER` before acting on it.
+
+Until December 22, 2026 the verdict only required sample ranges not to overlap,
+and only the last run in each file counted. With three samples, identical builds
+got a false verdict in about 10% of comparisons, half of them `SLOWER`. Earlier
+verdicts in the results log used that rule.
 
 To evaluate a change:
 
 1. Run the baseline on the parent commit with `--label base --out base.jsonl`.
 2. Run the same command on the change with `--label new --out new.jsonl`.
-3. Run `--compare base.jsonl new.jsonl` and record the result in the roadmap.
+3. Repeat both steps, appending to the same files. Add rounds when a
+   difference matters and the verdict is `within noise`.
+4. Run `--compare base.jsonl new.jsonl` and record the result in the roadmap.
 
-A change counts as an improvement only if no target or cache mode reports
-`SLOWER`. Run both with the machine otherwise idle, on the same volumes, one
+A change counts as an improvement only if no target or cache mode reports a
+`SLOWER` that persists when repeated. Run both with the machine otherwise idle, on the same volumes, one
 volume at a time.
 
 ### Spinning disks: compare over the same fixture
@@ -388,6 +501,144 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Loading the fingerprint cache on demand
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+The [compare-stage patch](#timing-compare-stages) at `88161dc6` showed where an
+unchanged Compare of 10,000 files per side on NVMe spends its time
+([records](bench/2026-12-22-compare-stages.jsonl), medians of five runs, 245 ms
+with the timers):
+
+| Stage, both replicas | ms |
+|---|---:|
+| Loading the fingerprint cache | 60 |
+| Loading the archives | 60 |
+| Listing directories | 51 |
+| Collecting the matching-file sample | 13 |
+| File metadata from the listing | 9 |
+| Locking the archives | 7 |
+
+The cache holds the digests of files hashed by an earlier scan. An unchanged
+Compare never looks anything up in it. It is now read at the first lookup.
+Seven samples each ([records](bench/2026-12-22-lazy-cache.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Unchanged | 226 ms | 174 ms | −23% |
+| 1% changed | 222 ms | 199 ms | −10% |
+| Every file changed | 397 ms | 371 ms | −7% |
+| First comparison | 1,106 ms | 1,113 ms | noise |
+
+The engine's peak memory for an unchanged Compare fell from 37 to 29 MiB.
+`after-copy`, the same new engine from another file, gave the same verdicts.
+
+Two other attempts were dropped. Decoding integers without boxing changed
+`archive-read` from 245 to 233 ms, within noise. A minor heap of 1 or 4 million
+words instead of 256,000 did not make the generated-data stages faster.
+
+### Fewer calls per hashed file
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+Hashing a small file took seven file system calls. Three opened the path a
+second time to check that nothing had changed, and one read past the end. The
+[check](ARCHITECTURE.md#invariants-to-preserve) now uses the handle that is already open,
+and reading stops at the expected size. Four calls remain: open, read, check and
+close. With parallel reads the check also moved from the scan thread to the
+readers.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-file-calls.jsonl)):
+
+| Phase | Before | After | Change | I/O calls |
+|---|---:|---:|---:|---:|
+| First comparison | 1,616 ms | 980 ms | −39% | 142,101 → 82,074 |
+| Every file changed, not hashed yet | 1,477 ms | 1,108 ms | one sample | 70,975 → 41,268 |
+| Every file changed | 367 ms | 362 ms | noise | same |
+| 1% changed | 215 ms | 210 ms | noise | same |
+| Unchanged | 212 ms | 211 ms | noise | same |
+
+`after-copy`, the same new engine from another file, gave the same verdicts.
+
+On the internal SATA hard drive with 3,000 files per side, warm, five samples
+each ([records](bench/2026-12-22-file-calls-sata.jsonl)), a first comparison
+took 741 instead of 846 ms (p = 0.03, not enough for a verdict). The other
+phases were within noise.
+
+With 2,000 files, [the automatic parallel mode](bench/2026-12-22-file-calls-modes.jsonl)
+made 326 more calls per comparison than `parallelhash = true` and 354 more than
+`false`. The number did not depend on the phase. It is the fixed cost of asking
+Windows whether each drive is an SSD. Unchanged comparisons took 64 ms with it
+and 61 ms without, within noise.
+
+### Faster reconciliation
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+Files that match on both sides used to be added to the archive one at a time,
+rebuilding the path from the root for each. The archive and the matches are now
+walked together. The size of a changed file comes from its update instead of an
+archive lookup. Integers are encoded without boxing, with the same bytes.
+
+[Generated data](#generated-data), 100,000 files, medians of six samples each
+([records](bench/2026-12-22-reconcile-engine.jsonl), `r0` before, `r1` after):
+
+| Stage | Before | After |
+|---|---:|---:|
+| `reconcile-equal+save` | 1,278 ms | 704 ms |
+| `reconcile-changed` | 592 ms | 185 ms |
+| `archive-write` | 119 ms | 96 ms |
+| `fpcache-write` | 158 ms | 132 ms |
+
+The other stages stayed within noise.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-reconcile-real.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Every file changed | 392 ms | 352 ms | −10% |
+| First comparison | 1,596 ms | 1,531 ms | −4% |
+| 1% changed | 197 ms | 198 ms | noise |
+| Unchanged | 213 ms | 214 ms | noise |
+
+`after-copy`, the same new engine from another file, gave the same verdicts.
+
+### Smaller comparison results
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+[Protocol version 2](adr/0005-ipc-json-rpc-protocol.md#items) leaves empty and
+repeated members out of each item. The engine encodes items one at a time and
+no longer formats a tooltip for every file. The client parses objects into flat
+lists and moves strings instead of copying them.
+
+[Generated data](#generated-data), 100,000 changed files, medians:
+
+| Stage | Before | After | Samples |
+|---|---:|---:|---:|
+| Engine, build and encode | 2,050 ms | 432 ms | 6 each |
+| Client, pipe to first page | 1,938 ms | 603 ms | 5 each |
+| Client peak working set | 754 MiB | 287 MiB | 5 each |
+| Stand-in engine peak working set | 568 MiB | 219 MiB | 5 each |
+
+The other engine stages stayed within noise. Labels `v1`, `v2` and `v3` in the
+[engine](bench/2026-12-22-json-engine.jsonl) and
+[client](bench/2026-12-22-json-client.jsonl) records are the old code, the
+smaller format, and the smaller format with items encoded one at a time.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-json-real.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Every file changed | 691 ms | 403 ms | −42% |
+| 1% changed | 221 ms | 201 ms | noise |
+| Unchanged | 230 ms | 222 ms | noise |
+| First comparison | 1,896 ms | 1,867 ms | −2% |
+
+`after-copy` is the same new engine from another file. It agreed with `after`
+on every phase except the first comparison, where its −2% was within noise.
+Individual file updates took as long as before: Sync of 51 files 119 against
+116–118 ms, and of 500 files 1,106 ms with both engines.
 
 ### First comparison with official BLAKE3
 

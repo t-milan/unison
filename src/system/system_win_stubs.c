@@ -951,6 +951,45 @@ stat_done:
                               atime, mtime, ctime));
 }
 
+/* What lstat would report for the regular file open as [fd]. None when
+   that is unknown, or for a reparse point or directory. The caller then
+   has to look at the path. A timeout stops the scan as in win_stat. */
+CAMLprim value win_file_stats(value fd)
+{
+  CAMLparam1(fd);
+  CAMLlocal1(stats);
+  HANDLE h = Handle_val(fd);
+  IO_STATUS_BLOCK io_status;
+  FILE_ALL_INFORMATION info;
+  DWORD err = 0;
+
+  win_init();
+  if (!nt_api_available) CAMLreturn(Val_none);
+
+  caml_release_runtime_system();
+  win_io_watch_ctx watch;
+  win_io_watch_begin(&watch);
+  NTSTATUS status = pNtQueryInformationFile(h, &io_status, &info, sizeof info,
+                                            FileAllInformation);
+  /* Only the name is cut off by a buffer overflow warning. */
+  if (NT_ERROR(status)) err = pRtlNtStatusToDosError(status);
+  err = win_io_watch_result(&watch, err);
+  caml_acquire_runtime_system();
+
+  if (err == ERROR_SEM_TIMEOUT) win_storage_error(err, "fstat", Nothing);
+  if (err || (info.BasicInformation.FileAttributes &
+              (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+    CAMLreturn(Val_none);
+
+  uintnat ino, kind, mode, nlink;
+  uint64_t size;
+  double atime, mtime, ctime;
+  win_stat_fields_of_all_info(&info, &ino, &kind, &mode, &nlink, &size,
+                              &atime, &mtime, &ctime);
+  stats = win_alloc_stats(0, ino, kind, mode, nlink, size, atime, mtime, ctime);
+  CAMLreturn(caml_alloc_some(stats));
+}
+
 /* Convert Unix time to FILETIME exactly as OCaml's Windows [Unix.utimes]
    does (signed, so pre-1970 times convert correctly). */
 static void win_unix_time_to_filetime(double t, LARGE_INTEGER *ft)

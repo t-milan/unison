@@ -68,7 +68,7 @@ def exercise(engine, left, right, state, disabled, paired):
                 path.write_bytes(data)
                 os.utime(path, (1700000000, 1700000000))
             conflict, _ = call("scan")
-            require(len(conflict["items"]) == 1 and conflict["items"][0]["is_conflict"], conflict)
+            require(len(conflict["items"]) == 1 and conflict["items"][0].get("is_conflict"), conflict)
             call("quit")
             require(proc.wait(timeout=10) == 0, "unclean exit")
         finally:

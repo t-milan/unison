@@ -213,7 +213,6 @@ ReconItem makeItem(int idx, const std::string& path, const std::string& dir, boo
     ReconItem ri;
     ri.index            = idx;
     ri.path             = path;
-    ri.displayPath      = path;
     ri.kind             = "different";
     ri.direction        = dir;
     ri.defaultDirection = dir;
@@ -371,7 +370,6 @@ int main() {
     ReconItem dirItem;
     dirItem.index            = 0;
     dirItem.path             = "subfolder";
-    dirItem.displayPath      = "subfolder";
     dirItem.kind             = "different";
     dirItem.direction        = "left_to_right";
     dirItem.defaultDirection = "left_to_right";
@@ -488,6 +486,8 @@ int main() {
     engine.onItemDone(ItemDoneEvent{1, "bee1.png", "failed", "locked"});
     check("displayed row refreshes in place", view.rows[0].statusText == "Failed" &&
           view.rows[0].tooltip.find("locked") != std::string::npos);
+    check("tooltip describes both sides", view.rows[0].tooltip.find("\nLeft: ") != std::string::npos &&
+          view.rows[0].tooltip.find("\nRight: ") != std::string::npos);
     engine.onItemDone(ItemDoneEvent{0, "subfolder", "ok", ""});
     check("completed folder refreshes children and preserves other statuses",
           view.rows[2].statusText == "Done" && view.rows[0].statusText == "Failed");

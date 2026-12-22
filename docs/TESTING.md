@@ -227,6 +227,56 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Drive labels and faster comparisons merged · December 22, 2026
+
+- With the performance work and [drive labels](#windows-drive-labels) together, `dune runtest --force` passed, including 507 unit and 337 IPC checks. All five CTest suites, `socket_tests.py`, `differential.py` and `paired_compare.py --expect serial` passed. The bundled engine matched the Dune build.
+- Not repeated on the merged code: the live label transfer on a labeled drive and the timing runs.
+
+## Loading the fingerprint cache on demand · December 22, 2026
+
+- `dune runtest --force` passed, including 488 unit and 332 IPC checks. All five CTest suites, `socket_tests.py`, `differential.py` and `paired_compare.py --expect serial` passed. The bundled engine matched the Dune build.
+- New unit checks cover a cache read at the first lookup, after a save and never, one kept through a scan without changes, and damaged and missing cache files.
+- For the open-handle check below, `paired_compare.py --expect paired` passed with the SATA hard drive and the NVMe drive.
+- Not run: the USB hard drive, because its volume needed repair at the time, SMB shares and cold metadata.
+
+## Checking files through the open handle · December 22, 2026
+
+- `dune runtest --force` passed, including 480 unit and 332 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.
+- New unit checks cover digests at read-size boundaries, metadata equal to `lstat`, and files that grew, shrank, got a new time or were replaced between the listing and the read. They also cover very recent changes and metadata from a different file.
+- `socket_tests.py`, `differential.py` and `paired_compare.py --expect serial` passed.
+- Not run: the hard drives, `paired_compare.py --expect paired`, SMB shares, cold metadata, and a link swapped in during a read.
+
+## Faster reconciliation · December 22, 2026
+
+- `dune runtest --force` passed, including 462 unit and 332 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.
+- New archive checks run in a child process with its own `UNISON` directory. They compare the archive with one updated a path at a time, for fixed cases and 2,000 random trees, and check the backup order, the spelling kept in the archive and update sizes.
+- Integers encode to the same bytes as before at every size boundary.
+- One difference was found and accepted. If one folder listed two spellings of a name as matching files, the archive could keep the other spelling. A scan reports such names as errors, so they never get this far.
+- Not run: a real 100,000-file tree, the hard drives and a remote root.
+
+## Compact comparison results · December 22, 2026
+
+[Protocol version 2](adr/0005-ipc-json-rpc-protocol.md#items) changed the item format and both JSON codecs.
+
+- `dune runtest --force` passed, including 444 unit and 332 IPC checks. New checks cover members left out of items, index 0, integer and whole-number encoding, and arrays encoded one element at a time.
+- All five CTest suites passed: 31 JSON, 110 presenter, 47 view and 24 live engine checks, and the large review. The bundled engine matched the Dune build.
+- `bench_compare.py` checked every row's path, order, selection and direction for 10,000 real and 100,000 generated changes. It also ran the new client with the previous engine.
+- `paired_compare.py --expect serial` and `bench_updates.py` passed with the new format.
+- Not run: a real 100,000-file tree, the hard drives, and the new tooltip in the actual window.
+
+## Benchmark harness · December 22, 2026
+
+Checks of the [quick preset and new verdict rule](BENCHMARKING.md#quick-check) and [generated data](BENCHMARKING.md#generated-data) on NVMe, not elevated. The only engine source change exports two result functions for the benchmarks.
+
+- The Python rank test matched brute-force enumeration on 200 random cases, including ties. `bench.exe --compare` matched Python on the same cases with each sample set split over two lines.
+- With 4,000 simulated pairs of identical builds, the old rule gave a false verdict in 9.9% of comparisons at three samples each. The new test gave 0.9% at ten samples each.
+- `--quick` with the same engine as both builds took 43 s and reported `within noise` for all three phases. Medians differed by less than 1%.
+- A 1,500-file `--fresh --dense` run reported automatic parallel reads as 30% faster than disabled ones on first comparison, and no difference in the other phases.
+- The `engine` suite checks its own counts: matching files, archived files, cached fingerprints and changed files. `--client-only` checks every row in the client.
+- With one engine, the client that polled for results took 10% longer than the new one on unchanged and 12% on 1% changed comparisons. I/O calls were the same in all ten unchanged runs, and varied by at most ten (of 71,540) in ten first comparisons. The first 1% changed run after rewriting files made 356 more calls than the other nine.
+- `dune runtest --force` passed, including 421 unit and 329 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.
+- Not run: elevated `--cache cold` and the hard drives.
+
 ## Last local verification · December 21, 2026
 
 ### Independent drives and official BLAKE3

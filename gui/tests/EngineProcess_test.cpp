@@ -119,7 +119,7 @@ int main(int argc, char* argv[]) {
 
     std::string startErr;
     check("EngineProcess::start succeeds", engine.start(startErr));
-    check("received ready event", ui.waitUntil([&] { return gotReady; }) && protoVer == 1);
+    check("received ready event", ui.waitUntil([&] { return gotReady; }) && protoVer == 2);
 
     const auto roots = "root = " + root1.string() + "\nroot = " + root2.string() + "\n";
     writeFile(unisonHome / "simple.prf", roots);

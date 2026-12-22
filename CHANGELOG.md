@@ -14,6 +14,10 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 ### Desktop and engine
 
 - Windows jobs can [find a drive by volume label](docs/USER_GUIDE.md#use-a-drive-name) with `[Storage]:\test` or `[Storage]\:\test`. Labeled jobs keep their own history across drive-letter changes. A missing or ambiguous label stops the comparison.
+- [Comparing folders with few or no changes is faster](docs/BENCHMARKING.md#loading-the-fingerprint-cache-on-demand). With 10,000 files per side on an NVMe drive, an unchanged Compare took 174 ms instead of 226 ms.
+- [A first comparison is about 40% faster](docs/BENCHMARKING.md#fewer-calls-per-hashed-file) on an NVMe drive with 10,000 small files per side, because each new or changed file is opened once instead of twice.
+- [Reconciling many files is faster](docs/BENCHMARKING.md#faster-reconciliation). With 10,000 changed files per side on an NVMe drive, Compare took 352 ms instead of 392 ms.
+- Comparisons with many differences appear sooner and use less memory. With 10,000 changed files per side on an NVMe drive, Compare took [403 ms instead of 691 ms](docs/BENCHMARKING.md#smaller-comparison-results). The row tooltip now shows dates and sizes in the same style as the list. The desktop and engine must come from the same build.
 - The desktop shows the last update after five quiet seconds during Compare or Sync. Large requests to a busy Windows engine no longer block the window while waiting for pipe space. [Cancel](docs/USER_GUIDE.md#follow-progress) can restart a stuck comparison. Sync checks for cancellation before transfers, during large file rechecks and again before deletions.
 - On Windows, folder listings and checks of folder identity and case sensitivity time out after 30 seconds without progress. The engine discards incomplete listings and stops the job. If drive detection takes more than a second, Compare reads files one at a time.
 - Windows also tries to interrupt stalled file reads, copies, metadata changes and disk flushes. A storage timeout stops the job so pending deletions stay pending.

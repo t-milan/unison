@@ -1,6 +1,7 @@
 """Time desktop Compare and review on disposable local replicas. Never sync."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
@@ -9,12 +10,18 @@ from pathlib import Path
 import shutil
 import statistics
 import subprocess
+import sys
+import tempfile
 from tempfile import TemporaryDirectory
 import time
 
 
+def file_path(root, i):
+    return root / f"folder-{i // 100:05d}" / f"file-{i:07d}.dat"
+
+
 def write_file(root, i, stamp, changed=False, size=32):
-    path = root / f"folder-{i // 100:05d}" / f"file-{i:07d}.dat"
+    path = file_path(root, i)
     if i % 100 == 0 and not changed:
         path.parent.mkdir()
     seed = f"{i}/{changed}".encode()
@@ -22,6 +29,26 @@ def write_file(root, i, stamp, changed=False, size=32):
     # sizes make each fingerprint read a separate data extent.
     path.write_bytes(hashlib.sha256(seed).digest() if size == 32 else hashlib.shake_256(seed).digest(size))
     os.utime(path, (stamp, stamp))
+
+
+def read_all(paths):
+    """Read files into the cache with many threads.
+
+    The first read of a newly written file can take milliseconds, probably in
+    the on-access virus scan. Overlapping those waits keeps setup short."""
+    with ThreadPoolExecutor(32) as pool:
+        for _ in pool.map(lambda path: len(path.read_bytes()), paths):
+            pass
+
+
+def copy_program(path, folder):
+    """Copy an executable to a new folder and return the copy.
+
+    The same engine has measured 14% slower in one folder than in another, so
+    builds are only comparable when they run from equivalent places."""
+    folder = Path(folder)
+    folder.mkdir()
+    return Path(shutil.copy2(path, folder))
 
 
 def is_elevated():
@@ -127,7 +154,68 @@ SUMMARY_FIELDS = [
     ("engine_cpu_ms", "Engine CPU ms", 1),
     ("engine_peak_mib", "Engine MiB", 2**20),
     ("client_peak_mib", "Client MiB", 2**20),
+    ("engine_io_calls", "Engine I/O calls", 1),
 ]
+
+
+SIGNIFICANCE = 0.01
+
+
+def rank_sum_p(a, b):
+    """Exact two-sided rank-sum test, the same as in bench.ml.
+
+    The probability that samples from identical builds differ in rank at least
+    this much. Ties share their average rank, doubled to stay integral."""
+    everything = [*a, *b]
+    ranks = [2 * sum(x < v for x in everything) + everything.count(v) + 1 for v in everything]
+    k, n, total = len(a), len(everything), sum(ranks)
+    ways = [{0: 1}] + [{} for _ in range(k)]  # subset size -> rank sum -> count
+    for r in ranks:
+        for size in range(k, 0, -1):
+            for s, count in ways[size - 1].items():
+                ways[size][s + r] = ways[size].get(s + r, 0) + count
+    observed = abs(sum(ranks[:k]) * n - k * total)
+    extreme = sum(c for s, c in ways[k].items() if abs(s * n - k * total) >= observed)
+    return extreme / sum(ways[k].values())
+
+
+def io_calls(row):
+    """Windows' count of the engine's I/O calls during Compare, or None."""
+    if "engine_other_io" not in row:
+        return None
+    return row["engine_reads"] + row["engine_writes"] + row["engine_other_io"]
+
+
+def compare_builds(rows):
+    """Print each build against the first one, leaving out repetition 0."""
+    labels = list(dict.fromkeys(r["label"] for r in rows))
+    groups = {}
+    for r in rows:
+        if r["cache"] not in ("fresh", "unhashed"):
+            groups.setdefault((r["phase"], r["cache"]), {}).setdefault(r["label"], []).append(r)
+    print(f"\n| Phase | Cache | Build | n | {labels[0]} ms | Build ms | Change | p | Verdict | I/O calls |")
+    print("|---|---|---|---:|---:|---:|---:|---:|---|---:|")
+    compared = 0
+    for (phase, cache), samples in groups.items():
+        calls = {label: [n for n in map(io_calls, runs) if n is not None] for label, runs in samples.items()}
+        samples = {label: [r["compare_ms"] for r in runs] for label, runs in samples.items()}
+        base = samples[labels[0]]
+        for label in labels[1:]:
+            new = samples[label]
+            old_ms, new_ms = statistics.median(base), statistics.median(new)
+            p = rank_sum_p(base, new)
+            if rank_sum_p([0] * len(base), [1] * len(new)) > SIGNIFICANCE:
+                verdict = "too few samples"
+            elif p > SIGNIFICANCE or old_ms == new_ms:
+                verdict = "within noise"
+            else:
+                verdict = "faster" if new_ms < old_ms else "SLOWER"
+            compared += 1
+            counts = " → ".join(f"{statistics.median(calls[x]):,.0f}" if calls[x] else "—" for x in (labels[0], label))
+            print(f"| {phase} | {cache} | {label} | {len(new)} | {old_ms:,.1f} | {new_ms:,.1f} | "
+                  f"{100 * (new_ms / old_ms - 1):+.1f}% | {p:.4f} | {verdict} | {counts} |")
+    print(f"\n{compared} comparisons at p <= {SIGNIFICANCE}. Identical builds would give up to "
+          f"{compared * SIGNIFICANCE:.2f} false verdicts on average.")
 
 
 def summarize(paths):
@@ -139,6 +227,7 @@ def summarize(paths):
                 if "engine_user_ms" in row:
                     row["engine_cpu_ms"] = row["engine_user_ms"] + row["engine_kernel_ms"]
                 row["engine_peak_mib"] = row.get("engine_peak_bytes")
+                row["engine_io_calls"] = io_calls(row)
                 row["client_peak_mib"] = row.get("peak_bytes")
                 key = (row["target"], row["files"], row["label"], row["phase"], row.get("cache", "?"),
                        row.get("file_size", 32))
@@ -175,6 +264,7 @@ def summarize(paths):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", action="append", nargs=3,
                         metavar=("LABEL", "BENCH_EXE", "ENGINE_EXE"))
@@ -182,10 +272,18 @@ def main():
     parser.add_argument("--parallel-hash", action="append", nargs=2, default=[], metavar=("LABEL", "MODE"),
                         help="Parallel reads for this build label: on, off or auto (the default, "
                              "which sends no preference). Repeatable.")
-    parser.add_argument("--files", type=int, default=10000)
+    parser.add_argument("--quick", action="store_true",
+                        help="Default to 5,000 files and 10 repetitions, about a minute for two builds on NVMe")
+    parser.add_argument("--client-only", action="store_true",
+                        help="Time only the client on generated results, without a file tree. "
+                             "Give bench.exe as each build's ENGINE_EXE.")
+    parser.add_argument("--files", type=int,
+                        help="Files per side (default 10000, 5000 with --quick, 100000 with --client-only)")
     parser.add_argument("--file-size", type=int, default=32, metavar="BYTES",
                         help="Bytes per file (default 32, stored inside the NTFS MFT record)")
-    parser.add_argument("--reps", type=int, default=3)
+    parser.add_argument("--reps", type=int, help="Runs per build and phase (default 5, or 10 with --quick)")
+    parser.add_argument("--fresh", action="store_true",
+                        help="Also time the first read of newly written files, on the first build only. Slow.")
     parser.add_argument("--dense", action="store_true", help="Also change every left file")
     parser.add_argument("--cache", choices=("warm", "cold", "both"), default="warm",
                         help="Cold purges file data and NTFS metadata before each run; needs elevation")
@@ -201,8 +299,16 @@ def main():
     if args.summarize:
         summarize(args.summarize)
         return
-    if not (args.build and args.pair and args.target and args.out):
+    if not (args.build and args.target and args.out and (args.pair or args.client_only)):
         parser.error("--build, --pair, --target and --out are required unless summarizing")
+    if args.client_only and (args.pair or args.cache != "warm" or args.dense or args.fresh or args.profile_stages):
+        parser.error("--client-only uses no files. Omit --pair, --cache, --dense, --fresh and --profile-stages")
+    if args.files is None:
+        args.files = 100000 if args.client_only else 5000 if args.quick else 10000
+    if args.reps is None:
+        args.reps = 10 if args.quick else 5
+    if len({build[0] for build in args.build}) != len(args.build):
+        parser.error("Each --build needs its own label")
     parallel = dict(args.parallel_hash)
     if set(parallel) - {build[0] for build in args.build}:
         parser.error("--parallel-hash must name a --build label")
@@ -223,26 +329,34 @@ def main():
     timeout = args.timeout or max(960.0, args.files * 0.05)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("UNISON")}
     env.pop("STAGE_PROFILE", None)
+    if args.client_only:
+        env["UNISON_BENCH_CLIENT_FILES"] = str(args.files)
     common = dict(files=args.files, file_size=args.file_size, target=args.target, elevated=elevated,
                   defender_realtime=defender_realtime())
     with ExitStack() as stack:
         builds = []
+        programs = Path(stack.enter_context(TemporaryDirectory(prefix="velo-programs-")))
         for label, client, engine in args.build:
             client, engine = (Path(x).resolve(strict=True) for x in (client, engine))
             state = stack.enter_context(TemporaryDirectory(prefix="velo-state-"))
             info = dict(label=label, parallel_hash=parallel.get(label, "auto"), **common,
                         client_sha256=hashlib.sha256(client.read_bytes()).hexdigest(),
                         engine_sha256=hashlib.sha256(engine.read_bytes()).hexdigest())
+            folder = programs / str(len(builds))
+            engine = copy_program(engine, folder)
+            client = copy_program(client, folder / "client")
             builds.append((client, engine, state, info))
         left, right = (Path(stack.enter_context(TemporaryDirectory(dir=p.resolve(strict=True),
                                                                   prefix="velo-compare-")))
-                       for p in args.pair)
+                       for p in args.pair or [Path(tempfile.gettempdir())] * 2)
         stamp = int(time.time()) - 86400
-        started = time.perf_counter()
-        for i in range(args.files):
-            for root in (left, right):
-                write_file(root, i, stamp, size=args.file_size)
-        print(f"Wrote {2 * args.files:,} files in {time.perf_counter() - started:.1f} s", flush=True)
+        rows = []
+        if not args.client_only:
+            started = time.perf_counter()
+            for i in range(args.files):
+                for root in (left, right):
+                    write_file(root, i, stamp, size=args.file_size)
+            print(f"Wrote {2 * args.files:,} files in {time.perf_counter() - started:.1f} s", flush=True)
 
         def run_once(build, phase, stride, rep, cache):
             client, engine, state, info = build
@@ -261,32 +375,52 @@ def main():
             row = dict(info, phase=phase, rep=rep, cache=cache, **json.loads(run.stdout))
             if args.profile_stages:
                 row["stages"] = read_stages(profile)
+            rows.append(row)
             print(info["label"], phase, rep, cache, row["compare_ms"], "ms", flush=True)
             with args.out.open("a", encoding="utf-8") as out:
                 print(json.dumps(row), file=out)
 
-        def measure(phase, stride, fresh):
+        def measure(phase, stride, written):
             # Repetition 0 is the first read of newly written files. Only the
             # first build gets it, so never compare builds on it.
-            if fresh:
-                run_once(builds[0], phase, stride, 0, "fresh")
-                builds.append(builds.pop(0))
+            if written and args.fresh:
+                run_once(first, phase, stride, 0, "fresh")
+            elif written:
+                started = time.perf_counter()
+                read_all(written)
+                print(f"Read {len(written):,} new files in {time.perf_counter() - started:.1f} s", flush=True)
+            # The first comparison after rewriting files also hashes them and
+            # caches the result. Keep it apart from the repetitions, which
+            # would otherwise contain one much slower run per build.
+            if written and phase != "initial":
+                for build in builds:
+                    if not (args.fresh and build is first):
+                        run_once(build, phase, stride, 0, "unhashed")
             for rep in range(1, args.reps + 1):
                 for build in builds:
                     for mode in modes:
                         run_once(build, phase, stride, rep, mode)
                 builds.append(builds.pop(0))
 
-        measure("initial", 0, True)
-        measure("unchanged", 0, False)
+        first = builds[0]
+        if args.client_only:
+            measure("client", 1, [])
+            if len(args.build) > 1:
+                compare_builds(rows)
+            return
+        measure("initial", 0, [p for root in (left, right) for p in root.rglob("*.dat")])
+        measure("unchanged", 0, [])
         for i in range(0, args.files, 100):
             write_file(left, i, stamp + 10, True, args.file_size)
-        measure("one-percent", 100, True)
+        measure("one-percent", 100, [file_path(left, i) for i in range(0, args.files, 100)])
         if args.dense:
             for i in range(args.files):
                 if i % 100:
                     write_file(left, i, stamp + 10, True, args.file_size)
-            measure("all-changed", 1, True)
+            measure("all-changed", 1, [file_path(left, i) for i in range(args.files) if i % 100])
+    if len(args.build) > 1:
+        compare_builds(rows)
+
 
 if __name__ == "__main__":
     main()

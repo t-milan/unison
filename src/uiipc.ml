@@ -3,7 +3,7 @@
 
 open Common
 
-let protocol_version = 1
+let protocol_version = 2
 
 external fd_has_data : Unix.file_descr -> bool = "unison_fd_has_data"
 
@@ -149,6 +149,18 @@ let direction_to_string = function
   | Replica2ToReplica1 -> "right_to_left"
   | Merge -> "merge"
   | Conflict _ -> "conflict"
+
+(* Large results carry one of these per file and side. Leave out members
+   with no information. The client reads a missing member as empty, zero or
+   false. *)
+let compact_object fields =
+  Json.Object
+    (List.filter
+       (fun (_, v) ->
+         match v with
+         | Json.Null | Json.Bool false | Json.Int 0L | Json.String "" | Json.Array [] -> false
+         | _ -> true)
+       fields)
 
 let mtime_json desc =
   let t = Props.time desc in
@@ -301,7 +313,6 @@ let rec collect_archive_children ~budget ~truncated prefix cmap =
 let replica_content_to_json ~budget path rc errors =
   let status_str, moved_path = status_to_string_and_moved rc.status in
   let item_count, size = rc.size in
-  let details = Props.toString (Props.setLength rc.desc size) in
   let mtime =
     if rc.typ = `ABSENT then Json.Null else mtime_json rc.desc
   in
@@ -325,7 +336,7 @@ let replica_content_to_json ~budget path rc errors =
           with _ -> [])
       | _ -> []
   in
-  let base_fields =
+  compact_object
     [
       ("type", Json.string (typ_to_string rc.typ));
       ("status", Json.string status_str);
@@ -333,15 +344,12 @@ let replica_content_to_json ~budget path rc errors =
       ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 size));
       ("item_count", Json.int item_count);
       ("mtime", mtime);
-      ("details", Json.string details);
+      ( "attributes",
+        Json.string (if rc.typ = `ABSENT then "" else Props.attributesToString rc.desc) );
       ("errors", Json.Array (List.map Json.string errors));
+      ("children", Json.Array children);
+      ("children_truncated", Json.int !truncated);
     ]
-  in
-  let extra_fields =
-    (if children <> [] then [("children", Json.Array children)] else [])
-    @ if !truncated > 0 then [("children_truncated", Json.int !truncated)] else []
-  in
-  Json.Object (base_fields @ extra_fields)
 
 let recon_item_to_json ~budget index ri =
   let path1 = Path.toString ri.path1 in
@@ -349,26 +357,25 @@ let recon_item_to_json ~budget index ri =
   let size_bytes = Uutil.Filesize.toInt64 (Common.riLength ri) in
   let file_type = Common.riFileType ri in
   let is_del = Common.isDeletion ri in
+  (* [index] must not be left out for the first item. *)
+  let item fields =
+    match compact_object fields with
+    | Json.Object fields -> Json.Object (("index", Json.int index) :: fields)
+    | other -> other
+  in
+  let unless_same default s = Json.string (if s = default then "" else s) in
   match ri.replicas with
   | Problem msg ->
-      Json.Object
+      item
         [
-          ("index", Json.int index);
           ("path", Json.string path1);
-          ("path2", Json.string path2);
+          ("path2", unless_same path1 path2);
           ("kind", Json.string "problem");
           ("problem", Json.string msg);
           ("direction", Json.string "error");
-          ("default_direction", Json.string "error");
-          ("conflict_reason", Json.Null);
-          ("is_conflict", Json.bool false);
           ("is_deletion", Json.bool is_del);
-          ("forced", Json.bool false);
-          ("partial", Json.bool false);
           ("size_bytes", Json.int64 size_bytes);
           ("file_type", Json.string file_type);
-          ("root1", Json.Null);
-          ("root2", Json.Null);
         ]
   | Different diff ->
       let conflict_reason =
@@ -376,20 +383,14 @@ let recon_item_to_json ~budget index ri =
       in
       let forced = diff.direction <> diff.default_direction in
       let partial = diff.errors1 <> [] || diff.errors2 <> [] in
-      let r1_short, _, r2_short, display_path =
-        Uicommon.reconItem2stringList Path.empty ri
-      in
-      Json.Object
+      let direction = direction_to_string diff.direction in
+      item
         [
-          ("index", Json.int index);
           ("path", Json.string path1);
-          ("path2", Json.string path2);
-          ("display_path", Json.string display_path);
-          ("kind", Json.string "different");
-          ("problem", Json.Null);
-          ("direction", Json.string (direction_to_string diff.direction));
+          ("path2", unless_same path1 path2);
+          ("direction", Json.string direction);
           ( "default_direction",
-            Json.string (direction_to_string diff.default_direction) );
+            unless_same direction (direction_to_string diff.default_direction) );
           ("conflict_reason", Json.opt Json.string conflict_reason);
           ("is_conflict", Json.bool (Common.isConflict diff.direction));
           ("is_deletion", Json.bool is_del);
@@ -397,8 +398,6 @@ let recon_item_to_json ~budget index ri =
           ("partial", Json.bool partial);
           ("size_bytes", Json.int64 size_bytes);
           ("file_type", Json.string file_type);
-          ("root1_short", Json.string (String.trim r1_short));
-          ("root2_short", Json.string (String.trim r2_short));
           ("root1", replica_content_to_json ~budget ri.path1 diff.rc1 diff.errors1);
           ("root2", replica_content_to_json ~budget ri.path2 diff.rc2 diff.errors2);
         ]
@@ -912,11 +911,9 @@ let wait_for_prompt_reply prompt_id =
 let items_and_summary_json items_arr =
   let items_list = Array.to_list items_arr in
   let budget = ref 5000 in
-  let items_json =
-    Array.to_list (Array.mapi (recon_item_to_json ~budget) items_arr)
-  in
+  let items_json = Json.encoded_array (recon_item_to_json ~budget) items_arr in
   let summary = Uicommon.Session.summarize items_list in
-  (Json.Array items_json, summary_to_json summary)
+  (items_json, summary_to_json summary)
 
 let handle_ping () =
   Json.Object
@@ -1364,6 +1361,8 @@ let collect_equal_items flt items_arr =
      | _ -> ()
    with _ -> ());
   (Json.Array (List.rev !acc), !equal_count, !equal_bytes)
+
+let equal_items_json items_arr = collect_equal_items empty_scan_filter items_arr
 
 let handle_scan params =
   let profile, ctx =

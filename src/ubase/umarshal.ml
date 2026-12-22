@@ -154,11 +154,9 @@ let char =
         Bytes.unsafe_get buffer 0
       );
     write =
-      (fun send x ->
-        let res = Bytes.create 1 in
-        Bytes.unsafe_set res 0 x;
-        send res 0 1
-      );
+      (* All [send] callbacks in this module only read from their input. *)
+      (let all = Bytes.init 256 Char.unsafe_chr in
+       fun send x -> send all (Char.code x) 1);
   }
 
 let bool =
@@ -242,7 +240,21 @@ let int =
       );
     write =
       (fun send x ->
-        int64.write send (Int64.of_int x)
+        (* The bytes [int64] would write, without boxing common values *)
+        if x = 0 then
+          char.write send '\000'
+        else if -0x80 <= x && x < 0x80 then begin
+          let buffer = Bytes.create 2 in
+          Bytes.unsafe_set buffer 0 '\001';
+          Bytes.set_int8 buffer 1 x;
+          send buffer 0 2
+        end else if -0x8000 <= x && x < 0x8000 then begin
+          let buffer = Bytes.create 3 in
+          Bytes.unsafe_set buffer 0 '\002';
+          Bytes.set_int16_be buffer 1 x;
+          send buffer 0 3
+        end else
+          int64.write send (Int64.of_int x)
       );
   }
 

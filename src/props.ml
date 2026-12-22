@@ -1391,17 +1391,21 @@ let strip p =
     acl = ACL.strip p.acl;
   }
 
+let attributesToString p =
+  String.concat ""
+    [ Perm.toString p.perm;
+      Uid.toString p.uid;
+      Gid.toString p.gid;
+      Xattr.toString p.xattr;
+      TypeCreator.toString p.typeCreator;
+      ACL.toString p.acl ]
+
 let toString p =
   Printf.sprintf
-    "modified on %s  size %-9.0f %s%s%s%s%s%s"
+    "modified on %s  size %-9.0f %s"
     (Time.toString p.time)
     (Uutil.Filesize.toFloat p.length)
-    (Perm.toString p.perm)
-    (Uid.toString p.uid)
-    (Gid.toString p.gid)
-    (Xattr.toString p.xattr)
-    (TypeCreator.toString p.typeCreator)
-    (ACL.toString p.acl)
+    (attributesToString p)
 
 let syncedPartsToString p =
   let tm = Time.syncedPartsToString p.time in

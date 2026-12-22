@@ -89,3 +89,9 @@ jobs:
           python -B test/bench_compare.py --pair _build _build --target CI `
             --build $env:GITHUB_SHA gui/build/bin/unison_compare_bench.exe gui/build/bin/unison.exe `
             --files 201 --dense --reps 1 --out _build/compare-smoke.jsonl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./_build/default/test/bench.exe --suites engine --scale 0.01 --reps 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B test/bench_compare.py --client-only --target CI --files 201 --reps 1 `
+            --build $env:GITHUB_SHA gui/build/tests/unison_compare_bench.exe _build/default/test/bench.exe `
+            --out _build/client-smoke.jsonl

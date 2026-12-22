@@ -9,6 +9,7 @@ type t =
   | String of string
   | Array of t list
   | Object of (string * t) list
+  | Encoded of string
 
 exception Parse_error of string
 
@@ -22,6 +23,11 @@ let hex_digit n =
 let write_escaped_string buf s =
   Buffer.add_char buf '"';
   let len = String.length s in
+  let rec plain i =
+    i = len || (match String.unsafe_get s i with
+      | '"' | '\\' | '\000'..'\031' -> false
+      | _ -> plain (i + 1)) in
+  if plain 0 then Buffer.add_string buf s else
   for i = 0 to len - 1 do
     match s.[i] with
     | '"' -> Buffer.add_string buf "\\\""
@@ -40,13 +46,29 @@ let write_escaped_string buf s =
   done;
   Buffer.add_char buf '"'
 
+(* Works on negative numbers so that [min_int] needs no special case. *)
+let write_int buf n =
+  let rec digits n =
+    if n <= -10 then digits (n / 10);
+    Buffer.add_char buf (Char.unsafe_chr (48 - n mod 10)) in
+  if n < 0 then (Buffer.add_char buf '-'; digits n) else digits (-n)
+
 let rec write_value buf = function
   | Null -> Buffer.add_string buf "null"
   | Bool true -> Buffer.add_string buf "true"
   | Bool false -> Buffer.add_string buf "false"
-  | Int n -> Buffer.add_string buf (Int64.to_string n)
+  | Encoded s -> Buffer.add_string buf s
+  | Int n ->
+      let i = Int64.to_int n in
+      if Int64.equal (Int64.of_int i) n then write_int buf i
+      else Buffer.add_string buf (Int64.to_string n)
   | Float f ->
-      if Float.is_finite f then begin
+      (* Whole numbers, such as most file times, without slow formatting.
+         Negative zero keeps its sign below. *)
+      if Float.is_integer f && Float.abs f < 1e15 && f <> 0. then begin
+        write_int buf (int_of_float f);
+        Buffer.add_string buf ".0"
+      end else if Float.is_finite f then begin
         let s = Printf.sprintf "%.17g" f in
         Buffer.add_string buf s;
         if not (String.contains s '.' || String.contains s 'e' || String.contains s 'E')
@@ -77,6 +99,17 @@ let to_string v =
   let buf = Buffer.create 128 in
   write_value buf v;
   Buffer.contents buf
+
+let encoded_array f items =
+  let buf = Buffer.create 65536 in
+  Buffer.add_char buf '[';
+  Array.iteri
+    (fun i x ->
+      if i > 0 then Buffer.add_char buf ',';
+      write_value buf (f i x))
+    items;
+  Buffer.add_char buf ']';
+  Encoded (Buffer.contents buf)
 
 (* ---------------- Decoding ---------------- *)
 

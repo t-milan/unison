@@ -65,35 +65,37 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     return info;
 }
 
-DirChild parseDirChild(const json::Value& v) {
+// These move strings out of the parsed response. Members with no information
+// are left out of items, see ADR-0005.
+DirChild parseDirChild(json::Value& v) {
     DirChild c;
-    if (auto* n = v.get("name")) c.name = n->asString();
-    if (auto* t = v.get("type")) c.type = t->asString();
+    if (auto* n = v.get("name")) c.name = n->takeString();
+    if (auto* t = v.get("type")) c.type = t->takeString();
     if (auto* sz = v.get("size_bytes")) c.sizeBytes = sz->asInt64();
     if (auto* cnt = v.get("item_count")) c.itemCount = cnt->asInt();
     if (auto* mt = v.get("mtime"); mt && mt->isNumber()) c.mtime = mt->asDouble();
     if (auto* kids = v.get("children"); kids && kids->isArray()) {
         c.children.reserve(kids->asArray().size());
-        for (const auto& el : kids->asArray()) {
+        for (auto& el : std::get<json::Array>(kids->data)) {
             if (el.isObject()) c.children.push_back(parseDirChild(el));
         }
     }
     return c;
 }
 
-ReplicaState parseReplicaState(const json::Value& v) {
+ReplicaState parseReplicaState(json::Value& v) {
     ReplicaState rs;
-    if (auto* t = v.get("type")) rs.type = t->asString();
-    if (auto* s = v.get("status")) rs.status = s->asString();
-    if (auto* m = v.get("moved_path")) rs.movedPath = m->asString();
+    if (auto* t = v.get("type")) rs.type = t->takeString();
+    if (auto* s = v.get("status")) rs.status = s->takeString();
+    if (auto* m = v.get("moved_path")) rs.movedPath = m->takeString();
     if (auto* sz = v.get("size_bytes")) rs.sizeBytes = sz->asInt64();
     if (auto* cnt = v.get("item_count")) rs.itemCount = cnt->asInt();
     if (auto* mt = v.get("mtime"); mt && mt->isNumber()) rs.mtime = mt->asDouble();
-    if (auto* d = v.get("details")) rs.details = d->asString();
+    if (auto* d = v.get("attributes")) rs.attributes = d->takeString();
     rs.errors = parseStringArray(v.get("errors"));
     if (auto* kids = v.get("children"); kids && kids->isArray()) {
         rs.children.reserve(kids->asArray().size());
-        for (const auto& el : kids->asArray()) {
+        for (auto& el : std::get<json::Array>(kids->data)) {
             if (el.isObject()) rs.children.push_back(parseDirChild(el));
         }
     }
@@ -101,36 +103,33 @@ ReplicaState parseReplicaState(const json::Value& v) {
     return rs;
 }
 
-ReconItem parseReconItem(const json::Value& v) {
+ReconItem parseReconItem(json::Value& v) {
     ReconItem ri;
     if (auto* x = v.get("index")) ri.index = x->asInt();
-    if (auto* x = v.get("path")) ri.path = x->asString();
-    if (auto* x = v.get("path2")) ri.path2 = x->asString();
-    if (auto* x = v.get("display_path")) ri.displayPath = x->asString();
-    if (ri.displayPath.empty()) ri.displayPath = ri.path;
-    if (auto* x = v.get("kind")) ri.kind = x->asString();
-    if (auto* x = v.get("problem")) ri.problem = x->asString();
-    if (auto* x = v.get("direction")) ri.direction = x->asString();
-    if (auto* x = v.get("default_direction")) ri.defaultDirection = x->asString();
-    if (auto* x = v.get("conflict_reason")) ri.conflictReason = x->asString();
+    if (auto* x = v.get("path")) ri.path = x->takeString();
+    if (auto* x = v.get("kind")) ri.kind = x->takeString();
+    if (ri.kind.empty()) ri.kind = "different";
+    if (auto* x = v.get("problem")) ri.problem = x->takeString();
+    if (auto* x = v.get("direction")) ri.direction = x->takeString();
+    if (auto* x = v.get("default_direction")) ri.defaultDirection = x->takeString();
+    if (ri.defaultDirection.empty()) ri.defaultDirection = ri.direction;
+    if (auto* x = v.get("conflict_reason")) ri.conflictReason = x->takeString();
     if (auto* x = v.get("is_conflict")) ri.isConflict = x->asBool();
     if (auto* x = v.get("is_deletion")) ri.isDeletion = x->asBool();
     if (auto* x = v.get("forced")) ri.forced = x->asBool();
     if (auto* x = v.get("partial")) ri.partial = x->asBool();
     if (auto* x = v.get("size_bytes")) ri.sizeBytes = x->asInt64();
-    if (auto* x = v.get("file_type")) ri.fileType = x->asString();
-    if (auto* x = v.get("root1_short")) ri.root1Short = x->asString();
-    if (auto* x = v.get("root2_short")) ri.root2Short = x->asString();
+    if (auto* x = v.get("file_type")) ri.fileType = x->takeString();
     if (auto* x = v.get("root1"); x && x->isObject()) ri.root1 = parseReplicaState(*x);
     if (auto* x = v.get("root2"); x && x->isObject()) ri.root2 = parseReplicaState(*x);
     return ri;
 }
 
-std::vector<ReconItem> parseReconItems(const json::Value* v) {
+std::vector<ReconItem> parseReconItems(json::Value* v) {
     std::vector<ReconItem> out;
     if (!v || !v->isArray()) return out;
     out.reserve(v->asArray().size());
-    for (const auto& el : v->asArray()) {
+    for (auto& el : std::get<json::Array>(v->data)) {
         out.push_back(parseReconItem(el));
     }
     return out;
@@ -147,15 +146,15 @@ SyncSummary parseSummary(const json::Value* v) {
     return s;
 }
 
-std::vector<EqualItem> parseEqualItems(const json::Value* v) {
+std::vector<EqualItem> parseEqualItems(json::Value* v) {
     std::vector<EqualItem> out;
     if (!v || !v->isArray()) return out;
     out.reserve(v->asArray().size());
-    for (const auto& el : v->asArray()) {
+    for (auto& el : std::get<json::Array>(v->data)) {
         if (!el.isObject()) continue;
         EqualItem ei;
-        if (auto* p = el.get("path")) ei.path = p->asString();
-        if (auto* t = el.get("type")) ei.type = t->asString();
+        if (auto* p = el.get("path")) ei.path = p->takeString();
+        if (auto* t = el.get("type")) ei.type = t->takeString();
         if (auto* sz = el.get("size_bytes")) ei.sizeBytes = sz->asInt64();
         if (auto* mt = el.get("mtime"); mt && mt->isNumber()) ei.mtime = mt->asDouble();
         out.push_back(std::move(ei));
@@ -163,7 +162,7 @@ std::vector<EqualItem> parseEqualItems(const json::Value* v) {
     return out;
 }
 
-IgnoreResult parseIgnoreResult(const json::Value& res) {
+IgnoreResult parseIgnoreResult(json::Value&& res) {
     IgnoreResult out;
     if (auto* x = res.get("pattern")) out.pattern = x->asString();
     if (auto* x = res.get("persisted")) out.persisted = x->asBool();
@@ -594,7 +593,7 @@ void EngineProcess::readerLoop() {
             size_t lineLen = nl - lineStart;
             if (lineLen > 0 && buf[nl - 1] == '\r') --lineLen;
             if (lineLen > 0 && !stopping_.load()) {
-                valid = handleLine(buf.substr(lineStart, lineLen));
+                valid = handleLine(std::string_view(buf).substr(lineStart, lineLen));
                 if (!valid) break;
             }
             lineStart = nl + 1;
@@ -634,7 +633,7 @@ void EngineProcess::readerLoop() {
     }
 }
 
-bool EngineProcess::handleLine(const std::string& line) {
+bool EngineProcess::handleLine(std::string_view line) {
     json::Value msg;
     try {
         msg = json::parse(line, &stopping_);
@@ -946,10 +945,13 @@ void EngineProcess::ignoreItem(int index, const std::string& mode, std::function
     json::Object params;
     params["index"] = index;
     params["mode"]  = mode;
-    sendRequest(
+    sendRequestWorker(
         "ignore", std::move(params),
-        [cb = std::move(onOk)](const json::Value& res) {
-            if (cb) cb(parseIgnoreResult(res));
+        [this, cb = std::move(onOk)](json::Value&& res) {
+            auto out = std::make_shared<IgnoreResult>(parseIgnoreResult(std::move(res)));
+            if (cb) {
+                post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+            }
         },
         std::move(onErr));
 }
@@ -959,10 +961,13 @@ void EngineProcess::ignorePath(const std::string& relPath, const std::string& mo
     json::Object params;
     params["path"] = relPath;
     params["mode"] = mode;
-    sendRequest(
+    sendRequestWorker(
         "ignore", std::move(params),
-        [cb = std::move(onOk)](const json::Value& res) {
-            if (cb) cb(parseIgnoreResult(res));
+        [this, cb = std::move(onOk)](json::Value&& res) {
+            auto out = std::make_shared<IgnoreResult>(parseIgnoreResult(std::move(res)));
+            if (cb) {
+                post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
+            }
         },
         std::move(onErr));
 }

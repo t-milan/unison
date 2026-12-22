@@ -69,10 +69,6 @@ let rand_string max_len =
   let len = Random.State.int rng (max_len + 1) in
   String.init len (fun _ -> Char.chr (Random.State.int rng 256))
 
-let rand_ascii max_len =
-  let len = Random.State.int rng (max_len + 1) in
-  String.init len (fun _ -> Char.chr (32 + Random.State.int rng 95))
-
 (* ------------------------------------------------------------------------- *)
 (* 1. Umarshal round-trip & adversarial/fuzzing tests                        *)
 (* ------------------------------------------------------------------------- *)
@@ -99,6 +95,12 @@ let test_umarshal () =
   in
   check_eq ~pp:string_of_bool "umarshal bool true" true (roundtrip_str Umarshal.bool true);
   check_eq ~pp:string_of_bool "umarshal bool false" false (roundtrip_ba Umarshal.bool false);
+  List.iter (fun x ->
+      check ("umarshal int matches int64 for " ^ string_of_int x)
+        (Umarshal.to_string Umarshal.int x
+         = Umarshal.to_string Umarshal.int64 (Int64.of_int x)))
+    [0; 1; -1; 127; 128; -128; -129; 32767; 32768; -32768; -32769;
+     0x7fffffff; 0x80000000; -0x80000000; -0x80000001; max_int; min_int];
   check_eq ~pp:string_of_int "umarshal int min_int" min_int (roundtrip_str Umarshal.int min_int);
   check_eq ~pp:string_of_int "umarshal int max_int" max_int (roundtrip_ba Umarshal.int max_int);
   check_eq ~pp:(function None -> "None" | Some i -> Printf.sprintf "Some %d" i)
@@ -877,8 +879,39 @@ let test_lock_fsync_fpcache () =
     Fpcache.finish ();
     check "Fpcache file exists after finish" (Sys.file_exists cache);
     check "Fpcache .tmp removed after finish" (not (Sys.file_exists (cache ^ ".tmp")));
-    let _ = rand_ascii 8 in
-    ()
+    let known name = not (Fpcache.canPrefetch (Path.fromString name)) in
+    let reopen () = Fpcache.init true false cache in
+    let save name =
+      Fpcache.save (Path.fromString name)
+        (Props.dummy, fp_dummy, Fileinfo.NoStamp, Osx.ressDummy) in
+    reopen ();
+    check "Fpcache is read at the first lookup" (known "x" && not (known "y"));
+    Fpcache.finish ();
+    check "Fpcache forgets its entries after finish" (not (known "x"));
+    reopen ();
+    Fpcache.finish ();
+    check "Fpcache left unread is not read after finish" (not (known "x"));
+    reopen ();
+    check "Fpcache survives a scan without lookups or changes" (known "x");
+    save "y";
+    check "Fpcache keeps the loaded entries while writing" (known "x");
+    Fpcache.finish ();
+    reopen ();
+    save "z";
+    check "Fpcache can be read after a save" (known "y" && not (known "x"));
+    Fpcache.finish ();
+    let data = In_channel.with_open_bin cache In_channel.input_all in
+    let damaged = Bytes.of_string data in
+    let last = Bytes.length damaged - 1 in
+    Bytes.set damaged last (Char.chr (Char.code data.[last] lxor 1));
+    Out_channel.with_open_bin cache (fun oc -> output_bytes oc damaged);
+    reopen ();
+    check "Damaged Fpcache is ignored" (not (known "z"));
+    Fpcache.finish ();
+    Sys.remove cache;
+    reopen ();
+    check "Missing Fpcache is ignored" (not (known "z"));
+    Fpcache.finish ()
   )
 
 (* ------------------------------------------------------------------------- *)
@@ -896,6 +929,17 @@ let test_json () =
   roundtrip "bool false" (Json.Bool false);
   roundtrip "int64 large" (Json.Int 9_007_199_254_740_993L);
   roundtrip "int64 negative" (Json.Int (-42L));
+  List.iter (fun n ->
+      check ("Json encodes " ^ Int64.to_string n)
+        (Json.to_string (Json.Int n) = Int64.to_string n))
+    [ 0L; 9L; 10L; -1L; -10L; Int64.max_int; Int64.min_int;
+      Int64.of_int max_int; Int64.of_int min_int; Int64.succ (Int64.of_int max_int) ];
+  let item i s = Json.Object [ ("i", Json.int i); ("s", Json.String s) ] in
+  List.iter (fun names ->
+      check "Json encodes an array piece by piece"
+        (Json.to_string (Json.Object [ ("a", Json.encoded_array item names) ])
+         = Json.to_string (Json.Object [ ("a", Json.Array (List.mapi item (Array.to_list names))) ])))
+    [ [||]; [| "x" |]; [| "x"; "\"q\"\n"; "" |] ];
   roundtrip "string escapes" (Json.String "line1\nline2\t\"quoted\"\\slash\x01\x1f");
   roundtrip "utf8 string" (Json.String "café 日本語 rocket");
   roundtrip "nested object"
@@ -916,6 +960,12 @@ let test_json () =
   (* Float formatting preserves decimal/finite semantics *)
   let f = Json.of_string "1.5e2" in
   check "Json parses exponent float" (f = Json.Float 150.0);
+  List.iter (fun (value, text) ->
+      check ("Json encodes " ^ text) (Json.to_string (Json.Float value) = text))
+    [ 1700000000., "1700000000.0"; -3., "-3.0"; 0., "0.0"; -0., "-0.0"; 1e15, "1000000000000000.0";
+      0.5, "0.5" ];
+  List.iter (fun x -> roundtrip (string_of_float x) (Json.Float x))
+    [ 1700000000.1234567; 999999999999999.; 1e300; -1.5e-7 ];
   check "Json encodes NaN as null" (Json.to_string (Json.Float Float.nan) = "null");
 
   (* Strict rejection of malformed inputs *)
@@ -1068,6 +1118,85 @@ let test_paired_reads () =
       (good = Some (Fingerprint.of_blake3 (Blake3.string contents)) && missing = None);
     Unix.unlink file)
 
+(* Checking a file through the handle that was hashed *)
+let test_observed_hash () =
+  with_temp_dir "unison_observed" (fun dir ->
+    let root = Fspath.canonize (Some dir) in
+    let file name = Filename.concat dir name in
+    let old = 1700000000. in
+    let write ?(time = old) name text =
+      Out_channel.with_open_bin (file name) (fun oc -> output_string oc text);
+      if time > 0. then Unix.utimes (file name) time time in
+    let path = Path.fromString "a" in
+    let info ?(path = path) () = Fileinfo.get true root path in
+    let length i = Uutil.Filesize.toInt64 (Props.length i.Fileinfo.desc) in
+    let read i = Fingerprint.observed_file ~length:(length i) root path in
+    let safe i (fp, observed) =
+      let i', full =
+        Os.safeFingerprint ?observed root path i
+          (Some (Os.fullfingerprint_of_data fp root path `FILE)) in
+      (i', full) in
+    let current () = Os.fingerprint root path `FILE in
+    let is_current label (i, fp) =
+      let now = info () in
+      check label
+        (Os.fullfingerprintEqual fp (current ()) && length i = length now
+         && i.Fileinfo.inode = now.Fileinfo.inode) in
+
+    List.iter (fun (label, n) ->
+      write "a" (String.init n (fun k -> Char.chr (k land 255)));
+      let i = info () in
+      let fp, _ = read i in
+      check ("reading exactly " ^ label)
+        (Fingerprint.equal fp (Fingerprint.file root path)))
+      ["0 bytes", 0; "1 byte", 1; "64 KiB", 65536; "64 KiB + 1", 65537;
+       "4 MiB", 4194304; "4 MiB + 1", 4194305; "8 MiB", 8388608];
+
+    write "a" "before";
+    let i = info () in
+    let fp, observed = read i in
+    check "only Windows observes the open file" ((observed <> None) = Sys.win32);
+    Option.iter (fun (o : Fingerprint.observed) ->
+      let st = System.lstat (file "a") in
+      check "the open file reports the metadata of its path"
+        ((o.stats.st_kind, o.stats.st_size, o.stats.st_ino, o.stats.st_perm,
+          o.stats.st_mtime, o.stats.st_ctime)
+         = (st.st_kind, st.st_size, st.st_ino, st.st_perm, st.st_mtime,
+            st.st_ctime));
+      (* A result that needs no second look works after the path is gone *)
+      Unix.rename (file "a") (file "moved");
+      let i', data, _ = Fileinfo.unchanged ~observed:o root path i in
+      check "an unchanged open file needs no path lookup"
+        (data && i'.Fileinfo.inode = i.Fileinfo.inode);
+      let _, data, _ = Fileinfo.unchanged ~observed:{o with since = old +. 1.} root path i in
+      check "a very recent change needs a path lookup" (not data);
+      Unix.rename (file "moved") (file "a");
+      write "b" "BEFORE";
+      let b = info ~path:(Path.fromString "b") () in
+      let swapped, _, _ = Fileinfo.unchanged ~observed:o root (Path.fromString "b") b in
+      check "the metadata of another file is not used"
+        (swapped.Fileinfo.inode = b.Fileinfo.inode)) observed;
+    is_current "an unchanged file keeps its digest" (safe i (fp, observed));
+
+    (* Changes between the listing and the read *)
+    let i = info () in
+    write "a" "before and more";
+    is_current "a file that grew is hashed again" (safe i (read i));
+    let i = info () in
+    write "a" "short";
+    is_current "a file that shrank is hashed again" (safe i (read i));
+    let i = info () in
+    write ~time:(old +. 10.) "a" "SHORT";
+    is_current "a file with a new time is hashed again" (safe i (read i));
+    let i = info () in
+    write ~time:(old +. 10.) "new" "sHoRt";
+    Sys.remove (file "a");
+    Unix.rename (file "new") (file "a");
+    is_current "a replaced file is described as it is now" (safe i (read i));
+    write ~time:0. "a" "fresh";
+    let i = info () in
+    is_current "a file written just now is checked twice" (safe i (read i)))
+
 let test_parallel_hash () =
   with_temp_dir "unison_hash_pool" (fun dir ->
     let root = Fspath.canonize (Some dir) in
@@ -1086,8 +1215,9 @@ let test_parallel_hash () =
       let missing = Fingerprint.submit pool root (Path.fromString "missing") in
       let reads = Array.init 15 (fun _ -> Fingerprint.submit pool root path) in
       check_raises "worker read failure reaches the caller as a file error"
-        (function Util.Transient s -> Util.findsubstring "missing" s <> None | _ -> false) missing;
-      let digests = Array.map (fun read -> read ()) reads in
+        (function Util.Transient s -> Util.findsubstring "missing" s <> None | _ -> false)
+        (fun () -> fst (missing ()));
+      let digests = Array.map (fun read -> fst (read ())) reads in
       check "workers return the serial digest after a read failure"
         (Array.for_all (Fingerprint.equal original) digests);
       let stale = Os.fullfingerprint_of_data digests.(0) root path info.typ in
@@ -1506,6 +1636,168 @@ let test_storage_errors () =
       [-39; -112]
   end
 
+(* Runs in a child process, because the archive directory is fixed at
+   startup and must not be the user's. *)
+let archive_updates_child dir =
+  let root side =
+    let path = Filename.concat dir side in
+    Unix.mkdir path 0o700;
+    path
+  in
+  let left = root "left" in
+  let right = root "right" in
+  let write_len name len =
+    Out_channel.with_open_bin (Filename.concat dir name)
+      (fun oc -> output_string oc (String.make len 'x')) in
+  write_len "five" 5;
+  write_len "nine" 9;
+  Trace.messageDisplayer := (fun _ -> ());
+  Util.warnPrinter := Some (fun _ -> ());
+  Uicommon.Session.open_roots ~prefs:["batch = true"; "log = false"] left right;
+  let base = Fspath.canonize (Some dir) in
+  (* Without unsynchronized properties, which [updateArchive] removes *)
+  let desc n =
+    Props.strip (Fileinfo.get true base (Path.fromString n)).Fileinfo.desc in
+  let five = desc "five" and nine = desc "nine" and dir_desc = desc "left" in
+  let name = Name.fromString and ress = Osx.ressDummy in
+  let stamp = Fileinfo.RescanStamp in
+  let fp s =
+    Os.fullfingerprint_of_data (Fingerprint.of_blake3 (Blake3.string s))
+      base Path.empty `FILE in
+  let file d s = Common.File (d, Common.ContentsUpdated (fp s, stamp, ress)) in
+  let folder d = Common.Dir (d, [], Common.PropsSame, false) in
+  let link target = Common.Symlink {Os.target; directory = None} in
+  let names l =
+    List.fold_left (fun m (n, a) -> Update.NameMap.add (name n) a m)
+      Update.NameMap.empty l in
+  let old d s = Update.ArchiveFile (d, fp s, stamp, ress) in
+  let seed =
+    Update.ArchiveDir (dir_desc, names [
+      "File", old five "1"; "gone", old five "2";
+      "Folder", Update.ArchiveDir (dir_desc, names [
+        "a", old five "3"; "b", old nine "4";
+        "link", Update.ArchiveSymlink {Os.target = "t"; directory = None}])]) in
+  Fun.protect ~finally:Uicommon.Session.close_session (fun () ->
+    ignore (Uicommon.Session.scan ~displayWaitMessage:ignore ());
+    let roots = List.map snd (Globals.rootsInCanonicalOrder ()) in
+    let local = List.hd roots in
+    let reset () =
+      List.iter (fun r ->
+        Update.replaceArchiveLocal r (Path.forceLocal Path.empty) seed) roots in
+    let result () =
+      Umarshal.to_string Update.marchive (Update.getSubArchiveLocal Path.empty) in
+    let stashed = ref [] in
+    Update.setStasherFun (fun fspath path ->
+      if fspath = local then stashed := Path.toString path :: !stashed);
+    (* One path at a time, through the functions a sync uses *)
+    let reference tree =
+      reset ();
+      Tree.iteri tree Path.empty Path.child (fun path uc ->
+        let path = Path.forceLocal path in
+        Update.replaceArchiveLocal local path
+          (Update.updateArchive local path (Common.Updates (uc, Common.New))));
+      result () in
+    let walked tree =
+      reset ();
+      stashed := [];
+      Update.markEqual (Tree.map (fun n -> (n, n)) (fun uc -> (uc, uc)) tree);
+      result () in
+    let same label tree = check label (walked tree = reference tree) in
+    let leaf uc = Tree.Leaf uc in
+    let node ?uc l = Tree.Node (List.map (fun (n, t) -> (name n, t)) l, uc) in
+
+    same "markEqual updates, adds and removes"
+      (node ["File", leaf (file nine "5"); "gone", leaf Common.Absent;
+             "Folder", node ~uc:(folder dir_desc)
+               ["a", leaf (Common.File (nine, Common.ContentsSame));
+                "new", leaf (link "u")];
+             "new", node ["deep", node ["x", leaf (file five "6")]]]);
+    same "markEqual removes the last file of a folder"
+      (node ["Folder", node ["a", leaf Common.Absent; "b", leaf Common.Absent;
+                             "link", leaf Common.Absent]]);
+    same "markEqual does not create a folder for a missing file"
+      (node ["none", node ["x", leaf Common.Absent]]);
+    same "markEqual replaces a file by a folder"
+      (node ["File", node ~uc:(folder dir_desc) ["x", leaf (file five "7")]]);
+    same "markEqual on the root itself" (leaf (file five "8"));
+    ignore (walked (node ["Folder", node ["a", leaf (file five "9")];
+                          "File", leaf (file five "9")]));
+    check "markEqual offers each path for backup in order"
+      (List.rev !stashed = ["Folder/a"; "File"]);
+    if (Case.ops ())#mode <> Case.Sensitive
+       && Name.compare (name "FILE") (name "File") = 0 then begin
+      let tree = node ["FOLDER", node ["A", leaf (file nine "10")]] in
+      same "markEqual ignores letter case" tree;
+      ignore (walked tree);
+      check "markEqual keeps the archived spelling" (!stashed = ["Folder/a"])
+    end;
+
+    (* No folder lists two spellings of one name. A scan rejects those. *)
+    let random = Random.State.make [|2026|] in
+    let pick a = a.(Random.State.int random (Array.length a)) in
+    let rec tree depth =
+      let uc () = pick [|file five "11"; file nine "12"; Common.Absent;
+                         link "v"; folder dir_desc|] in
+      if depth = 0 || Random.State.int random 3 = 0 then leaf (uc ())
+      else
+        node ?uc:(if Random.State.int random 3 = 0 then Some (uc ()) else None)
+          (List.init (1 + Random.State.int random 4) (fun _ ->
+             (pick [|"File"; "gone"; "Folder"; "a"; "b"; "link"; "n"|],
+              tree (depth - 1)))) in
+    let wrong = ref 0 in
+    for _ = 1 to 2000 do
+      let t = tree 4 in
+      if walked t <> reference t then incr wrong
+    done;
+    check_eq ~pp:string_of_int "markEqual matches single-path updates" 0 !wrong;
+
+    reset ();
+    let size label expected (items, bytes) =
+      check_eq ~pp:(fun (i, b) -> Printf.sprintf "%d items, %d bytes" i b)
+        ("size of " ^ label) expected (items, Uutil.Filesize.toInt bytes) in
+    let path = Path.fromString in
+    let update uc prev = Update.updateSize (path "Folder/a") (Common.Updates (uc, prev)) in
+    let prev = Common.PrevFile (five, fp "3", stamp, ress) in
+    size "a changed file" (1, 9) (update (file nine "x") prev);
+    size "changed properties" (1, 5) (update (Common.File (five, Common.ContentsSame)) prev);
+    size "a deletion" (0, 0) (update Common.Absent prev);
+    size "a link" (1, 0) (update (link "w") prev);
+    size "an unchanged folder" (4, 14) (Update.updateSize (path "Folder") Common.NoUpdates);
+    size "a folder with one change" (4, 18)
+      (Update.updateSize (path "Folder")
+         (Common.Updates (Common.Dir (dir_desc,
+            [name "a", Common.Updates (file nine "x", prev)], Common.PropsSame, false),
+            Common.PrevDir dir_desc)));
+    List.iter (fun (p, prev) ->
+      check ("previous size of " ^ p)
+        (Update.previousSize (path p) prev
+         = Update.updateSize (path p) Common.NoUpdates))
+      ["Folder/a", prev; "Folder", Common.PrevDir dir_desc;
+       "Folder/link", Common.PrevSymlink; "missing", Common.New])
+
+let test_archive_updates () =
+  Printf.printf "Testing archive updates...\n%!";
+  with_temp_dir "unison_archive" (fun dir ->
+    let home = Filename.concat dir "home" in
+    Unix.mkdir home 0o700;
+    let env =
+      Array.append [|"UNISON=" ^ home|]
+        (Array.of_list (List.filter
+           (fun v -> not (String.starts_with ~prefix:"UNISON=" v))
+           (Array.to_list (Unix.environment ())))) in
+    let pid =
+      Unix.create_process_env Sys.executable_name
+        [|Sys.executable_name; "archive-updates"; dir|] env
+        Unix.stdin Unix.stdout Unix.stderr in
+    check "archive updates" (snd (Unix.waitpid [] pid) = Unix.WEXITED 0))
+
+let () =
+  if Array.length Sys.argv = 3 && Sys.argv.(1) = "archive-updates" then begin
+    archive_updates_child Sys.argv.(2);
+    Printf.printf "  %d archive checks passed, %d failed\n%!" !passed !failed;
+    exit (if !failed > 0 then 1 else 0)
+  end
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -1518,9 +1810,11 @@ let () =
   test_context_and_domains ();
   test_paired_reads ();
   test_parallel_hash ();
+  test_observed_hash ();
   test_set_times_perm ();
   test_list_directory ();
   test_directory_stats ();
   test_storage_errors ();
+  test_archive_updates ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

@@ -61,6 +61,37 @@ int main() {
         check("BMP \\uXXXX decoded to UTF-8", accented.asString() == "\xC3\xA9");
     }
 
+    // Objects keep insertion order, compare without it and keep the last duplicate
+    {
+        Object o{{"b", 1}, {"a", 2}};
+        check("object order kept", stringify(Value(o)) == "{\"b\":1,\"a\":2}");
+        check("object equality ignores order", parse("{\"a\":2,\"b\":1}") == Value(o));
+        check("object equality checks members", parse("{\"a\":2,\"c\":1}") != Value(o));
+        Value dup = parse("{\"a\":1,\"b\":2,\"a\":3}");
+        check("last duplicate member wins", dup.asObject().size() == 2 && dup.get("a")->asInt() == 3);
+        check("missing member", dup.get("c") == nullptr);
+        Value moved = parse("[\"plain text\",\"esc\\taped \\\\ end\"]");
+        auto& items = std::get<Array>(moved.data);
+        check("strings with and without escapes", items[1].asString() == "esc\taped \\ end");
+        check("take string", items[0].takeString() == "plain text" && items[0].asString().empty());
+        check("unterminated string offset", [] {
+            try { (void)parse("\"abc"); } catch (const ParseError&) { return true; }
+            return false;
+        }());
+    }
+
+    // Whole numbers take a faster path with the same results
+    {
+        Value t = parse("1700000000.0");
+        check("whole float stays a double", t.isDouble() && t.asDouble() == 1700000000.0);
+        check("negative whole float", parse("-3.0").asDouble() == -3.0);
+        check("negative zero keeps its sign", std::signbit(parse("-0.0").asDouble()));
+        check("large whole float", parse("123456789012345678901234567890.0").asDouble() == 123456789012345678901234567890.0);
+        check("above 2^53", parse("9007199254740993.0").asDouble() == std::strtod("9007199254740993.0", nullptr));
+        check("smallest int64", parse("-9223372036854775808").asInt64() == INT64_MIN);
+        check("int64 overflow becomes double", parse("9223372036854775808").isDouble());
+    }
+
     // Float formatting & parsing
     {
         Value f = parse("1.5e2");
