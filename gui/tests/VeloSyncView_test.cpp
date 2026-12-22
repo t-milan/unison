@@ -151,7 +151,6 @@ int main(int argc, char** argv) {
             std::snprintf(path, sizeof(path), "folder-%04d/file-%05d.txt", i / 100, i);
             it.path = path;
         }
-        it.displayPath      = it.path;
         it.kind             = "different";
         it.direction        = (i == 0) ? "conflict" : ((i % 2 == 0) ? "left_to_right" : "right_to_left");
         it.defaultDirection = it.direction;

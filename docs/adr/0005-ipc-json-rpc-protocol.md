@@ -40,10 +40,10 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
    {"event": "transfer_progress", "data": { ... }}
    ```
 
-### Protocol Version 1 Surface
+### Protocol Version 2 Surface
 
 **Startup event**:
-- `ready`: `{protocol_version: 1, unison_version, unison_dir}`
+- `ready`: `{protocol_version: 2, unison_version, unison_dir}`
 
 **Methods**:
 - `ping` → `{protocol_version, unison_version, unison_dir, state}`
@@ -67,7 +67,7 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 **Events**:
 - `ready`, `status`, `warning`, `scan_progress`, `transfer_progress`, `item_done`, `prompt`
 
-`scan_progress` retains the relative `path` string. Three optional fields extend version 1. A path-only sender remains supported.
+`scan_progress` retains the relative `path` string. Three optional fields extended version 1. A path-only sender remains supported.
 
 | Field | Meaning |
 |---|---|
@@ -78,6 +78,30 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 Phase boundaries are sent even for quick scans. Intermediate path reports use the scanner's existing roughly 50 ms throttle. The event provides no denominator or promise of regular updates while a filesystem call blocks. The desktop measures elapsed time locally and prefers these events over generic scan status text.
 
 `transfer_progress` continues to describe one active session. The desktop weights its `percent` by planned bytes plus one unit per active action to estimate overall progress across retained pairs. This gives zero-byte actions weight. The path, action and byte counters, rate and ETA refer to the current pair. Only the final `sync` response reports the outcome.
+
+### Items
+
+`scan`, `set_direction` and `ignore` return `items`, one object per difference. Since version 2 an item and its `root1` and `root2` objects leave out every member whose value is null, false, zero, an empty string or an empty array. A client must read a missing member as that empty value, with these exceptions:
+
+| Missing member | Meaning |
+|---|---|
+| `path2` | Same as `path` |
+| `kind` | `different` |
+| `default_direction` | Same as `direction` |
+
+`index`, `path`, `direction` and `file_type` are always present. So are `type` and `status` in `root1` and `root2`. Both are missing when `kind` is `problem`.
+
+```json
+{"index":0,"path":"a.txt","direction":"left_to_right","size_bytes":2000,"file_type":"file",
+ "root1":{"type":"file","status":"modified","size_bytes":2000,"item_count":1,"mtime":1797899235.0,"attributes":"read-write"},
+ "root2":{"type":"file","status":"unchanged","size_bytes":1000,"item_count":1,"mtime":1700000000.0,"attributes":"read-write"}}
+```
+
+Version 2 also removed `display_path`, `root1_short` and `root2_short`, which no client used, and replaced `details` with `attributes`. The old text repeated the time and size, which the client can format when needed. `attributes` holds only permissions and other synchronized properties. The other methods, events and result members did not change.
+
+The desktop still reads version 1 items, so benchmarks can run it with older engines. Only the tooltip attributes are missing. A version 1 desktop must not be used with a version 2 engine.
+
+Version 1 spent about 810 bytes on each changed file. [Smaller items and faster encoding and parsing](../BENCHMARKING.md#smaller-comparison-results) removed about three quarters of the time spent on them. A binary format was not needed for this. It would have made logs and test clients harder to read.
 
 ## Consequences
 

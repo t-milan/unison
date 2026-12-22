@@ -1878,8 +1878,15 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
     if (!item.problem.empty()) tip << "\nError: " << item.problem;
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
     if (!item.syncError.empty()) tip << "\nSync failed: " << item.syncError;
-    if (item.root1 && !item.root1->details.empty()) tip << "\nLeft: " << item.root1->status << " — " << item.root1->details;
-    if (item.root2 && !item.root2->details.empty()) tip << "\nRight: " << item.root2->status << " — " << item.root2->details;
+    auto describeSide = [&](const char* side, const std::optional<ReplicaState>& rs) {
+        if (!rs) return;
+        tip << "\n" << side << ": " << rs->status;
+        if (rs->type == "absent") return;
+        tip << " — modified on " << formatTimestamp(rs->mtime) << ", " << formatBytes(rs->sizeBytes);
+        if (!rs->attributes.empty()) tip << ", " << rs->attributes;
+    };
+    describeSide("Left", item.root1);
+    describeSide("Right", item.root2);
     row.tooltip = tip.str();
     return row;
 }

@@ -214,6 +214,16 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Compact comparison results · December 22, 2026
+
+[Protocol version 2](adr/0005-ipc-json-rpc-protocol.md#items) changed the item format and both JSON codecs.
+
+- `dune runtest --force` passed, including 444 unit and 332 IPC checks. New checks cover members left out of items, index 0, integer and whole-number encoding, and arrays encoded one element at a time.
+- All five CTest suites passed: 31 JSON, 110 presenter, 47 view and 24 live engine checks, and the large review. The bundled engine matched the Dune build.
+- `bench_compare.py` checked every row's path, order, selection and direction for 10,000 real and 100,000 generated changes. It also ran the new client with the previous engine.
+- `paired_compare.py --expect serial` and `bench_updates.py` passed with the new format.
+- Not run: a real 100,000-file tree, the hard drives, and the new tooltip in the actual window.
+
 ## Benchmark harness · December 22, 2026
 
 Checks of the [quick preset and new verdict rule](BENCHMARKING.md#quick-check) and [generated data](BENCHMARKING.md#generated-data) on NVMe, not elevated. The only engine source change exports two result functions for the benchmarks.

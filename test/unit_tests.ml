@@ -869,6 +869,17 @@ let test_json () =
   roundtrip "bool false" (Json.Bool false);
   roundtrip "int64 large" (Json.Int 9_007_199_254_740_993L);
   roundtrip "int64 negative" (Json.Int (-42L));
+  List.iter (fun n ->
+      check ("Json encodes " ^ Int64.to_string n)
+        (Json.to_string (Json.Int n) = Int64.to_string n))
+    [ 0L; 9L; 10L; -1L; -10L; Int64.max_int; Int64.min_int;
+      Int64.of_int max_int; Int64.of_int min_int; Int64.succ (Int64.of_int max_int) ];
+  let item i s = Json.Object [ ("i", Json.int i); ("s", Json.String s) ] in
+  List.iter (fun names ->
+      check "Json encodes an array piece by piece"
+        (Json.to_string (Json.Object [ ("a", Json.encoded_array item names) ])
+         = Json.to_string (Json.Object [ ("a", Json.Array (List.mapi item (Array.to_list names))) ])))
+    [ [||]; [| "x" |]; [| "x"; "\"q\"\n"; "" |] ];
   roundtrip "string escapes" (Json.String "line1\nline2\t\"quoted\"\\slash\x01\x1f");
   roundtrip "utf8 string" (Json.String "café 日本語 rocket");
   roundtrip "nested object"
@@ -889,6 +900,12 @@ let test_json () =
   (* Float formatting preserves decimal/finite semantics *)
   let f = Json.of_string "1.5e2" in
   check "Json parses exponent float" (f = Json.Float 150.0);
+  List.iter (fun (value, text) ->
+      check ("Json encodes " ^ text) (Json.to_string (Json.Float value) = text))
+    [ 1700000000., "1700000000.0"; -3., "-3.0"; 0., "0.0"; -0., "-0.0"; 1e15, "1000000000000000.0";
+      0.5, "0.5" ];
+  List.iter (fun x -> roundtrip (string_of_float x) (Json.Float x))
+    [ 1700000000.1234567; 999999999999999.; 1e300; -1.5e-7 ];
   check "Json encodes NaN as null" (Json.to_string (Json.Float Float.nan) = "null");
 
   (* Strict rejection of malformed inputs *)

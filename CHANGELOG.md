@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- Comparisons with many differences appear sooner and use less memory. With 10,000 changed files per side on an NVMe drive, Compare took [403 ms instead of 691 ms](docs/BENCHMARKING.md#smaller-comparison-results). The row tooltip now shows dates and sizes in the same style as the list. The desktop and engine must come from the same build.
 - The desktop shows the last update after five quiet seconds during Compare or Sync. Large requests to a busy Windows engine no longer block the window while waiting for pipe space. [Cancel](docs/USER_GUIDE.md#follow-progress) can restart a stuck comparison. Sync checks for cancellation before transfers, during large file rechecks and again before deletions.
 - On Windows, folder listings and checks of folder identity and case sensitivity time out after 30 seconds without progress. The engine discards incomplete listings and stops the job. If drive detection takes more than a second, Compare reads files one at a time.
 - Windows also tries to interrupt stalled file reads, copies, metadata changes and disk flushes. A storage timeout stops the job so pending deletions stay pending.

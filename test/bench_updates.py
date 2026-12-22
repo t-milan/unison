@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 import time
 from threading import Timer
 
+from bench_compare import copy_program
+
 
 def require(condition, reason):
     if not condition:
@@ -95,7 +97,7 @@ def run_sample(engine, left, right, contents, mtime, workload, profiles):
                 require(scan["found_archives"] and not scan["aborted"] and
                         len(items) == len(contents) and
                         {i["path"] for i in items} == expected and
-                        all(i["direction"] == "left_to_right" and not i["is_deletion"]
+                        all(i["direction"] == "left_to_right" and not i.get("is_deletion")
                             for i in items), "Unexpected transfer plan")
                 start = time.perf_counter()
                 result = call("sync")
@@ -149,7 +151,10 @@ def main():
              for i in range(args.files)]
     stamp = int(time.time()) - 86400
     with TemporaryDirectory(dir=args.pair[0].absolute(), prefix="velo-src-") as src, \
-         TemporaryDirectory(dir=args.pair[1].absolute(), prefix="velo-dst-") as dst:
+         TemporaryDirectory(dir=args.pair[1].absolute(), prefix="velo-dst-") as dst, \
+         TemporaryDirectory(prefix="velo-programs-") as programs:
+        engines = {rev: copy_program(path, Path(programs) / str(i))
+                   for i, (rev, path) in enumerate(engines.items())}
         left, right = Path(src), Path(dst)
         if args.workload == "updates":
             for name in names:

@@ -321,7 +321,7 @@ struct ReplicaState {
     int64_t sizeBytes = 0;
     int itemCount     = 0;
     double mtime      = 0.0;
-    std::string details;
+    std::string attributes; // permissions and other synchronized properties
     std::vector<std::string> errors;
     std::vector<DirChild> children;
     int childrenTruncated = 0;
@@ -331,8 +331,6 @@ struct ReconItem {
     int index     = 0;
     int pairIndex = 0;
     std::string path;
-    std::string path2;
-    std::string displayPath;
     std::string kind;             // "different" or "problem"
     std::string problem;
     std::string direction;        // "left_to_right", "right_to_left", "merge", "conflict", "error"
@@ -344,8 +342,6 @@ struct ReconItem {
     bool partial    = false;
     int64_t sizeBytes = 0;
     std::string fileType;
-    std::string root1Short;
-    std::string root2Short;
     std::optional<ReplicaState> root1;
     std::optional<ReplicaState> root2;
 

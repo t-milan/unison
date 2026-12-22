@@ -78,7 +78,7 @@ private:
     static unsigned long __stdcall winWriterEntry(void* param);
     void writerLoop();
 #endif
-    bool handleLine(const std::string& line);
+    bool handleLine(std::string_view line);
     void dispatchEvent(const std::string& name, const json::Value& data);
     void closeHandles();
 

@@ -347,8 +347,8 @@ let () =
       check "ready event received"
         (Json.member "event" ready = Some (Json.String "ready"));
       let ready_data = Option.value ~default:Json.Null (Json.member "data" ready) in
-      check "ready protocol_version=1"
-        (Json.member "protocol_version" ready_data = Some (Json.int 1));
+      check "ready protocol_version=2"
+        (Json.member "protocol_version" ready_data = Some (Json.int 2));
 
       (* 2. Ping *)
       let ping =
@@ -514,6 +514,14 @@ let () =
       check "conflict.txt detected as conflict"
         (Json.member "is_conflict" conflict_item = Some (Json.Bool true));
       let r1_obj = Option.value ~default:Json.Null (Json.member "root1" conflict_item) in
+      check "item leaves out members without information"
+        (List.for_all (fun key -> Json.member key conflict_item = None)
+           ["path2"; "kind"; "problem"; "default_direction"; "is_deletion"; "forced"; "partial"]
+         && Json.member "errors" r1_obj = None && Json.member "moved_path" r1_obj = None);
+      check "first item keeps index 0"
+        (Json.member "index" (List.hd items1) = Some (Json.int 0));
+      check "root1 includes attributes"
+        (match Json.member "attributes" r1_obj with Some (Json.String s) -> s <> "" | _ -> false);
       check "root1 includes numeric mtime"
         (match Json.member "mtime" r1_obj with Some (Json.Float f) -> f > 0.0 | _ -> false);
 
@@ -628,7 +636,8 @@ let () =
         (Json.member "direction" updated_conflict
          = Some (Json.String "left_to_right"));
       check "conflict.txt marked forced=true"
-        (Json.member "forced" updated_conflict = Some (Json.Bool true));
+        (Json.member "forced" updated_conflict = Some (Json.Bool true)
+         && Json.member "default_direction" updated_conflict = Some (Json.String "conflict"));
 
       (* 7. Permanently ignore skip_me.tmp *)
       let skip_idx = Option.get (find_idx "skip_me.tmp" items2) in

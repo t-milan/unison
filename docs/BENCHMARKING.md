@@ -253,6 +253,18 @@ With several builds, the harness ends by comparing `compare_ms` of each one
 with the first, using the [same test](#comparing) as the OCaml harness.
 The last column shows the median I/O calls for both builds.
 
+The harness copies every client and engine to its own temporary folder first.
+The same engine took 134 ms for a small Sync when run from `_build` and 117 ms
+from a temporary folder. The cause is not known. `bench_updates.py` does the
+same. Comparisons made before December 22, 2026 with executables in different
+folders can contain this difference.
+
+After files are rewritten, each build first runs a repetition 0 with `cache`
+set to `unhashed`. It hashes the changed files and caches the result, so it is
+much slower than the repetitions that follow. Verdicts leave it out. Older
+records counted it as repetition 1, which explains their wide ranges for
+`all-changed`.
+
 Client builds before December 22, 2026 checked for the result only on 15.6 ms
 timer ticks. With the same engine they reported 158 instead of 142 ms for an
 unchanged comparison of 5,000 files. Use one current client for all engines.
@@ -323,14 +335,15 @@ the 100,000 entries. Use `--compare` on two result files.
 | `archive-write`, `archive-read` | Encoding and decoding one archive in memory, without its file, checksum or headers. |
 | `fpcache-write`, `fpcache-read` | Saving and loading one fingerprint cache file. |
 | `reconcile-changed` | Every file changed on one side. |
-| `json-build`, `json-encode` | Building the differences and turning them into text. |
+| `json-build`, `json-encode` | Building the differences and turning them into text. Engines since protocol version 2 do nearly all of it in `json-build`, so compare the sum. |
 
 `--client-only` times the C++ client. `bench.exe` takes the engine's place
 and answers Compare at once with the same generated changes, encoded by the
 production code. The time covers the pipe, parsing and the presenter. Use one
 `bench.exe` for every client.
 
-On December 22, 2026 the results were close to the [stages measured on a real
+On December 22, 2026, before the [smaller item format](#smaller-comparison-results),
+the results were close to the [stages measured on a real
 tree](#where-compare-spends-its-time) with an older engine. Milliseconds at
 100,000 files:
 
@@ -485,6 +498,43 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Smaller comparison results
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+[Protocol version 2](adr/0005-ipc-json-rpc-protocol.md#items) leaves empty and
+repeated members out of each item. The engine encodes items one at a time and
+no longer formats a tooltip for every file. The client parses objects into flat
+lists and moves strings instead of copying them.
+
+[Generated data](#generated-data), 100,000 changed files, medians:
+
+| Stage | Before | After | Samples |
+|---|---:|---:|---:|
+| Engine, build and encode | 2,050 ms | 432 ms | 6 each |
+| Client, pipe to first page | 1,938 ms | 603 ms | 5 each |
+| Client peak working set | 754 MiB | 287 MiB | 5 each |
+| Stand-in engine peak working set | 568 MiB | 219 MiB | 5 each |
+
+The other engine stages stayed within noise. Labels `v1`, `v2` and `v3` in the
+[engine](bench/2026-12-22-json-engine.jsonl) and
+[client](bench/2026-12-22-json-client.jsonl) records are the old code, the
+smaller format, and the smaller format with items encoded one at a time.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-json-real.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Every file changed | 691 ms | 403 ms | −42% |
+| 1% changed | 221 ms | 201 ms | noise |
+| Unchanged | 230 ms | 222 ms | noise |
+| First comparison | 1,896 ms | 1,867 ms | −2% |
+
+`after-copy` is the same new engine from another file. It agreed with `after`
+on every phase except the first comparison, where its −2% was within noise.
+Individual file updates took as long as before: Sync of 51 files 119 against
+116–118 ms, and of 500 files 1,106 ms with both engines.
 
 ### First comparison with official BLAKE3
 

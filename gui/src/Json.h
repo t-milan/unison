@@ -2,12 +2,15 @@
 
 // Minimal, strict, zero-dependency RFC 8259 JSON codec for Unison IPC.
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,7 +22,29 @@ namespace unison::json {
 
 struct Value;
 using Array  = std::vector<Value>;
-using Object = std::map<std::string, Value>;
+
+// Members in insertion order. Protocol objects have at most a few dozen, so
+// scanning a flat list is faster than building and searching a tree.
+class Object {
+public:
+    using Entry = std::pair<std::string, Value>;
+
+    Object() = default;
+    Object(std::initializer_list<Entry> init);
+
+    Value& operator[](std::string_view key);
+    Value* find(std::string_view key);
+    const Value* find(std::string_view key) const;
+    void insert_or_assign(std::string key, Value value);
+
+    size_t size() const { return entries_.size(); }
+    auto begin() const { return entries_.begin(); }
+    auto end() const { return entries_.end(); }
+    bool operator==(const Object& o) const; // ignores order
+
+private:
+    std::vector<Entry> entries_;
+};
 
 struct ParseError : public std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -76,23 +101,57 @@ struct Value {
         return isObject() ? std::get<Object>(data) : kEmpty;
     }
 
-    const Value* get(const std::string& key) const {
-        if (!isObject()) return nullptr;
-        const auto& obj = std::get<Object>(data);
-        auto it         = obj.find(key);
-        return it == obj.end() ? nullptr : &it->second;
+    // Move the string out, leaving an empty one. Empty for other types.
+    std::string takeString() { return isString() ? std::move(std::get<std::string>(data)) : std::string(); }
+
+    const Value* get(std::string_view key) const {
+        const auto* obj = std::get_if<Object>(&data);
+        return obj ? obj->find(key) : nullptr;
     }
 
-    Value* get(const std::string& key) {
-        if (!isObject()) return nullptr;
-        auto& obj = std::get<Object>(data);
-        auto it   = obj.find(key);
-        return it == obj.end() ? nullptr : &it->second;
+    Value* get(std::string_view key) {
+        auto* obj = std::get_if<Object>(&data);
+        return obj ? obj->find(key) : nullptr;
     }
 
     bool operator==(const Value& o) const { return data == o.data; }
     bool operator!=(const Value& o) const { return !(*this == o); }
 };
+
+inline Object::Object(std::initializer_list<Entry> init) {
+    for (const auto& [key, value] : init) insert_or_assign(key, value);
+}
+
+inline const Value* Object::find(std::string_view key) const {
+    for (const auto& entry : entries_)
+        if (entry.first == key) return &entry.second;
+    return nullptr;
+}
+
+inline Value* Object::find(std::string_view key) {
+    return const_cast<Value*>(static_cast<const Object*>(this)->find(key));
+}
+
+inline Value& Object::operator[](std::string_view key) {
+    if (auto* value = find(key)) return *value;
+    return entries_.emplace_back(std::string(key), Value()).second;
+}
+
+inline void Object::insert_or_assign(std::string key, Value value) {
+    if (auto* old = find(key)) {
+        *old = std::move(value);
+        return;
+    }
+    if (entries_.empty()) entries_.reserve(8);
+    entries_.emplace_back(std::move(key), std::move(value));
+}
+
+inline bool Object::operator==(const Object& o) const {
+    return size() == o.size() && std::all_of(begin(), end(), [&](const Entry& entry) {
+        const auto* other = o.find(entry.first);
+        return other && *other == entry.second;
+    });
+}
 
 namespace detail {
 
@@ -244,6 +303,12 @@ private:
         if (next() != '"') fail("expected '\"'");
         std::string out;
         while (true) {
+            // Copy everything up to the next character that needs attention.
+            const size_t start = pos_;
+            while (pos_ < src_.size() && static_cast<unsigned char>(src_[pos_]) >= 0x20 &&
+                   src_[pos_] != '"' && src_[pos_] != '\\')
+                ++pos_;
+            out.append(src_.data() + start, pos_ - start);
             unsigned char c = static_cast<unsigned char>(next());
             if (c == '"') return out;
             if (c < 0x20) fail("unescaped control character in string");
@@ -278,8 +343,6 @@ private:
                 }
                 default: fail("invalid escape sequence");
                 }
-            } else {
-                out.push_back(static_cast<char>(c));
             }
         }
     }
@@ -310,15 +373,20 @@ private:
             if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') fail("expected digit in exponent");
             while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
         }
-        std::string raw(src_.substr(start, pos_ - start));
-        if (!isFloat) {
-            char* end = nullptr;
-            errno     = 0;
-            long long v = std::strtoll(raw.c_str(), &end, 10);
-            if (errno == 0 && end == raw.c_str() + raw.size()) {
-                return Value(static_cast<int64_t>(v));
+        // Whole numbers up to 2^53, including file times such as 1700000000.0,
+        // convert exactly without the slow general parser.
+        std::string_view digits = src_.substr(start, pos_ - start);
+        const bool whole        = isFloat && digits.size() > 2 && digits.substr(digits.size() - 2) == ".0";
+        if (whole) digits.remove_suffix(2);
+        if (!isFloat || whole) {
+            int64_t v = 0;
+            auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), v);
+            if (error == std::errc() && end == digits.data() + digits.size()) {
+                if (!whole) return Value(v);
+                if (v != 0 && v <= (int64_t{1} << 53) && v >= -(int64_t{1} << 53)) return Value(static_cast<double>(v));
             }
         }
+        std::string raw(src_.substr(start, pos_ - start));
         char* end = nullptr;
         errno     = 0;
         double d  = std::strtod(raw.c_str(), &end);

@@ -41,6 +41,16 @@ def read_all(paths):
             pass
 
 
+def copy_program(path, folder):
+    """Copy an executable to a new folder and return the copy.
+
+    The same engine has measured 14% slower in one folder than in another, so
+    builds are only comparable when they run from equivalent places."""
+    folder = Path(folder)
+    folder.mkdir()
+    return Path(shutil.copy2(path, folder))
+
+
 def is_elevated():
     if os.name != "nt":
         return os.geteuid() == 0
@@ -177,11 +187,11 @@ def io_calls(row):
 
 
 def compare_builds(rows):
-    """Print each build against the first one, leaving out first reads."""
+    """Print each build against the first one, leaving out repetition 0."""
     labels = list(dict.fromkeys(r["label"] for r in rows))
     groups = {}
     for r in rows:
-        if r["cache"] != "fresh":
+        if r["cache"] not in ("fresh", "unhashed"):
             groups.setdefault((r["phase"], r["cache"]), {}).setdefault(r["label"], []).append(r)
     print(f"\n| Phase | Cache | Build | n | {labels[0]} ms | Build ms | Change | p | Verdict | I/O calls |")
     print("|---|---|---|---:|---:|---:|---:|---:|---|---:|")
@@ -325,12 +335,16 @@ def main():
                   defender_realtime=defender_realtime())
     with ExitStack() as stack:
         builds = []
+        programs = Path(stack.enter_context(TemporaryDirectory(prefix="velo-programs-")))
         for label, client, engine in args.build:
             client, engine = (Path(x).resolve(strict=True) for x in (client, engine))
             state = stack.enter_context(TemporaryDirectory(prefix="velo-state-"))
             info = dict(label=label, parallel_hash=parallel.get(label, "auto"), **common,
                         client_sha256=hashlib.sha256(client.read_bytes()).hexdigest(),
                         engine_sha256=hashlib.sha256(engine.read_bytes()).hexdigest())
+            folder = programs / str(len(builds))
+            engine = copy_program(engine, folder)
+            client = copy_program(client, folder / "client")
             builds.append((client, engine, state, info))
         left, right = (Path(stack.enter_context(TemporaryDirectory(dir=p.resolve(strict=True),
                                                                   prefix="velo-compare-")))
@@ -375,6 +389,13 @@ def main():
                 started = time.perf_counter()
                 read_all(written)
                 print(f"Read {len(written):,} new files in {time.perf_counter() - started:.1f} s", flush=True)
+            # The first comparison after rewriting files also hashes them and
+            # caches the result. Keep it apart from the repetitions, which
+            # would otherwise contain one much slower run per build.
+            if written and phase != "initial":
+                for build in builds:
+                    if not (args.fresh and build is first):
+                        run_once(build, phase, stride, 0, "unhashed")
             for rep in range(1, args.reps + 1):
                 for build in builds:
                     for mode in modes:

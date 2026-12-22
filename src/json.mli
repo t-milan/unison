@@ -9,11 +9,18 @@ type t =
   | String of string
   | Array of t list
   | Object of (string * t) list
+  | Encoded of string
+      (* Valid JSON text, written as it is. Lets a large result be encoded
+         piece by piece. [of_string] never returns it. *)
 
 exception Parse_error of string
 
 val to_string : t -> string
 val of_string : string -> t
+
+(* An array of [f i x], encoded one element at a time so that only the text
+   of earlier elements stays in memory *)
+val encoded_array : (int -> 'a -> t) -> 'a array -> t
 
 (* Helpers for constructing JSON values *)
 val int : int -> t

@@ -20,6 +20,8 @@ val override : _ props -> 'a props -> 'a props
 val strip : t -> t
 val diff : t -> x -> x
 val toString : t -> string
+(* The part of [toString] after the time and size *)
+val attributesToString : t -> string
 val syncedPartsToString : t -> string
 val set : Fspath.t -> Path.local -> [`Set | `Update] -> x -> unit
 val setWithStats :
