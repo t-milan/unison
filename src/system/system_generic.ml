@@ -26,6 +26,7 @@ let windows_directory_id _ = invalid_arg "windows_directory_id"
 let windows_case_sensitive _ = invalid_arg "windows_case_sensitive"
 let windows_no_seek_penalty _ = false
 let windows_physical_disk _ = None
+let windows_drive_labels () = []
 let with_read_poll _ f = f ()
 
 let fspathToDebugString f = String.escaped f

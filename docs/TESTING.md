@@ -177,6 +177,19 @@ The case-sensitive fixtures use `fsutil.exe` on empty disposable folders only. I
 
 The Windows-only `--roots` resilience cases move or replace a directory from a scan progress callback and substitute a peer directory after reviewing a deletion over pipes. They check untouched archive bytes and restart after restoration. These three cases also run under Dune on Windows.
 
+### Windows drive labels
+
+December 22, 2026. `dune runtest --force` passed, including 440 unit checks and 334 IPC checks with an unlabeled temporary drive. [Unit tests](../test/unit_tests.ml) use simulated drives to cover missing and duplicate labels, Unicode, both colon spellings, drive-letter changes and serial changes. All five CTest suites passed, including the live C++ transfer. The bundled engine and watcher hashes matched Dune.
+
+To exercise the [live label transfer](../test/ipc_tests.ml), set `TEMP` in a test shell to an existing scratch directory on a uniquely labeled local drive and run the IPC suite after building. The test machine used these commands.
+
+```powershell
+$env:TEMP = 'D:\test'
+.\_build\default\test\ipc_tests.exe .\_build\default\src\linktext.exe
+```
+
+The run on **Storage** passed 350 checks. It saved a label, resolved it to the test directory, rejected a same-folder pair, blocked a competing letter-based comparison during review, transferred a file and reopened with history. Separately, the bundled CLI copied in both directions between disposable folders on C: and D: with isolated state. After deleting one test file on C:, switching from `[Storage]\:\…` to `[STORAGE]:\…` propagated the deletion to D:. No physical drive was remounted or relabeled.
+
 ### Drive and share disconnects
 
 After `dune build @all`, run the following from PowerShell on Windows.

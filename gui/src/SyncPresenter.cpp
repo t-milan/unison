@@ -699,12 +699,13 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
     lastActivity_ = "Opening folders";
     view_.setStatusText(pairLabel_ + "Opening folders...");
 
-    auto onOpened = [this, gen, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult) mutable {
+    auto onOpened = [this, gen, stepIdx, pairIdx, singlePair, validPairIndices](OpenProfileResult opened) mutable {
         if (gen != compareGeneration_) return;
         if (abortRequested_) {
             cancelCompare();
             return;
         }
+        view_.setResolvedFolders(pairIdx, opened.isRemote ? pairs_[pairIdx] : FolderPair{opened.root1, opened.root2});
         engine_.scan(
             [this, gen, stepIdx, pairIdx, singlePair, validPairIndices](ScanResult res) mutable {
                 if (gen != compareGeneration_) return;

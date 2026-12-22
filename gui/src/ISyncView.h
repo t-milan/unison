@@ -197,6 +197,8 @@ public:
     virtual void setConfigurations(const std::vector<ProfileInfo>& configs,
                                    const std::string& activeName)                               = 0;
     virtual void setFolderPairs(const std::vector<FolderPair>& pairs)                           = 0;
+    // Paths for Explorer belong to the comparison, never to the saved job.
+    virtual void setResolvedFolders(size_t pairIndex, FolderPair folders) = 0;
     virtual void setSettings(const SyncSettings& settings)                                      = 0;
     virtual void setOverviewTree(const OverviewNode& root, const std::string& selectedKey)      = 0;
     virtual void setRows(ReviewRows rows)                                         = 0;

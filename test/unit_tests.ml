@@ -543,6 +543,33 @@ let test_rx_pred_path () =
 (* 4. Clroot SSH injection & URI parsing tests                               *)
 (* ------------------------------------------------------------------------- *)
 
+let test_drive_labels () =
+  let drives = ['D', "Storage", 123l; 'F', "Média USB", 456l] in
+  let resolve = Drive_label.resolve (lazy drives) in
+  let fatal = function Util.Fatal _ -> true | _ -> false in
+  let drive, path = Option.get (resolve {|[Storage]\:\test|}) in
+  check "drive label with escaped colon" (path = {|D:\test|});
+  check "drive label normal colon" (resolve {|[Storage]:\test|} = Some (drive, path));
+  check "Unicode drive label, spaces, case and slash"
+    (snd (Option.get (resolve "[MÉDIA USB]:/photos")) = "F:/photos");
+  check "whole drive" (snd (Option.get (resolve {|[Storage]:\|})) = {|D:\|});
+  List.iter (fun p ->
+    check ("no lookup for " ^ p) (Drive_label.resolve (lazy (assert false)) p = None))
+    [{|C:\test|}; {|\\server\share|}; {|[files]\test|}; "sub/[Storage]:/test"];
+  List.iter (fun p -> check_raises ("invalid label root " ^ p) fatal (fun () -> resolve p))
+    [{|[]:\test|}; "[ ]:/"; "[Storage]:"; "[Storage]:relative"; "[missing]:/test"];
+  let duplicate = ('X', "STORAGE", 789l) :: drives in
+  check_raises "ambiguous drive label" fatal (fun () -> Drive_label.find duplicate "storage");
+  let moved = ['G', "Storage", 123l] in
+  let reopened = Drive_label.find moved "STORAGE" in
+  check "same label archive after remount"
+    (Drive_label.archive_path drive "D:/test" = Drive_label.archive_path reopened "G:/test");
+  Drive_label.check drives drive;
+  List.iter (fun (name, changed) ->
+    check_raises ("review rejects " ^ name) fatal (fun () -> Drive_label.check changed drive))
+    ["changed letter", moved; "duplicate label", duplicate; "missing drive", [];
+     "changed serial", ['D', "Storage", 789l]]
+
 let test_clroot () =
   let is_rejected = function Util.Fatal _ | Prefs.IllegalValue _ -> true | _ -> false in
 
@@ -1484,6 +1511,7 @@ let () =
   test_unicode_and_case ();
   test_rx_pred_path ();
   test_clroot ();
+  test_drive_labels ();
   test_fingerprint_rsync_quotes ();
   test_lock_fsync_fpcache ();
   test_json ();

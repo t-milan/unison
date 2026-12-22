@@ -983,6 +983,7 @@ void openDirectoryInShell(const std::string& path) {
 void revealInExplorer(const std::string& rootDir, const std::string& relPath) {
     if (rootDir.empty()) return;
     std::string full = rootDir;
+    std::replace(full.begin(), full.end(), '/', '\\');
     if (!relPath.empty()) {
         if (!full.empty() && full.back() != '\\' && full.back() != '/') full.push_back('\\');
         for (char c : relPath) full.push_back(c == '/' ? '\\' : c);
@@ -1485,7 +1486,7 @@ void VeloSyncView::configureDualPanes() {
             if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
-                    revealInExplorer(pairs_[row.pairIndex].left, row.relPath);
+                    revealInExplorer(resolvedPairs_[row.pairIndex].left, row.relPath);
                 }
             }
         });
@@ -1493,7 +1494,7 @@ void VeloSyncView::configureDualPanes() {
             if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
-                    revealInExplorer(pairs_[row.pairIndex].right, row.relPath);
+                    revealInExplorer(resolvedPairs_[row.pairIndex].right, row.relPath);
                 }
             }
         });
@@ -2123,6 +2124,7 @@ void VeloSyncView::rebuildFolderPairWidgets() {
         // Col 1: Left path field
         auto txtLeft = std::make_unique<velo::TextBox>(pairs_[i].left);
         txtLeft->setPlaceholder("Drag & drop or enter Left folder...");
+        txtLeft->setToolTip(R"(Enter a folder such as D:\test or use its drive label, e.g. [Storage]:\test)");
         txtLeft->setCell({0, 1, 1, 1});
         txtLeft->setEnabled(!busy_);
         if (i == 0) txtLeft->id = "txtLeft0";
@@ -2174,6 +2176,7 @@ void VeloSyncView::rebuildFolderPairWidgets() {
         // Col 4: Right path field
         auto txtRight = std::make_unique<velo::TextBox>(pairs_[i].right);
         txtRight->setPlaceholder("Drag & drop or enter Right folder...");
+        txtRight->setToolTip(R"(Enter a folder such as D:\test or use its drive label, e.g. [Storage]:\test)");
         txtRight->setCell({0, 4, 1, 1});
         txtRight->setEnabled(!busy_);
         if (i == 0) txtRight->id = "txtRight0";
@@ -2291,7 +2294,12 @@ void VeloSyncView::setConfigurations(const std::vector<ProfileInfo>& configs, co
 
 void VeloSyncView::setFolderPairs(const std::vector<FolderPair>& pairs) {
     pairs_ = pairs.empty() ? std::vector<FolderPair>{{"", ""}} : pairs;
+    resolvedPairs_ = pairs_;
     rebuildFolderPairWidgets();
+}
+
+void VeloSyncView::setResolvedFolders(size_t pairIndex, FolderPair folders) {
+    resolvedPairs_.at(pairIndex) = std::move(folders);
 }
 
 void VeloSyncView::setSettings(const SyncSettings& settings) {

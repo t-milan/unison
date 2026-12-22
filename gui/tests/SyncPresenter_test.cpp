@@ -52,6 +52,7 @@ public:
     std::string lastIgnoredPath;
     std::string lastIgnoredMode;
     std::vector<std::string> lastOpenPrefs;
+    std::string resolvedRight;
     ScanFilterParams lastScanFilter;
 
     bool start(std::string&) override {
@@ -116,7 +117,7 @@ public:
     void openRoots(const std::string& r1, const std::string& r2, const std::vector<std::string>& prefs,
                    std::function<void(OpenProfileResult)> onOk, ErrorFn, int, bool) override {
         lastOpenPrefs = prefs;
-        if (onOk) onOk(OpenProfileResult{"", r1, r2, "left", "right", false});
+        if (onOk) onOk(OpenProfileResult{"", r1, resolvedRight.empty() ? r2 : resolvedRight, "left", "right", false});
     }
 
     void selectSession(int, std::function<void()> onOk, ErrorFn) override { onOk(); }
@@ -286,13 +287,16 @@ int main() {
               !blankView.caps.canCompare && !blankView.caps.canSaveConfig &&
               blankEngine.scanCalls == 0 && blankEngine.saveCalls == 0);
         blankView.onFolderPathChanged(0, false, "C:/Left");
-        blankView.onFolderPathChanged(0, true, "C:/Right");
+        blankView.onFolderPathChanged(0, true, R"([Storage]\:\Right)");
+        blankEngine.resolvedRight = "D:/Right";
         blankEngine.nextScan.items = {makeItem(0, "a", "left_to_right", false, false, 42, true, false)};
         blankView.onCompare();
+        check("Explorer uses the drive resolved for review", blankView.resolvedPairs[0].right == "D:/Right");
         blankView.onIgnoreItem(0, "path");
         check("exclusion leaves blank default untouched before explicit save", blankEngine.saveCalls == 0);
         blankView.onSaveConfig();
         check("explicit save configures default", blankEngine.saveCalls == 1 &&
+              blankEngine.profiles[1].pairs[0].right == R"([Storage]\:\Right)" &&
               blankEngine.profiles[1].pairs == blankPresenter.folderPairs());
         blankView.onIgnoreItem(0, "path");
         check("saved default resumes normal auto-save", blankEngine.saveCalls == 2);

@@ -49,10 +49,11 @@ module State = struct
   type t = {
     mutable rootsInitialized : bool;
     mutable theroots : Common.root list;
+    mutable labeledRoots : (Fspath.t * (Drive_label.t * string)) list;
     mutable parsedClrootCache : (string list * Clroot.clroot list) list;
   }
 
-  let create () = { rootsInitialized = false; theroots = []; parsedClrootCache = [] }
+  let create () = { rootsInitialized = false; theroots = []; labeledRoots = []; parsedClrootCache = [] }
   let key : t Domain.DLS.key = Domain.DLS.new_key create
   let current () = Domain.DLS.get key
 
@@ -63,6 +64,7 @@ module State = struct
 
   let clear_roots st =
     st.theroots <- [];
+    st.labeledRoots <- [];
     st.parsedClrootCache <- []
 
   let reset st =
@@ -95,15 +97,38 @@ let rawRootPair () =
 
 let uninstallRoots () = State.clear_roots (State.current ())
 
+let labeledPath fspath =
+  Option.map snd (List.assoc_opt fspath (State.current ()).labeledRoots)
+
+let checkDriveLabels () =
+  match (State.current ()).labeledRoots with
+  | [] -> ()
+  | roots ->
+      let drives = Drive_label.drives () in
+      List.iter (fun (_, (drive, _)) -> Drive_label.check drives drive) roots
+
 open Lwt
 let installRoots termInteract =
   let () = uninstallRoots () in (* Clear out potential old roots *)
   let roots = rawRoots () in
   if List.length roots <> 2 then raise (wrongNumRootsExn roots);
+  let drives = lazy (Drive_label.drives ()) in
+  let labeled = ref [] in
   List.fold_right
     (fun r cont ->
-       Remote.canonizeRoot r (Clroot.parseRoot r) termInteract
+       let parsed = Clroot.parseRoot r in
+       let resolved = match parsed with
+         | Clroot.ConnectLocal (Some path) when Sys.win32 -> Drive_label.resolve drives path
+         | _ -> None in
+       let target = match resolved with
+         | Some (_, path) -> Clroot.ConnectLocal (Some path)
+         | None -> parsed in
+       Remote.canonizeRoot r target termInteract
        >>= (fun r' ->
+       Option.iter (fun (drive, _) ->
+         let f = snd r' in
+         let name = Drive_label.archive_path drive (Fspath.toString f) in
+         labeled := (f, (drive, name)) :: !labeled) resolved;
        cont >>= (fun l ->
        return (r' :: l))))
     roots (return []) >>= (fun roots' ->
@@ -116,6 +141,7 @@ let installRoots termInteract =
            | _ -> ()
   in
   (State.current ()).theroots <- roots';
+  (State.current ()).labeledRoots <- !labeled;
   Negotiate.features (Common.sortRoots roots') >>=
   return)
 

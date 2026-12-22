@@ -35,6 +35,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 ## 4. Make mistakes recoverable
 
+- [x] Support [Windows volume labels](USER_GUIDE.md#use-a-drive-name) in local roots. Keep history across letter changes, reject ambiguous names and preserve review locks. See [drive label tests](TESTING.md#windows-drive-labels).
+- [ ] Verify a labeled job after a physical USB remount with another letter. Check that a deletion still propagates in the intended direction and a replacement with the same label fails the directory identity check. Should Browse offer to save a label automatically?
 - [ ] Keep files that Sync deletes or overwrites, in the Recycle Bin or a version folder on the same volume, and make this the desktop default. Decide retention, space limits, behavior on drives without a Recycle Bin and how the user restores a file. Check how the inherited `backup` preferences interact with [desktop profile support](adr/0011-desktop-profile-compatibility.md). Keeping a copy must not weaken staging, identity checks or archive commit.
 - [ ] Test physical USB unplug and reattachment during Compare and Sync, including a different drive assigned the original letter. Exercise volume mount points, sleep, hibernation, abrupt exit and locked files.
 - [ ] The current comparison shows read-only outcomes and a prompt to compare again. Keep a completion report across comparisons with completed, failed and unstarted work per pair and actionable errors. Show recent configurations and their last outcome.

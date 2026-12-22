@@ -51,6 +51,16 @@ Update can overwrite files even when it preserves destination-only files. Check 
 
 ## Windows folders
 
+### Use a drive name
+
+If File Explorer shows **Storage (D:)**, type `[Storage]:\test` or `[Storage]\:\test` in either folder box. Both mean `D:\test` today. Save the job with the brackets so it follows **Storage** if Windows assigns a different letter later. You can use spaces, as in `[My Backup]:\Photos`. The same syntax works in a Windows command line or a profile's `root` setting.
+
+**Compare** looks for a unique volume label on a local fixed or removable drive with a letter. Capitalization doesn't matter. If the drive is offline or two drives match, reconnect the intended drive or give it a unique label. If a drive changes during review, compare again before syncing.
+
+**Switching an existing job from a letter to a label starts separate sync history.** Finish any pending sync first. Review the first comparison carefully because previously deleted files can appear as new copies. Once you use a label, changing the drive letter keeps that job's history.
+
+### Folder identity and names
+
 The engine remembers each Windows replica folder by its volume and directory ID. If the folder disappears or a different folder takes its place, restore the original folder at the same path or reconnect the correct drive. Choose **Compare** again and review the proposed operations. Creating a new folder with the same name will not restore the original identity.
 
 Emptying the original folder still counts as deleting its contents. If you intended to replace a drive or restore a backup into a new folder, follow the [migration guidance](MIGRATION.md#windows-directory-identity) before syncing.

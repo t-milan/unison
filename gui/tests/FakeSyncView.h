@@ -11,6 +11,7 @@ public:
     std::vector<ProfileInfo> configs;
     std::string activeConfig;
     std::vector<FolderPair> pairs;
+    std::vector<FolderPair> resolvedPairs;
     SyncSettings settings;
     OverviewNode overview;
     std::string selectedOverview;
@@ -32,7 +33,8 @@ public:
         configs      = c;
         activeConfig = a;
     }
-    void setFolderPairs(const std::vector<FolderPair>& p) override { pairs = p; }
+    void setFolderPairs(const std::vector<FolderPair>& p) override { resolvedPairs = pairs = p; }
+    void setResolvedFolders(size_t i, FolderPair folders) override { resolvedPairs.at(i) = std::move(folders); }
     void setSettings(const SyncSettings& s) override { settings = s; }
     void setOverviewTree(const OverviewNode& r, const std::string& sel) override {
         overview         = r;

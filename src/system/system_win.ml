@@ -91,6 +91,8 @@ external no_seek_penalty : string -> (unit -> unit) -> bool = "win_no_seek_penal
 let windows_case_sensitive path = case_sensitive path (Domain.DLS.get read_poll)
 let windows_no_seek_penalty path = no_seek_penalty path (Domain.DLS.get read_poll)
 external physical_disk : string -> (unit -> unit) -> int option = "win_physical_disk"
+external drive_labels : (unit -> unit) -> (char * string * int32) list = "win_drive_labels"
+let windows_drive_labels () = drive_labels (Domain.DLS.get read_poll)
 let windows_physical_disk path =
   let path = extendedPath path in
   (* Never try to establish disk identity for a UNC or device namespace. *)

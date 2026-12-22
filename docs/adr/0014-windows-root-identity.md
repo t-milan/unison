@@ -33,6 +33,12 @@ verified directory unless a `follow` rule applies to the root. Other
 parent walks still start at the root. No handle or verification result
 survives into the next action. The ID format and protocol are unchanged.
 
+## Drive labels
+
+The local Windows client resolves a bracketed volume label when opening a pair. A [bounded worker](../../src/win_disk.c) enumerates mounted local fixed and removable drives with readable labels. Require one match under [Unicode normalization and case folding](../../src/unicode.mli). Keep the letter and volume serial in the comparison context. Recheck the selection at the pair checks before and after scanning, before propagation and before deletions. Never redirect a reviewed action to another letter.
+
+For a labeled root, the normalized label replaces the drive letter in the canonical archive name. This keeps the archive, cache and staging names stable after a remount. Using a label for the first time starts separate history from a letter-based job. Also acquire the current letter-based pair's locks during review to prevent concurrent comparisons through the two spellings. Keep the existing directory ID checks, including the saved ID check when another drive bears the same name. The archive format and IPC fields are unchanged.
+
 ## Limits
 
 These checks detect changes at the specified boundaries. A directory can still change between checks and filesystem calls. Completed operations are not rolled back. IDs can be reused or change on some filesystems. Cloned volumes can duplicate identifiers. Verify removable drives and SMB separately. [Migration](../MIGRATION.md#windows-directory-identity) covers intentional replacement and older archives.

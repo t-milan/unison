@@ -322,6 +322,59 @@ let test_archive_recovery unison_bin tmp =
   check "first scan leaves replicas untouched"
     (read_text (file left) = "marker" && not (Sys.file_exists (file right)))
 
+let test_drive_labels c tmp =
+  let request method_name args = call_with_prompt_handler c method_name (Json.Object args) in
+  let ok method_name args = request method_name args |> expect_ok ("drive label " ^ method_name) in
+  let dir name =
+    let path = Filename.concat tmp name in
+    Unix.mkdir path 0o700;
+    Fspath.toString (Fspath.canonize (Some path)) in
+  let left = dir "label left" and right = dir "label right" in
+  let roots r = ["root1", Json.string left; "root2", Json.string r] in
+  let missing = {|[veloUnison missing drive 0000000000000]\:\test|} in
+  ignore (ok "save_profile" (("name", Json.string "offline") :: roots missing));
+  let profiles = ok "list_profiles" [] |> Json.member "profiles" |> Option.get |> Json.as_list |> Option.get in
+  check "offline label stays editable and unchanged" (List.exists (fun p ->
+    Json.member "roots" p = Some (Json.Array [Json.string left; Json.string missing]) &&
+    Json.member "gui_compatible" p = Some (Json.Bool true)) profiles);
+  let response = request "open_profile" ["name", Json.string "offline"] in
+  expect_err "absent labeled drive" "fatal" response;
+  check "missing label error identifies the problem"
+    (match Option.bind (Json.member "error" response) (Json.member "message") with
+     | Some (Json.String s) -> Util.startswith s "No mounted local drive"
+     | _ -> false);
+  (* Use only the test's own temporary directory. Set TEMP to a directory
+     on a uniquely labeled drive to include a real transfer. *)
+  let drives = System.windows_drive_labels () in
+  match List.find_opt (fun (letter, _, _) -> letter = right.[0]) drives with
+  | Some (_, label, _) when List.length (List.filter (fun (_, other, _) ->
+      Unicode.normalize label = Unicode.normalize other) drives) = 1 ->
+      let suffix p = String.sub p 1 (String.length p - 1) in
+      let labeled = "[" ^ label ^ "]\\" ^ suffix right in
+      expect_err "label and letter cannot select the same folder" "fatal"
+        (request "open_profile" (roots ("[" ^ label ^ "]" ^ suffix left)));
+      ignore (ok "save_profile" (("name", Json.string "portable") :: roots labeled));
+      let opened = ok "open_profile" ["name", Json.string "portable"; "session", Json.int 0] in
+      check "label opens the intended directory" (Json.member "root2" opened = Some (Json.string right));
+      let file path = Filename.concat path "sample.txt" in
+      write_text (file left) "portable";
+      ignore (ok "scan" []);
+      ignore (ok "open_profile" (["session", Json.int 1; "keep_sessions", Json.bool true] @ roots right));
+      expect_err "letter cannot bypass label review locks" "fatal" (request "scan" []);
+      ignore (ok "select_session" ["session", Json.int 0]);
+      ignore (ok "sync" []);
+      check "transfer to labeled drive" (Sys.file_exists (file right) && read_text (file right) = "portable");
+      let alternate = "[" ^ String.uppercase_ascii label ^ "]" ^ suffix right in
+      ignore (ok "open_profile" (roots alternate));
+      let scan = ok "scan" [] in
+      check "reopened drive uses the same history"
+        (Json.member "found_archives" scan = Some (Json.Bool true) &&
+         Json.member "items" scan = Some (Json.Array []));
+      ignore (ok "open_profile" (roots right));
+      ignore (ok "scan" []);
+      ignore (ok "close_profile" [])
+  | _ -> Printf.printf "Skipping drive label transfer (TEMP has no unique local label)\n%!"
+
 let () =
   Random.self_init ();
   if Array.length Sys.argv < 2 then begin
@@ -1038,6 +1091,7 @@ let () =
         (call_with_prompt_handler c "delete_profile"
            (Json.Object [("name", Json.string "work")])
          |> expect_ok "delete_profile");
+      if Sys.win32 then test_drive_labels c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");
 

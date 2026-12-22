@@ -118,6 +118,8 @@ val windows_case_sensitive : fspath -> bool
 val windows_no_seek_penalty : fspath -> bool
 (* Per-scan physical disk number, only for a verified single local disk. *)
 val windows_physical_disk : fspath -> int option
+(* Mounted local drives with nonempty volume labels: letter, label, serial. *)
+val windows_drive_labels : unit -> (char * string * int32) list
 (* While waiting for read-only Windows directory or device queries, let
    the calling domain service cancellation. No callbacks on native workers. *)
 val with_read_poll : (unit -> unit) -> (unit -> 'a) -> 'a

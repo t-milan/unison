@@ -24,6 +24,10 @@ val parsedClRawRoots : unit -> Clroot.clroot list
 (* Parse and canonize roots from their raw names                             *)
 val installRoots : (string -> Terminal.termInteract) option -> unit Lwt.t
 
+(* Stable archive path for a local root selected by volume label. *)
+val labeledPath : Fspath.t -> string option
+val checkDriveLabels : unit -> unit
+
 (* Clear previously installed roots; typically used when switching profiles  *)
 val uninstallRoots : unit -> unit
 val rootsInitialized : unit -> bool

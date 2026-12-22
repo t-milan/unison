@@ -220,11 +220,7 @@ let rootAliases : string list Prefs.t =
    ^ " Unison replaces any roots matching the left-hand side of any rootalias"
    ^ " rule by the corresponding right-hand side.")
 
-(* [root2stringOrAlias root] returns the string form of [root], taking into
-   account the preference [rootAliases], whose items are of the form `<a> ->
-   <b>' *)
-let root2stringOrAlias (root: Common.root): string =
-  let r = Common.root2string root in
+let applyRootAlias r =
   let aliases : (string * string) list =
     List.map
       (fun s -> match Util.splitIntoWordsByString s " -> " with
@@ -237,25 +233,25 @@ let root2stringOrAlias (root: Common.root): string =
     Util.msg "Canonical root name %s is aliased to %s\n" r r');
   r'
 
-(* (Called from the UI startup sequence...) `normalize' root names,
-   sort them, get their string form, and put into the preference [rootsname]
-   as a comma-separated string *)
-let storeRootsName () =
-  let n =
-    String.concat ", "
-      (List.sort compare
-         (List.map root2stringOrAlias
-            (List.map
-               (function
-                   (Common.Local,f) ->
-                     (Common.Remote (Os.myCanonicalHostName ()),f)
-                | r ->
-                   r)
-               (Globals.rootsInCanonicalOrder())))) in
-  Prefs.set rootsName n
+(* Keep the same archive, cache and staging names after a drive-letter
+   change. Only local paths selected by label get this substitution. *)
+let globalRootName ~labels = function
+  | Common.Local, f ->
+      let host = Os.myCanonicalHostName () in
+      let labeled = if labels then Globals.labeledPath f else None in
+      applyRootAlias (match labeled with
+        | Some path -> "//" ^ host ^ "/" ^ path
+        | None -> Common.root2string (Common.Remote host, f))
+  | root -> applyRootAlias (Common.root2string root)
+
+let pairName ~labels =
+  Globals.rootsInCanonicalOrder ()
+  |> List.map (globalRootName ~labels) |> List.sort compare |> String.concat ", "
+
+let storeRootsName () = Prefs.set rootsName (pairName ~labels:true)
 
 let thisRootsGlobalName (fspath: Fspath.t): string =
-  root2stringOrAlias (Common.Remote (Os.myCanonicalHostName ()), fspath)
+  globalRootName ~labels:true (Common.Local, fspath)
 
 (* ----- *)
 
@@ -286,14 +282,18 @@ let showArchiveName =
 
 let _ = Prefs.alias showArchiveName "showArchiveName"
 
+let archiveDigest thisRoot r =
+  let n = Printf.sprintf "%s;%s;%d" thisRoot r archiveFormat in
+  let d = String.sub (Blake3.to_hex (Blake3.string n)) 0 32 in
+  n, d
+
 let archiveHash fspath =
   (* Conjoin the canonical name of the current host and the canonical
      presentation of the current fspath with the list of names/fspaths of
      all the roots and the current archive format *)
   let thisRoot = thisRootsGlobalName fspath in
   let r = Prefs.read rootsName in
-  let n = Printf.sprintf "%s;%s;%d" thisRoot r archiveFormat in
-  let d = String.sub (Blake3.to_hex (Blake3.string n)) 0 32 in
+  let n, d = archiveDigest thisRoot r in
   debugverbose (fun()-> Util.msg "Archive name is %s; hashcode is %s\n" n d);
   if Prefs.read showArchiveName then
     Util.msg "Archive name is %s; hashcode is %s\n" n d;
@@ -844,6 +844,7 @@ let checkRootOnHost =
       Lwt.return ())
 
 let checkReplicaRoots ?(opening=false) () =
+  Globals.checkDriveLabels ();
   if Prefs.read Globals.someHostIsRunningWindows then
     Globals.allRootsIter (fun r -> checkRootOnHost r opening)
   else Lwt.return ()
@@ -1242,22 +1243,37 @@ let releaseLock name =
     Lock.release name
   end
 
-let lockArchiveLocal fspath =
+(* A comparison of the same pair by its current letters must also
+   contend with the review, even though it has separate history. *)
+let archiveLocks fspath =
   let (lockFilename, _) = archiveName fspath Lock in
   let lockFile = Util.fileInUnisonDir lockFilename in
-  if acquireLock lockFile then
-    None
-  else
-    Some (Printf.sprintf "Archive lock in use: %s on host %s"
-            lockFile (Os.myCanonicalHostName ()))
+  if List.exists (fun (_, f) -> Option.is_some (Globals.labeledPath f)) (Globals.rootsList ()) then
+    let name = globalRootName ~labels:false (Common.Local, fspath) in
+    let _, digest = archiveDigest name (pairName ~labels:false) in
+    let physical = Util.fileInUnisonDir ("lk" ^ digest) in
+    if physical <> lockFile then [lockFile; physical] else [lockFile]
+  else [lockFile]
+
+let lockArchiveLocal fspath =
+  let rec lock = function
+    | [] -> None
+    | file :: rest ->
+        if not (acquireLock file) then
+          Some (Printf.sprintf "Archive lock in use: %s on host %s"
+                  file (Os.myCanonicalHostName ()))
+        else match lock rest with
+          | None -> None
+          | Some _ as busy -> releaseLock file; busy
+          | exception e -> releaseLock file; raise e
+  in
+  lock (archiveLocks fspath)
 
 let lockArchiveOnRoot: Common.root -> unit -> string option Lwt.t =
   Remote.registerRootCmd
     "lockArchive" Umarshal.unit Umarshal.(option string) (fun (fspath, ()) -> Lwt.return (lockArchiveLocal fspath))
 
-let unlockArchiveLocal fspath =
-  releaseLock
-    (Util.fileInUnisonDir (fst (archiveName fspath Lock)))
+let unlockArchiveLocal fspath = List.iter releaseLock (archiveLocks fspath)
 
 let unlockArchiveOnRoot: Common.root -> unit -> unit Lwt.t =
   Remote.registerRootCmd

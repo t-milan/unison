@@ -46,6 +46,7 @@ public:
     void setEngineExecutablePath(const std::string& path) { engineExePath_ = path; }
     void setConfigurations(const std::vector<ProfileInfo>& configs, const std::string& activeName) override;
     void setFolderPairs(const std::vector<FolderPair>& pairs) override;
+    void setResolvedFolders(size_t pairIndex, FolderPair folders) override;
     void setSettings(const SyncSettings& settings) override;
     void setOverviewTree(const OverviewNode& root, const std::string& selectedKey) override;
     void setRows(ReviewRows rows) override;
@@ -121,6 +122,7 @@ private:
     std::string archiveDir_;
     std::string engineExePath_;
     std::vector<FolderPair> pairs_;
+    std::vector<FolderPair> resolvedPairs_;
     SyncSettings settings_;
     ViewFilterState filters_;
     ViewStats stats_;
