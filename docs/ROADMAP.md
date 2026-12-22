@@ -36,7 +36,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
 - [x] Show [comparison and transfer progress](USER_GUIDE.md#follow-progress), including elapsed time, phase, path, entries checked, active pair and overall transfer progress. [Cancellation and lock checks](TESTING.md#comparison-and-transfer-progress) cover live scan and transfer interruptions.
 - [x] Show a [sync progress window](USER_GUIDE.md#the-progress-window) with a time estimate, item counts, speed charts and **Pause**. The charts are VeloUI's `TimeChart`. [Checks](TESTING.md#sync-progress-window) cover the tracker, the window and a live sync.
-- [ ] Push VeloUI's `time-chart` branch and merge it before publishing this repository. The submodule points to its commit, which other clones can't fetch until then.
+- [x] Publish VeloUI's `TimeChart` on its `master` branch, so that other clones can fetch the submodule commit.
 - [ ] Try the progress window on screen with real jobs: a USB hard drive, thousands of small files, several pairs and displays at different scales. How often is the estimated range right, and are the slowdown explanations?
 - [x] [Test stalled reads, writes and desktop IPC](TESTING.md#stalled-comparisons-and-transfers) with disposable data. Keep Sync cancellation cooperative and allow Compare to restart an unresponsive engine.
 - [x] [Bound Windows directory and device queries](TESTING.md#stalled-comparisons-and-transfers). Discard incomplete listings and fall back to serial reads if the optional SSD query stalls.
