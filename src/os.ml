@@ -306,8 +306,8 @@ let isPseudoFingerprint (fp,rfp) =
 
 (* FIX: not completely safe under Unix                                       *)
 (* (with networked file system such as NFS)                                  *)
-let safeFingerprint fspath path info optFp =
-    let rec retryLoop count info optFp optRessFp =
+let safeFingerprint ?observed fspath path info optFp =
+    let rec retryLoop count info observed optFp optRessFp =
       if count = 0 then
         raise (Util.Transient
                  (Printf.sprintf
@@ -315,10 +315,12 @@ let safeFingerprint fspath path info optFp =
                      the file keeps on changing"
                     (Fspath.toPrintString (Fspath.concat fspath path))))
       else
-        let fp =
+        let (fp, observed) =
           match optFp with
-            None     -> Fingerprint.file fspath path
-          | Some fp -> fp
+            None    ->
+              Fingerprint.observed_file fspath path
+                ~length:(Uutil.Filesize.toInt64 (Props.length info.Fileinfo.desc))
+          | Some fp -> (fp, observed)
         in
         let ressFp =
           match optRessFp with
@@ -326,15 +328,15 @@ let safeFingerprint fspath path info optFp =
           | Some ress -> ress
         in
         let (info', dataUnchanged, ressUnchanged) =
-          Fileinfo.unchanged fspath path info in
+          Fileinfo.unchanged ?observed fspath path info in
         if dataUnchanged && ressUnchanged then
           (info', (fp, ressFp))
         else
-          retryLoop (count - 1) info'
+          retryLoop (count - 1) info' None
             (if dataUnchanged then Some fp else None)
             (if ressUnchanged then Some ressFp else None)
     in
-    retryLoop 10 info (* Maximum retries: 10 times *)
+    retryLoop 10 info observed (* Maximum retries: 10 times *)
       (match optFp with None -> None | Some (d, _) -> Some d)
       None
 

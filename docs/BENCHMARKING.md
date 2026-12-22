@@ -501,6 +501,35 @@ What the baseline shows:
 
 ## Results log
 
+### Fewer calls per hashed file
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+Hashing a small file took seven file system calls. Three opened the path a
+second time to check that nothing had changed, and one read past the end. The
+[check](ARCHITECTURE.md#invariants-to-preserve) now uses the handle that is already open,
+and reading stops at the expected size. Four calls remain: open, read, check and
+close. With parallel reads the check also moved from the scan thread to the
+readers.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-file-calls.jsonl)):
+
+| Phase | Before | After | Change | I/O calls |
+|---|---:|---:|---:|---:|
+| First comparison | 1,616 ms | 980 ms | −39% | 142,101 → 82,074 |
+| Every file changed, not hashed yet | 1,477 ms | 1,108 ms | one sample | 70,975 → 41,268 |
+| Every file changed | 367 ms | 362 ms | noise | same |
+| 1% changed | 215 ms | 210 ms | noise | same |
+| Unchanged | 212 ms | 211 ms | noise | same |
+
+`after-copy`, the same new engine from another file, gave the same verdicts.
+
+With 2,000 files, [the automatic parallel mode](bench/2026-12-22-file-calls-modes.jsonl)
+made 326 more calls per comparison than `parallelhash = true` and 354 more than
+`false`. The number did not depend on the phase. It is the fixed cost of asking
+Windows whether each drive is an SSD. Unchanged comparisons took 64 ms with it
+and 61 ms without, within noise.
+
 ### Faster reconciliation
 
 December 22, 2026, on the [reference machine](#reference-machine), not elevated.

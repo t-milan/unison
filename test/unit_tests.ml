@@ -1064,6 +1064,85 @@ let test_paired_reads () =
       (good = Some (Fingerprint.of_blake3 (Blake3.string contents)) && missing = None);
     Unix.unlink file)
 
+(* Checking a file through the handle that was hashed *)
+let test_observed_hash () =
+  with_temp_dir "unison_observed" (fun dir ->
+    let root = Fspath.canonize (Some dir) in
+    let file name = Filename.concat dir name in
+    let old = 1700000000. in
+    let write ?(time = old) name text =
+      Out_channel.with_open_bin (file name) (fun oc -> output_string oc text);
+      if time > 0. then Unix.utimes (file name) time time in
+    let path = Path.fromString "a" in
+    let info ?(path = path) () = Fileinfo.get true root path in
+    let length i = Uutil.Filesize.toInt64 (Props.length i.Fileinfo.desc) in
+    let read i = Fingerprint.observed_file ~length:(length i) root path in
+    let safe i (fp, observed) =
+      let i', full =
+        Os.safeFingerprint ?observed root path i
+          (Some (Os.fullfingerprint_of_data fp root path `FILE)) in
+      (i', full) in
+    let current () = Os.fingerprint root path `FILE in
+    let is_current label (i, fp) =
+      let now = info () in
+      check label
+        (Os.fullfingerprintEqual fp (current ()) && length i = length now
+         && i.Fileinfo.inode = now.Fileinfo.inode) in
+
+    List.iter (fun (label, n) ->
+      write "a" (String.init n (fun k -> Char.chr (k land 255)));
+      let i = info () in
+      let fp, _ = read i in
+      check ("reading exactly " ^ label)
+        (Fingerprint.equal fp (Fingerprint.file root path)))
+      ["0 bytes", 0; "1 byte", 1; "64 KiB", 65536; "64 KiB + 1", 65537;
+       "4 MiB", 4194304; "4 MiB + 1", 4194305; "8 MiB", 8388608];
+
+    write "a" "before";
+    let i = info () in
+    let fp, observed = read i in
+    check "only Windows observes the open file" ((observed <> None) = Sys.win32);
+    Option.iter (fun (o : Fingerprint.observed) ->
+      let st = System.lstat (file "a") in
+      check "the open file reports the metadata of its path"
+        ((o.stats.st_kind, o.stats.st_size, o.stats.st_ino, o.stats.st_perm,
+          o.stats.st_mtime, o.stats.st_ctime)
+         = (st.st_kind, st.st_size, st.st_ino, st.st_perm, st.st_mtime,
+            st.st_ctime));
+      (* A result that needs no second look works after the path is gone *)
+      Unix.rename (file "a") (file "moved");
+      let i', data, _ = Fileinfo.unchanged ~observed:o root path i in
+      check "an unchanged open file needs no path lookup"
+        (data && i'.Fileinfo.inode = i.Fileinfo.inode);
+      let _, data, _ = Fileinfo.unchanged ~observed:{o with since = old +. 1.} root path i in
+      check "a very recent change needs a path lookup" (not data);
+      Unix.rename (file "moved") (file "a");
+      write "b" "BEFORE";
+      let b = info ~path:(Path.fromString "b") () in
+      let swapped, _, _ = Fileinfo.unchanged ~observed:o root (Path.fromString "b") b in
+      check "the metadata of another file is not used"
+        (swapped.Fileinfo.inode = b.Fileinfo.inode)) observed;
+    is_current "an unchanged file keeps its digest" (safe i (fp, observed));
+
+    (* Changes between the listing and the read *)
+    let i = info () in
+    write "a" "before and more";
+    is_current "a file that grew is hashed again" (safe i (read i));
+    let i = info () in
+    write "a" "short";
+    is_current "a file that shrank is hashed again" (safe i (read i));
+    let i = info () in
+    write ~time:(old +. 10.) "a" "SHORT";
+    is_current "a file with a new time is hashed again" (safe i (read i));
+    let i = info () in
+    write ~time:(old +. 10.) "new" "sHoRt";
+    Sys.remove (file "a");
+    Unix.rename (file "new") (file "a");
+    is_current "a replaced file is described as it is now" (safe i (read i));
+    write ~time:0. "a" "fresh";
+    let i = info () in
+    is_current "a file written just now is checked twice" (safe i (read i)))
+
 let test_parallel_hash () =
   with_temp_dir "unison_hash_pool" (fun dir ->
     let root = Fspath.canonize (Some dir) in
@@ -1082,8 +1161,9 @@ let test_parallel_hash () =
       let missing = Fingerprint.submit pool root (Path.fromString "missing") in
       let reads = Array.init 15 (fun _ -> Fingerprint.submit pool root path) in
       check_raises "worker read failure reaches the caller as a file error"
-        (function Util.Transient s -> Util.findsubstring "missing" s <> None | _ -> false) missing;
-      let digests = Array.map (fun read -> read ()) reads in
+        (function Util.Transient s -> Util.findsubstring "missing" s <> None | _ -> false)
+        (fun () -> fst (missing ()));
+      let digests = Array.map (fun read -> fst (read ())) reads in
       check "workers return the serial digest after a read failure"
         (Array.for_all (Fingerprint.equal original) digests);
       let stale = Os.fullfingerprint_of_data digests.(0) root path info.typ in
@@ -1675,6 +1755,7 @@ let () =
   test_context_and_domains ();
   test_paired_reads ();
   test_parallel_hash ();
+  test_observed_hash ();
   test_set_times_perm ();
   test_list_directory ();
   test_directory_stats ();

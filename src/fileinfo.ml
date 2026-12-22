@@ -346,7 +346,31 @@ let stamp info =
 
 let ressStamp info = Osx.stamp info.osX
 
-let unchanged fspath path info =
+(* The file that was read, looked at through its own handle. It can only
+   confirm that nothing changed. The size, the time and the file index must
+   all be what the caller saw at this path. In every other case, including a
+   link or a very recent change, look at the path again. *)
+let confirmed fspath path info (observed : Fingerprint.observed option) =
+  match observed with
+  | Some {since; stats}
+    when info.typ = `FILE && not (Path.followLink path) &&
+         stats.Unix.LargeFile.st_kind = Unix.S_REG &&
+         info.inode <> 0 &&
+         stats.Unix.LargeFile.st_ino land 0x3FFFFFFF = info.inode ->
+      let info' = get ~archProps:info.desc ~stats true fspath path in
+      if Props.length info.desc = Props.length info'.desc
+         && Props.time info.desc = Props.time info'.desc
+         && Props.time info'.desc < since -. 2.
+      then Some (info', true,
+                 Osx.ressUnchanged info.osX.Osx.ressInfo info'.osX.Osx.ressInfo
+                   (Some (floor since)) true)
+      else None
+  | _ -> None
+
+let unchanged ?observed fspath path info =
+  match confirmed fspath path info observed with
+  | Some result -> result
+  | None ->
   (* The call to [Unix.gettimeofday] must be before the call to [get] *)
   let t0 = Unix.gettimeofday () in
   let info' = get ~archProps:info.desc true fspath path in

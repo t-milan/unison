@@ -25,6 +25,7 @@ let windows_remove_stage _ = invalid_arg "windows_remove_stage"
 let windows_directory_id _ = invalid_arg "windows_directory_id"
 let windows_case_sensitive _ = invalid_arg "windows_case_sensitive"
 let windows_no_seek_penalty _ = false
+let windows_file_stats _ = None
 let windows_physical_disk _ = None
 let with_read_poll _ f = f ()
 

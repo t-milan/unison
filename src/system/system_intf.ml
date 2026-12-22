@@ -116,6 +116,9 @@ val windows_directory_id : fspath -> string option
 val windows_case_sensitive : fspath -> bool
 (* The local volume reports no seek penalty (an SSD). False when unknown. *)
 val windows_no_seek_penalty : fspath -> bool
+(* The [lstat] result for an open regular file. None on other platforms, for
+   anything else and when unknown. The path may name another file by now. *)
+val windows_file_stats : Unix.file_descr -> Unix.LargeFile.stats option
 (* Per-scan physical disk number, only for a verified single local disk. *)
 val windows_physical_disk : fspath -> int option
 (* While waiting for read-only Windows directory or device queries, let

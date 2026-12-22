@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- [A first comparison is about 40% faster](docs/BENCHMARKING.md#fewer-calls-per-hashed-file) on an NVMe drive with 10,000 small files per side, because each new or changed file is opened once instead of twice.
 - [Reconciling many files is faster](docs/BENCHMARKING.md#faster-reconciliation). With 10,000 changed files per side on an NVMe drive, Compare took 352 ms instead of 392 ms.
 - Comparisons with many differences appear sooner and use less memory. With 10,000 changed files per side on an NVMe drive, Compare took [403 ms instead of 691 ms](docs/BENCHMARKING.md#smaller-comparison-results). The row tooltip now shows dates and sizes in the same style as the list. The desktop and engine must come from the same build.
 - The desktop shows the last update after five quiet seconds during Compare or Sync. Large requests to a busy Windows engine no longer block the window while waiting for pipe space. [Cancel](docs/USER_GUIDE.md#follow-progress) can restart a stuck comparison. Sync checks for cancellation before transfers, during large file rechecks and again before deletions.

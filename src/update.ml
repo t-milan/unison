@@ -2179,7 +2179,7 @@ let rec buildUpdateChildren
                    st.st_mtime < Unix.gettimeofday () -. 2. &&
                    not (Path.followLink path') && Fpcache.canPrefetch path' ->
                 if Queue.length pending >= 16 then finishOne ();
-                let read = Fingerprint.submit pool fspath path' in
+                let read = Fingerprint.submit pool ~length:st.st_size fspath path' in
                 Queue.add (fun () -> let a = visit (Some read) in assert (a = NoArchive)) pending;
                 NoArchive
             | _ ->
@@ -2262,13 +2262,14 @@ and buildUpdateRecWithStats ?read stats archive currfspath path scanInfo =
         None,
         begin
           showStatusAddLength scanInfo info;
-          (* The listing predates the read. Reuse only the data digest.
-             Os.safeFingerprint still opens the file to recheck metadata
-             and retries with a fresh digest if anything changed. *)
-          let fp = Option.map (fun digest ->
+          (* The listing predates the read. Os.safeFingerprint compares it
+             with the metadata seen after the read, or with the path, and
+             retries with a fresh digest if anything changed. *)
+          let observed = Option.bind data snd in
+          let fp = Option.map (fun (digest, _) ->
               Os.fullfingerprint_of_data digest currfspath path info.typ) data in
           let (desc, fp, stamp, ress) =
-            Fpcache.fingerprint ~newfile:true
+            Fpcache.fingerprint ~newfile:true ?observed
               scanInfo.fastCheck currfspath path info fp in
           Xferhint.insertEntry currfspath path fp;
           Updates (File (desc, ContentsUpdated (fp, stamp, ress)),

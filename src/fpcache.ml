@@ -343,7 +343,7 @@ let canPrefetch path =
   not (Prefs.read fastercheckUNSAFE) &&
   not (PathTbl.mem (State.current ()).tbl (Path.toString path))
 
-let fingerprint ?(newfile=false) fastCheck currfspath path info optFp =
+let fingerprint ?(newfile=false) ?observed fastCheck currfspath path info optFp =
   let res =
     try
       let (cachedDesc, cachedFp, cachedStamp, cachedRess) =
@@ -368,7 +368,7 @@ let fingerprint ?(newfile=false) fastCheck currfspath path info optFp =
           (Fileinfo.get ~archProps:info.desc true currfspath path,
            Os.pseudoFingerprint path (Props.length info.Fileinfo.desc))
         end else begin
-          Os.safeFingerprint currfspath path info optFp
+          Os.safeFingerprint ?observed currfspath path info optFp
         end in
       (info.Fileinfo.desc, dig, Fileinfo.stamp info, Fileinfo.ressStamp info)
   in

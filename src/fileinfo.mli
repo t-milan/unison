@@ -50,8 +50,10 @@ val stamp : _ info -> stamp
 
 val ressStamp : t -> Osx.ressStamp
 
-(* Check whether a file is unchanged *)
-val unchanged : Fspath.t -> Path.local -> t -> (t * bool * bool)
+(* Check whether a file is unchanged. With [observed], the metadata read
+   through the handle that was hashed, a match needs no second look at the
+   path. *)
+val unchanged : ?observed:Fingerprint.observed -> Fspath.t -> Path.local -> t -> (t * bool * bool)
 
 (****)
 

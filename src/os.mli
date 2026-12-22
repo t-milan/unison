@@ -45,6 +45,8 @@ val fullfingerprintEqual : fullfingerprint -> fullfingerprint -> bool
 
 (* Use this function if the file may change during fingerprinting *)
 val safeFingerprint :
+  ?observed:Fingerprint.observed -> (* what [Fingerprint] saw with the
+                                       fingerprint given below *)
   Fspath.t -> Path.local -> (* coordinates of file to fingerprint *)
   Fileinfo.t ->             (* old fileinfo *)
   fullfingerprint option -> (* fingerprint corresponding to the old fileinfo *)

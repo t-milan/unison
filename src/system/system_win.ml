@@ -90,6 +90,8 @@ external case_sensitive : string -> (unit -> unit) -> bool = "win_case_sensitive
 external no_seek_penalty : string -> (unit -> unit) -> bool = "win_no_seek_penalty"
 let windows_case_sensitive path = case_sensitive path (Domain.DLS.get read_poll)
 let windows_no_seek_penalty path = no_seek_penalty path (Domain.DLS.get read_poll)
+external windows_file_stats : Unix.file_descr -> Unix.LargeFile.stats option =
+  "win_file_stats"
 external physical_disk : string -> (unit -> unit) -> int option = "win_physical_disk"
 let windows_physical_disk path =
   let path = extendedPath path in
