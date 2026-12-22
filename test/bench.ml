@@ -13,7 +13,8 @@
                        (e.g. SSD -> USB HDD). Repeatable.
      --reps N          Repetitions per measurement (default 3).
      --cache MODE      warm | cold | both (default both).
-     --suites LIST     Default micro,hash,small,large. Also accepts workers.
+     --suites LIST     Default micro,engine,hash,small,large. Also accepts
+                       workers.
      --scale F         Multiply fixture sizes by F (default 1.0: 2,000 small
                        files, 4 x 16 MiB, 64 MiB hash file).
      --out FILE        Append results as JSON lines to FILE.
@@ -582,9 +583,180 @@ let bench_scenario t caches reps sc =
   fixture_done src
 
 (* ------------------------------------------------------------------ *)
+(* Compare stages over generated entries, without a file tree           *)
+
+let entry_props () =
+  let file = Filename.concat Util.unisonDir "bench_entry" in
+  write_file file 32 1 ~mtime:fixture_time;
+  let dir = Fspath.canonize (Some Util.unisonDir) in
+  let get name = (Fileinfo.get true dir (Path.fromString name)).Fileinfo.desc in
+  (get "bench_entry", get "")
+
+let fake_fingerprint =
+  let dir = lazy (Fspath.canonize (Some Util.unisonDir)) in
+  fun seed ->
+    Os.fullfingerprint_of_data (Fingerprint.of_blake3 (Blake3.string seed))
+      (Lazy.force dir) Path.empty `FILE
+
+(* [n] files, 100 per folder, as bench_compare.py writes them. [`New] is a
+   first scan and [`Changed] is one with every file rewritten. *)
+let generated_update (file, dir) kind n =
+  let stamp = Fileinfo.RescanStamp and ress = Osx.ressDummy in
+  let entry i =
+    let fp = fake_fingerprint (string_of_int i) in
+    let prev = match kind with
+      | `New -> Common.New
+      | `Changed -> Common.PrevFile (file, fake_fingerprint (Printf.sprintf "old %d" i), stamp, ress) in
+    (Name.fromString (Printf.sprintf "file-%07d.dat" i),
+     Common.Updates (Common.File (file, Common.ContentsUpdated (fp, stamp, ress)), prev))
+  in
+  let prev, perms = match kind with
+    | `New -> (Common.New, Common.PropsUpdated)
+    | `Changed -> (Common.PrevDir dir, Common.PropsSame) in
+  let folder children = Common.Updates (Common.Dir (dir, children, perms, false), prev) in
+  folder (List.init ((n + 99) / 100) (fun d ->
+      (Name.fromString (Printf.sprintf "folder-%05d" d),
+       folder (List.init (min 100 (n - d * 100)) (fun f -> entry (d * 100 + f))))))
+
+let generated_changes n =
+  let update = generated_update (entry_props ()) `Changed n in
+  [ ((Path.empty, update, []), (Path.empty, Common.NoUpdates, [])) ]
+
+(* Open two empty replicas in the isolated state directory. *)
+let with_empty_session name f =
+  let root side = Filename.concat Util.unisonDir (name ^ side) in
+  mkdir_p (root "_l");
+  mkdir_p (root "_r");
+  Context.with_context (Context.create ()) (fun () ->
+      Uicommon.Session.open_roots ~prefs (root "_l") (root "_r");
+      let scan = Uicommon.Session.scan ~displayWaitMessage:(fun () -> ()) () in
+      check "empty scan" ~expected:0 (List.length scan.items);
+      Fun.protect ~finally:Uicommon.Session.close_session f)
+
+let bench_engine reps =
+  let n = scaled 100_000 in
+  let props = entry_props () in
+  let ph = Phases.create () in
+  let timed name f =
+    Gc.compact ();
+    let r, dt = time_it f in
+    Phases.add ph name dt ~extra:[ ("us/entry", Json.Float (dt *. 1e6 /. float n)) ];
+    r
+  in
+  let found = generated_update props `New n in
+  let changes = generated_changes n in
+  for rep = 1 to reps do
+    with_empty_session (Printf.sprintf "engine_%d" rep) (fun () ->
+        let both = [ ((Path.empty, found, []), (Path.empty, found, [])) ] in
+        let items, equal, _ =
+          timed "reconcile-equal+save" (fun () -> Recon.reconcileAll both) in
+        check "equal files left to sync" ~expected:0 (List.length items);
+        check "equal files found" ~expected:1 (Bool.to_int equal);
+        let _, count, _ = timed "equal-json" (fun () -> Uiipc.equal_items_json [||]) in
+        check "matching files" ~expected:n count;
+        let archive = Update.getSubArchiveLocal Path.empty in
+        let data = timed "archive-write" (fun () -> Umarshal.to_string Update.marchive archive) in
+        let parsed = timed "archive-read" (fun () -> Umarshal.from_string Update.marchive data 0) in
+        let files = ref [] in
+        Update.iterFiles (Fspath.canonize (Some Util.unisonDir)) Path.empty parsed
+          (fun _ path fp -> files := (path, fp) :: !files);
+        check "archived files" ~expected:n (List.length !files);
+        let files = List.rev !files in
+        let cache = Filename.concat Util.unisonDir "bench_fpcache" in
+        Fpcache.init true false cache;
+        timed "fpcache-write" (fun () ->
+            List.iter (fun (path, fp) ->
+                Fpcache.save path (fst props, fp, Fileinfo.RescanStamp, Osx.ressDummy)) files;
+            Fpcache.finish ());
+        timed "fpcache-read" (fun () -> Fpcache.init true false cache);
+        check "uncached files" ~expected:0
+          (List.length (List.filter (fun (path, _) -> Fpcache.canPrefetch path) files));
+        Fpcache.finish ();
+        let items, _, _ = timed "reconcile-changed" (fun () -> Recon.reconcileAll changes) in
+        check "changed files" ~expected:n (List.length items);
+        let items = Array.of_list items in
+        let json, _ = timed "json-build" (fun () -> Uiipc.items_and_summary_json items) in
+        let text = timed "json-encode" (fun () -> Json.to_string json) in
+        if String.length text < 100 * n then failwith "benchmark JSON is too short")
+  done;
+  Printf.printf "\n== compare stages, %d generated files per side ==\n%!" n;
+  Phases.report ph ~target:(Printf.sprintf "%d entries" n) ~media:"cpu" ~cache_mode:"-"
+    ~suite:"engine"
+
+(* Stand in for the engine behind [bench_compare.py --client-only]. Answer
+   Compare at once with [n] changed files in the production wire format, so
+   the time is spent in the pipe, the client's parser and its presenter. *)
+let serve_client n =
+  set_binary_mode_out stdout true;
+  let send j = print_string (Json.to_string j); print_char '\n'; flush stdout in
+  let items, summary = with_empty_session "client" (fun () ->
+      let items, _, _ = Recon.reconcileAll (generated_changes n) in
+      Uiipc.items_and_summary_json (Array.of_list items)) in
+  let result = Json.to_string (Json.Object [
+      ("aborted", Json.Bool false); ("items", items); ("summary", summary);
+      ("any_equal_updates", Json.Bool false); ("dangerous_paths", Json.Array []);
+      ("found_archives", Json.Bool true); ("equal_items", Json.Array []);
+      ("equal_count", Json.int 0); ("equal_bytes", Json.int 0) ]) in
+  send (Json.Object [ ("event", Json.String "ready"); ("data", Json.Object [
+      ("protocol_version", Json.int Uiipc.protocol_version);
+      ("unison_version", Json.String Uutil.myVersion);
+      ("unison_dir", Json.String Util.unisonDir) ]) ]);
+  try
+    while true do
+      let request = Json.of_string (input_line stdin) in
+      let field k j = Option.value ~default:Json.Null (Json.member k j) in
+      let id = field "id" request in
+      match field "method" request with
+      | Json.String "scan" ->
+          Printf.printf "{\"id\":%s,\"result\":%s}\n%!" (Json.to_string id) result
+      | Json.String "open_profile" ->
+          let params = field "params" request in
+          send (Json.Object [ ("id", id); ("result", Json.Object [
+              ("profile", Json.String ""); ("root1", field "root1" params);
+              ("root2", field "root2" params) ]) ])
+      | Json.String "list_profiles" ->
+          send (Json.Object [ ("id", id); ("result", Json.Object [ ("profiles", Json.Array []) ]) ])
+      | Json.String "quit" -> raise End_of_file
+      | _ -> send (Json.Object [ ("id", id); ("result", Json.Object []) ])
+    done
+  with End_of_file -> ()
+
+(* ------------------------------------------------------------------ *)
 (* Comparison of two result files                                       *)
 
+(* Exact two-sided rank-sum test: the probability that two sets of samples
+   from identical builds differ in rank at least this much. Ties share their
+   average rank. Ranks are doubled to stay integral. The same test is in
+   bench_compare.py. *)
+let rank_sum_p a b =
+  let a = Array.of_list a and b = Array.of_list b in
+  let all = Array.append a b in
+  let count f = Array.fold_left (fun n x -> if f x then n + 1 else n) 0 all in
+  let rank v = 2 * count (fun x -> x < v) + count (fun x -> x = v) + 1 in
+  let k = Array.length a and n = Array.length all in
+  let ranks = Array.map rank all in
+  let total = Array.fold_left (+) 0 ranks in
+  (* ways.(size).(sum): subsets of the ranks seen so far *)
+  let ways = Array.make_matrix (k + 1) (total + 1) 0. in
+  ways.(0).(0) <- 1.;
+  Array.iter (fun r ->
+      for size = k downto 1 do
+        for sum = total downto r do
+          ways.(size).(sum) <- ways.(size).(sum) +. ways.(size - 1).(sum - r)
+        done
+      done) ranks;
+  let distance sum = abs (sum * n - k * total) in
+  let observed = distance (Array.fold_left (fun s v -> s + rank v) 0 a) in
+  let extreme = ref 0. and every = ref 0. in
+  Array.iteri (fun sum w ->
+      every := !every +. w;
+      if distance sum >= observed then extreme := !extreme +. w) ways.(k);
+  !extreme /. !every
+
+let significance = 0.01
+
 let load_results file =
+  let build = ref None in
   let ic = open_in file in
   let rec loop acc =
     match input_line ic with
@@ -601,23 +773,28 @@ let load_results file =
                                        | _ -> None) l
           | None -> []
         in
+        let this = (str "label", str "commit") in
+        if Option.value ~default:this !build <> this then
+          failwith (file ^ " holds results from more than one label or commit");
+        build := Some this;
         let key = (str "suite", str "bench", str "target", str "cache") in
         loop ((key, samples) :: acc)
   in
-  (* Later runs of the same measurement replace earlier ones. *)
+  (* Alternated runs append to the same file. Pool their samples. *)
   let tbl = Hashtbl.create 64 and order = ref [] in
   List.iter
     (fun (k, s) ->
       if not (Hashtbl.mem tbl k) then order := k :: !order;
-      Hashtbl.replace tbl k s)
+      Hashtbl.replace tbl k (Option.value ~default:[] (Hashtbl.find_opt tbl k) @ s))
     (loop []);
   (List.rev !order, tbl)
 
 let compare_files base_file new_file =
   let _, base = load_results base_file in
   let order, next = load_results new_file in
-  Printf.printf "%-6s %-24s %-28s %-11s %10s %10s %8s  %s\n"
-    "suite" "bench" "target" "cache" "base ms" "new ms" "delta" "verdict";
+  let compared = ref 0 in
+  Printf.printf "%-6s %-24s %-28s %-11s %7s %10s %10s %8s %7s  %s\n"
+    "suite" "bench" "target" "cache" "n" "base ms" "new ms" "delta" "p" "verdict";
   List.iter
     (fun ((suite, bench, target, cache) as k) ->
       match Hashtbl.find_opt base k with
@@ -625,17 +802,31 @@ let compare_files base_file new_file =
       | Some b ->
           let n = Hashtbl.find next k in
           let mb = median b and mn = median n in
+          let p = rank_sum_p b n in
+          let best = rank_sum_p (List.map (fun _ -> 0.) b) (List.map (fun _ -> 1.) n) in
           let verdict =
-            if list_max n < list_min b then "faster"
-            else if list_min n > list_max b then "SLOWER"
-            else "within noise"
+            if best > significance then "too few samples"
+            else if p > significance || mn = mb then "within noise"
+            else if mn < mb then "faster"
+            else "SLOWER"
           in
-          Printf.printf "%-6s %-24s %-28s %-11s %10.1f %10.1f %+7.1f%%  %s\n" suite bench
-            target cache mb mn ((mn -. mb) /. mb *. 100.) verdict)
-    order
+          incr compared;
+          Printf.printf "%-6s %-24s %-28s %-11s %3d/%-3d %10.1f %10.1f %+7.1f%% %7.4f  %s\n"
+            suite bench target cache (List.length b) (List.length n) mb mn
+            ((mn -. mb) /. mb *. 100.) p verdict)
+    order;
+  Printf.printf
+    "\n%d comparisons at p <= %g. Identical builds would give up to %.1f false verdicts on average.\n"
+    !compared significance (float !compared *. significance)
 
 (* ------------------------------------------------------------------ *)
 (* Main                                                                 *)
+
+(* Keep engine console output out of the measurements, as the IPC UI does. *)
+let silence () =
+  Trace.messageDisplayer := (fun _ -> ());
+  Trace.sendLogMsgsToStderr := false;
+  Util.warnPrinter := Some (fun _ -> ())
 
 let () =
   let argv = Sys.argv in
@@ -643,8 +834,11 @@ let () =
     compare_files argv.(2) argv.(3);
     exit 0
   end;
+  (match Sys.getenv_opt "UNISON_BENCH_CLIENT_FILES" with
+   | Some n -> silence (); serve_client (int_of_string n); exit 0
+   | None -> ());
   let dirs = ref [] and pairs = ref [] and reps = ref 3 and caches = ref [ Warm; Cold ] in
-  let suites = ref [ "micro"; "hash"; "small"; "large" ] and home = ref None in
+  let suites = ref [ "micro"; "engine"; "hash"; "small"; "large" ] and home = ref None in
   let i = ref 1 in
   let arg () =
     if !i + 1 >= Array.length argv then failwith ("missing value for " ^ argv.(!i));
@@ -676,7 +870,7 @@ let () =
     incr i
   done;
   (* Storage suites only ever run in directories named explicitly. *)
-  if !dirs = [] && !pairs = [] then suites := List.filter (( = ) "micro") !suites;
+  if !dirs = [] && !pairs = [] then suites := List.filter (fun s -> s = "micro" || s = "engine") !suites;
   (* Re-exec once with UNISON set BEFORE Util.unisonDir is initialized so
      benchmarks never touch the user's real ~/.unison directory. *)
   if Sys.getenv_opt "UNISON_BENCH_HOME" = None then begin
@@ -699,10 +893,7 @@ let () =
     match st with Unix.WEXITED c -> exit c | _ -> exit 1
   end;
   meta_commit := git_commit ();
-  (* Keep engine console output out of the measurements, as the IPC UI does. *)
-  Trace.messageDisplayer := (fun _ -> ());
-  Trace.sendLogMsgsToStderr := false;
-  Util.warnPrinter := Some (fun _ -> ());
+  silence ();
   let caches = !caches and reps = !reps and suites = !suites in
   let cold_mode = if List.mem Cold caches then cache_name Cold else "n/a" in
   Printf.printf "=== Unison benchmark  commit=%s  reps=%d  scale=%g  cold mode=%s ===\n%!"
@@ -711,6 +902,7 @@ let () =
     Printf.printf
       "    (not elevated: cold runs purge file data only; NTFS metadata stays cached)\n%!";
   if List.mem "micro" suites then bench_micro reps;
+  if List.mem "engine" suites then bench_engine reps;
   let run_dirs = ref [] in
   let make_run_dir base =
     mkdir_p base;

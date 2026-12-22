@@ -1365,6 +1365,8 @@ let collect_equal_items flt items_arr =
    with _ -> ());
   (Json.Array (List.rev !acc), !equal_count, !equal_bytes)
 
+let equal_items_json items_arr = collect_equal_items empty_scan_filter items_arr
+
 let handle_scan params =
   let profile, ctx =
     match !current_state with

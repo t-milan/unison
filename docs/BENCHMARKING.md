@@ -6,6 +6,33 @@ Results from one fast NVMe SSD say little about the spinning disks and USB
 drives many people sync to, so each change is measured on several kinds of
 storage.
 
+## Quick check
+
+For everyday engine changes, compare the new build with a saved copy of the
+old one:
+
+```powershell
+python -B test/bench_compare.py --quick --pair C:\test C:\test --target NVMe `
+    --build base gui/build/tests/unison_compare_bench.exe C:\bench\base.exe `
+    --build new gui/build/tests/unison_compare_bench.exe _build/default/src/linktext.exe `
+    --out quick.jsonl
+```
+
+This alternates the builds for 10 repetitions over 5,000 small files per side
+and prints a verdict per phase. It took 43 s on the reference NVMe drive. It
+covers warm Compare only. Changes to transfers, file reads or hard drive
+behavior also need the suites below on the affected drives.
+
+The last column counts the engine's I/O calls. Windows keeps this count for
+every process, so it works with any engine build. Repeated
+unchanged runs gave the same count, and first comparisons varied by up to 10
+calls in 71,540. It includes reads, writes and
+operations such as listing a directory. It has not been checked whether opening
+a file counts, and calls do not all cost the same.
+
+For work that does not depend on the drive, use [generated data](#generated-data).
+It covers 100,000 entries without writing a file tree.
+
 ## Running
 
 ```
@@ -20,7 +47,7 @@ opam exec -- dune exec test/bench.exe -- --compare base.jsonl new.jsonl
 | `--pair SRC DST` | Sync from a replica on `SRC` to one on `DST`, e.g. SSD to USB disk. |
 | `--reps N` | Repetitions per measurement (default 3). |
 | `--cache warm\|cold\|both` | Cache state before each timed phase (default both). |
-| `--suites LIST` | Defaults to `micro,hash,small,large`. Request `workers` explicitly for the parallel fingerprint test. |
+| `--suites LIST` | Defaults to `micro,engine,hash,small,large`. Request `workers` explicitly for the parallel fingerprint test. |
 | `--scale F` | Multiply fixture sizes by `F`. |
 | `--out FILE` | Append one JSON line per measurement. |
 | `--label TEXT` | Free-form label stored with each result. |
@@ -36,6 +63,7 @@ normal Windows user.
 
 - **micro**: CPU only. BLAKE3 over 64 MiB in memory, archive-shaped
   `Umarshal` serialization of 40,000 nodes, and rsync checksum arrays.
+- **engine**: [Compare stages on generated entries](#generated-data).
 - **hash**: `Fingerprint.file` on one 64 MiB file and on 500 4 KiB files,
   read from the volume.
 - **workers**: [parallel file fingerprinting](#parallel-file-fingerprinting) on 4,000 small files per `--dir` target.
@@ -186,11 +214,17 @@ engines that predate `parallelhash`. Each build gets its own isolated
 | `one-percent` | Every hundredth left file rewritten with a later time. |
 | `all-changed` | With `--dense`, every left file rewritten. |
 
-Every row has a `cache` field. After the harness writes files, it times one
-extra repetition 0 with `cache` set to `fresh`. That run is the first to read
-the new files. Only the first build gets it, so never compare builds on it.
+Every row has a `cache` field. After writing files, the harness reads them
+once with 32 threads, outside the timers. The first read of a new file is slow,
+probably because Defender scans it. Reading 10,000 new files took 33 s with one
+thread and 5 s with 32. Later comparisons took about the same time either way.
+
+`--fresh` skips that step and times an extra repetition 0 with `cache` set to
+`fresh`. That run is the first to read the new files. Only the first build
+gets it, so never compare builds on it. Harness versions before December 22,
+2026 always did this. Add `--fresh` to reproduce their fresh rows.
 In the first measurements, fresh files took 39–99 seconds here instead of 2–4
-for 10,000 files. Repetitions 1 to `--reps` alternate the build order and
+for 10,000 files. Repetitions 1 to `--reps` (default 5) alternate the build order and
 are `warm` by default.
 
 `--cache cold` empties the system working set, writes modified pages and purges
@@ -214,6 +248,14 @@ repetition. Fresh runs never purge first.
 - After the timers, the harness checks the totals, matching count and bytes. It
   walks every result row to check path, descending order, selection and
   direction.
+
+With several builds, the harness ends by comparing `compare_ms` of each one
+with the first, using the [same test](#comparing) as the OCaml harness.
+The last column shows the median I/O calls for both builds.
+
+Client builds before December 22, 2026 checked for the result only on 15.6 ms
+timer ticks. With the same engine they reported 158 instead of 142 ms for an
+unchanged comparison of 5,000 files. Use one current client for all engines.
 
 The per-run timeout is 960 seconds or 50 ms per file, whichever is larger.
 Override it with `--timeout`. Print medians and ranges for one or more
@@ -257,6 +299,51 @@ used `std::vector` rows. To measure it, build `Compare_bench.cpp` against
 the exported sources of that revision. Use a copy of
 [`FakeSyncView.h`](../gui/tests/FakeSyncView.h) that stores a vector and implements `updateRow`.
 
+## Generated data
+
+These benchmarks run production code on generated results in the shape of the
+desktop comparison tree. They measure CPU and memory work. They say nothing
+about directory listings, file reads, Defender or drives.
+
+```powershell
+opam exec -- dune exec test/bench.exe -- --suites engine --label new --out new.jsonl
+python -B test/bench_compare.py --client-only --target local `
+    --build base C:\bench\unison_compare_bench.exe _build/default/test/bench.exe `
+    --build new gui/build/tests/unison_compare_bench.exe _build/default/test/bench.exe `
+    --out client.jsonl
+```
+
+The `engine` suite takes about 23 s for three repetitions. `--scale` changes
+the 100,000 entries. Use `--compare` on two result files.
+
+| Phase | Covers |
+|---|---|
+| `reconcile-equal+save` | First comparison of matching replicas, including both archive writes to the state directory. |
+| `equal-json` | Collecting the matching-file sample and totals. |
+| `archive-write`, `archive-read` | Encoding and decoding one archive in memory, without its file, checksum or headers. |
+| `fpcache-write`, `fpcache-read` | Saving and loading one fingerprint cache file. |
+| `reconcile-changed` | Every file changed on one side. |
+| `json-build`, `json-encode` | Building the differences and turning them into text. |
+
+`--client-only` times the C++ client. `bench.exe` takes the engine's place
+and answers Compare at once with the same generated changes, encoded by the
+production code. The time covers the pipe, parsing and the presenter. Use one
+`bench.exe` for every client.
+
+On December 22, 2026 the results were close to the [stages measured on a real
+tree](#where-compare-spends-its-time) with an older engine. Milliseconds at
+100,000 files:
+
+| Stage | Generated | Real tree, December 13 |
+|---|---:|---:|
+| First reconcile | 1,499 | 1,596 |
+| Reconcile, all changed | 648 | 694 |
+| Archive read, per side | 243 | 248 |
+| Fingerprint cache read, per side | 261 | 241–287 |
+| JSON build | 1,079 | 1,110 |
+| JSON encoding (real tree includes sending) | 962 | 1,125 |
+| Client, all changed | 1,848 | about 1,800 |
+
 ## Cache modes
 
 The following modes apply to the OCaml harness.
@@ -279,19 +366,29 @@ models a dataset larger than RAM, or a sync run long after the last access.
 ## Comparing
 
 `--compare BASE NEW` matches measurements by suite, bench, target and cache
-mode and prints the change in median. The verdict is `faster` or `SLOWER` only
-when the ranges of the samples do not overlap; otherwise it is `within noise`.
-With the default three repetitions that is a conservative test. Raise
-`--reps` when a difference matters and the verdict is `within noise`.
+mode and prints the change in median. Runs appended to the same file are pooled.
+Each file must hold one label and commit. The verdict is `faster` or `SLOWER`
+when an exact two-sided rank-sum test gives p ≤ 0.01, otherwise `within noise`.
+`too few samples` means that no result could reach that level. Five samples per
+build are enough, so alternate at least two runs of three.
+The last line says how many false verdicts to expect from identical builds.
+Repeat an isolated, unexpected `SLOWER` before acting on it.
+
+Until December 22, 2026 the verdict only required sample ranges not to overlap,
+and only the last run in each file counted. With three samples, identical builds
+got a false verdict in about 10% of comparisons, half of them `SLOWER`. Earlier
+verdicts in the results log used that rule.
 
 To evaluate a change:
 
 1. Run the baseline on the parent commit with `--label base --out base.jsonl`.
 2. Run the same command on the change with `--label new --out new.jsonl`.
-3. Run `--compare base.jsonl new.jsonl` and record the result in the roadmap.
+3. Repeat both steps, appending to the same files. Add rounds when a
+   difference matters and the verdict is `within noise`.
+4. Run `--compare base.jsonl new.jsonl` and record the result in the roadmap.
 
-A change counts as an improvement only if no target or cache mode reports
-`SLOWER`. Run both with the machine otherwise idle, on the same volumes, one
+A change counts as an improvement only if no target or cache mode reports a
+`SLOWER` that persists when repeated. Run both with the machine otherwise idle, on the same volumes, one
 volume at a time.
 
 ### Spinning disks: compare over the same fixture

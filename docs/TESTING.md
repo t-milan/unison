@@ -214,6 +214,19 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Benchmark harness · December 22, 2026
+
+Checks of the [quick preset and new verdict rule](BENCHMARKING.md#quick-check) and [generated data](BENCHMARKING.md#generated-data) on NVMe, not elevated. The only engine source change exports two result functions for the benchmarks.
+
+- The Python rank test matched brute-force enumeration on 200 random cases, including ties. `bench.exe --compare` matched Python on the same cases with each sample set split over two lines.
+- With 4,000 simulated pairs of identical builds, the old rule gave a false verdict in 9.9% of comparisons at three samples each. The new test gave 0.9% at ten samples each.
+- `--quick` with the same engine as both builds took 43 s and reported `within noise` for all three phases. Medians differed by less than 1%.
+- A 1,500-file `--fresh --dense` run reported automatic parallel reads as 30% faster than disabled ones on first comparison, and no difference in the other phases.
+- The `engine` suite checks its own counts: matching files, archived files, cached fingerprints and changed files. `--client-only` checks every row in the client.
+- With one engine, the client that polled for results took 10% longer than the new one on unchanged and 12% on 1% changed comparisons. I/O calls were the same in all ten unchanged runs, and varied by at most ten (of 71,540) in ten first comparisons. The first 1% changed run after rewriting files made 356 more calls than the other nine.
+- `dune runtest --force` passed, including 421 unit and 329 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.
+- Not run: elevated `--cache cold` and the hard drives.
+
 ## Last local verification · December 21, 2026
 
 ### Independent drives and official BLAKE3

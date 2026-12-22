@@ -31,6 +31,7 @@ static void require(bool ok, const std::string& why) {
 struct EngineUsage {
     unsigned long long peakBytes = 0, peakPrivateBytes = 0;
     double userMs = 0, kernelMs = 0;
+    unsigned long long reads = 0, writes = 0, others = 0;
 };
 
 // Read the engine's counters while it is still running. It is this
@@ -59,14 +60,17 @@ static EngineUsage engineUsage(const std::string& enginePath) {
     require(process != nullptr, "Cannot open the engine process");
     PROCESS_MEMORY_COUNTERS memory{};
     FILETIME created, exited, kernel, user;
+    IO_COUNTERS io{};
     bool ok = GetProcessMemoryInfo(process, &memory, sizeof(memory)) &&
+              GetProcessIoCounters(process, &io) &&
               GetProcessTimes(process, &created, &exited, &kernel, &user);
     CloseHandle(process);
     require(ok, "Cannot read engine counters");
     auto ms = [](FILETIME t) {
         return (static_cast<unsigned long long>(t.dwHighDateTime) << 32 | t.dwLowDateTime) / 1e4;
     };
-    usage = {memory.PeakWorkingSetSize, memory.PeakPagefileUsage, ms(user), ms(kernel)};
+    usage = {memory.PeakWorkingSetSize, memory.PeakPagefileUsage, ms(user), ms(kernel),
+             io.ReadOperationCount, io.WriteOperationCount, io.OtherOperationCount};
 #endif
     return usage;
 }
@@ -114,6 +118,7 @@ int main(int argc, char** argv) try {
         for (size_t i = 0; i < std::min<size_t>(64, view.rows.size()); ++i)
             if (view.rows[i].relPath.empty()) throw std::runtime_error("Empty row");
     };
+    const EngineUsage before = engineUsage(argv[1]);
     auto start = Clock::now();
     view.onCompare();
     // The Python harness enforces its own per-run timeout.
@@ -167,9 +172,11 @@ int main(int argc, char** argv) try {
     std::printf("{\"compare_ms\":%.3f,\"present_ms\":%.3f,\"search_ms\":%.3f,"
                 "\"restore_ms\":%.3f,\"sort_ms\":%.3f,\"peak_bytes\":%llu,"
                 "\"engine_peak_bytes\":%llu,\"engine_peak_private_bytes\":%llu,"
-                "\"engine_user_ms\":%.1f,\"engine_kernel_ms\":%.1f}\n",
+                "\"engine_user_ms\":%.1f,\"engine_kernel_ms\":%.1f,"
+                "\"engine_reads\":%llu,\"engine_writes\":%llu,\"engine_other_io\":%llu}\n",
                 compare, present, search, restore, sort, static_cast<unsigned long long>(peak),
-                usage.peakBytes, usage.peakPrivateBytes, usage.userMs, usage.kernelMs);
+                usage.peakBytes, usage.peakPrivateBytes, usage.userMs, usage.kernelMs,
+                usage.reads - before.reads, usage.writes - before.writes, usage.others - before.others);
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
