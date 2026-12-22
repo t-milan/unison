@@ -213,11 +213,13 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                     <TransferSummary id="summaryStrip" column="2" valign="center" />
                 </Grid>
                 <HDivider row="1" />
-                <Grid row="2" columns="auto,*,auto" columnspacing="8">
+                <Grid row="2" columns="auto,*,auto,auto" columnspacing="8">
                     <SyncElapsed id="syncElapsed" column="0" valign="center" visible="false" />
                     <Label id="lblStatus" column="1" text="Starting Unison engine..." style="caption"
                            color="secondary" valign="center" />
                     <ProgressBar id="progressBar" column="2" width="180" height="8" valign="center" visible="false" />
+                    <Button id="btnDetails" column="3" text="Details" width="72" height="24" valign="center" visible="false"
+                            tooltip="Open the sync progress window" />
                 </Grid>
             </Grid>
         </Border>
@@ -1102,14 +1104,15 @@ public:
     Uint64 nextTick() const override { return next_; }
     bool tick(Uint64 now) override {
         const auto seconds = (now - start_) / 1000;
-        next_ = start_ + (seconds + 1) * 1000;
+        next_ = now + 250; // More often than it changes: progress is sampled along with it
         std::ostringstream clock;
         clock << std::setfill('0');
         if (seconds >= 3600) clock << seconds / 3600 << ':';
         clock << std::setw(2) << seconds / 60 % 60 << ':' << std::setw(2) << seconds % 60;
-        setText(clock.str());
-        if (seconds > 0 && onTick) onTick();
-        return true;
+        const bool changed = clock.str() != getText();
+        if (changed) setText(clock.str());
+        if (now > start_ && onTick) onTick();
+        return changed;
     }
 
 private:
@@ -1195,6 +1198,7 @@ void VeloSyncView::bindWidgets() {
     summaryStrip_      = window_.getById<TransferSummary>("summaryStrip");
     lblStatus_         = window_.getById<velo::Label>("lblStatus");
     progressBar_       = window_.getById<velo::ProgressBar>("progressBar");
+    btnDetails_        = window_.getById<velo::Button>("btnDetails");
 
     if (btnFilterLtoR_) {
         btnFilterLtoR_->iconRender = [](velo::RenderContext& ctx, const SDL_Rect& r, SDL_Color col) {
@@ -1352,6 +1356,14 @@ void VeloSyncView::wireEvents() {
     if (auto* elapsed = window_.getById<SyncElapsed>("syncElapsed")) {
         elapsed->onTick = [this]() { if (onBusyTick) onBusyTick(); };
     }
+    btnDetails_->onClick = [this]() {
+        progressWindow_.open();
+        btnDetails_->setVisible(false);
+    };
+    progressWindow_.onPause  = [this](bool pause) { if (onPause) onPause(pause); };
+    progressWindow_.onStop   = [this]() { if (onAbort) onAbort(); };
+    progressWindow_.onClosed = [this]() { btnDetails_->setVisible(window_.isOpen()); };
+    window_.onClosed         = [this]() { progressWindow_.update(nullptr); };
     if (btnSettings_) btnSettings_->onClick = [this]() { openSettingsDialog(); };
     if (mnuSettings_) mnuSettings_->onClick = [this]() { openSettingsDialog(); };
     if (btnFilter_) btnFilter_->onClick = [this]() { openFilterDialog(); };
@@ -2271,6 +2283,7 @@ void VeloSyncView::setWindowTitle(const std::string& title) { window_.setTitle(t
 
 void VeloSyncView::setArchiveDir(const std::string& path) {
     archiveDir_ = path;
+    progressWindow_.setPreferencesDir(path);
     if (lblFooterCenter_ && !archiveDir_.empty()) {
         lblFooterCenter_->setToolTip("Unison archive and profiles directory:\n" + archiveDir_);
     }
@@ -2519,6 +2532,17 @@ void VeloSyncView::setProgress(double fraction, bool visible) {
     progressBar_->setValue(fraction);
 }
 
+void VeloSyncView::setSyncProgress(const SyncProgressState* state) {
+    if (!window_.isOpen()) return;
+    progressWindow_.update(state);
+    if (!state) btnDetails_->setVisible(false);
+}
+
+velo::Window& VeloSyncView::dialogParent() {
+    velo::Window* progress = progressWindow_.window();
+    return progress ? *progress : window_;
+}
+
 void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
     if (busy_ != caps.busy) window_.getById<SyncElapsed>("syncElapsed")->setRunning(caps.busy);
     busy_      = caps.busy;
@@ -2580,7 +2604,7 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
 }
 
 void VeloSyncView::showError(const std::string& title, const std::string& message) {
-    velo::showMessageBox(window_, title, message, {"OK"});
+    velo::showMessageBox(dialogParent(), title, message, {"OK"});
 }
 
 void VeloSyncView::showInfo(const std::string& title, const std::string& message) {
@@ -3205,7 +3229,10 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
 
 void VeloSyncView::showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                                      const std::string& acceptLabel, const std::string& cancelLabel) {
-    velo::showMessageBox(window_, title, message, {cancelLabel, acceptLabel}, [this, promptId](int choice) {
+    // The sync waits for the answer, so not behind a minimized window
+    velo::Window& parent = dialogParent();
+    if (&parent != &window_) parent.bringToFront();
+    velo::showMessageBox(parent, title, message, {cancelLabel, acceptLabel}, [this, promptId](int choice) {
         if (onPromptReply) onPromptReply(promptId, choice == 1);
     });
 }

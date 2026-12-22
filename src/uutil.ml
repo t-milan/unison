@@ -99,13 +99,16 @@ module File =
 type printers = {
   mutable progress : File.t -> Filesize.t -> string -> unit;
   mutable status : (string -> unit) option;
+  mutable entry : File.t -> [`Start of string | `Done] -> unit;
 }
 
 module State = Session_state.Make (struct
   type t = printers
   let ignore_progress _ _ _ = ()
-  let create () = { progress = ignore_progress; status = None }
-  let reset st = st.progress <- ignore_progress; st.status <- None
+  let ignore_entry _ _ = ()
+  let create () = { progress = ignore_progress; status = None; entry = ignore_entry }
+  let reset st =
+    st.progress <- ignore_progress; st.status <- None; st.entry <- ignore_entry
 end)
 
 let setProgressPrinter p = (State.current ()).progress <- p
@@ -117,6 +120,15 @@ let withProgressPrinter p f =
 
 let showProgress i bytes ch =
   if i <> File.dummy then (State.current ()).progress i bytes ch
+
+let withEntryPrinter p f =
+  let st = State.current () in
+  let previous = st.entry in
+  st.entry <- p;
+  Fun.protect ~finally:(fun () -> st.entry <- previous) f
+
+let showEntry i ev =
+  if i <> File.dummy then (State.current ()).entry i ev
 
 let setUpdateStatusPrinter p = (State.current ()).status <- p
 let withUpdateStatusPrinter p f =

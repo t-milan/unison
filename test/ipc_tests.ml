@@ -375,6 +375,100 @@ let test_drive_labels c tmp =
       ignore (ok "close_profile" [])
   | _ -> Printf.printf "Skipping drive label transfer (TEMP has no unique local label)\n%!"
 
+(* Pipelining a request behind "sync" makes the first poll see it, before
+   anything transfers, so these checks don't depend on timing. *)
+let test_pause c tmp =
+  let request method_name args = call_with_prompt_handler c method_name (Json.Object args) in
+  let ok method_name args = request method_name args |> expect_ok ("pause " ^ method_name) in
+  let dir name =
+    let path = Filename.concat tmp name in
+    Unix.mkdir path 0o700;
+    path in
+  let left = dir "pause_left" and right = dir "pause_right" in
+  let folder = Filename.concat left "photos" in
+  Unix.mkdir folder 0o700;
+  let sub = Filename.concat folder "raw" in
+  Unix.mkdir sub 0o700;
+  for i = 1 to 20 do
+    write_text (Filename.concat (if i <= 10 then folder else sub) (Printf.sprintf "%02d.txt" i)) "x"
+  done;
+  write_text (Filename.concat left "single.txt") "y";
+  let copied () = Sys.file_exists (Filename.concat right "single.txt")
+                  || Sys.file_exists (Filename.concat right "photos") in
+  let open_and_scan () =
+    ignore (ok "open_profile" ["root1", Json.string left; "root2", Json.string right]);
+    ignore (ok "scan" []);
+    c.events <- [] in
+  let post method_name =
+    let id = c.next_id in
+    c.next_id <- id + 1;
+    send_raw c (Json.Object ["id", Json.int id; "method", Json.string method_name;
+                             "params", Json.Object []]);
+    id in
+  let responses = Hashtbl.create 8 in
+  let rec wait_until pred =
+    if not (pred ()) then begin
+      let msg = read_frame c in
+      (match Json.member "event" msg, Json.member "id" msg with
+       | Some (Json.String name), _ ->
+           c.events <- (name, Option.value ~default:Json.Null (Json.member "data" msg)) :: c.events
+       | _, Some (Json.Int id) -> Hashtbl.replace responses (Int64.to_int id) msg
+       | _ -> ());
+      wait_until pred
+    end in
+  let response id = wait_until (fun () -> Hashtbl.mem responses id); Hashtbl.find responses id in
+  let paused v () =
+    List.exists (fun e -> e = ("sync_paused", Json.Object ["paused", Json.bool v])) c.events in
+
+  expect_err "pause without a sync" "unknown_method" (request "pause" []);
+  open_and_scan ();
+  let sync = post "sync" in
+  let pause = post "pause" in
+  wait_until (paused true);
+  check "pause acknowledged" (Json.member "result" (response pause)
+                              = Some (Json.Object ["paused", Json.bool true]));
+  expect_err "other requests wait while paused" "busy" (response (post "scan"));
+  check "nothing transferred while paused"
+    (not (copied ()) && not (Hashtbl.mem responses sync));
+  ignore (response (post "abort"));
+  let result = response sync |> expect_ok "abort while paused" in
+  check "abort ends a paused sync before any transfer"
+    (Json.member "aborted" result = Some (Json.Bool true) && not (copied ()) && paused false ());
+
+  open_and_scan ();
+  let sync = post "sync" in
+  ignore (post "pause");
+  wait_until (paused true);
+  ignore (response (post "resume"));
+  let result = response sync |> expect_ok "resumed sync" in
+  check "resumed sync completes"
+    (Json.member "aborted" result = Some (Json.Bool false) && paused false () && copied ()
+     && Sys.file_exists (Filename.concat right "photos/raw/20.txt"));
+  let progress key = List.filter_map (fun (name, data) ->
+    if name = "transfer_progress" then Json.member key data else None) c.events in
+  check "entries include everything inside a folder"
+    (List.for_all ((=) (Json.int 23)) (progress "entries_total")
+     && (match progress "entries_done" with last :: _ -> last = Json.int 23 | [] -> false));
+  let done_counts = List.filter_map Json.as_int (progress "entries_done") in
+  check "entry counts never go back" (List.sort (fun a b -> compare b a) done_counts = done_counts);
+  check "actions still count a folder once"
+    (List.for_all ((=) (Json.int 2)) (progress "items_total"));
+  ignore (ok "scan" []);
+
+  (* Deleting a folder is one action too. *)
+  let rec remove path =
+    if Sys.is_directory path then begin
+      Array.iter (fun n -> remove (Filename.concat path n)) (Sys.readdir path);
+      Unix.rmdir path
+    end else Unix.unlink path in
+  remove folder;
+  open_and_scan ();
+  ignore (ok "sync" ["confirm_big_deletes", Json.bool true]);
+  check "deleting a folder counts its contents"
+    (match progress "entries_done" with last :: _ -> last = Json.int 22 | [] -> false);
+  check "folder deleted" (not (Sys.file_exists (Filename.concat right "photos")));
+  ignore (ok "close_profile" [])
+
 let () =
   Random.self_init ();
   if Array.length Sys.argv < 2 then begin
@@ -1101,6 +1195,7 @@ let () =
            (Json.Object [("name", Json.string "work")])
          |> expect_ok "delete_profile");
       if Sys.win32 then test_drive_labels c tmp;
+      test_pause c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");
 

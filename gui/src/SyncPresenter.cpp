@@ -7,6 +7,7 @@
 #include <numeric>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 namespace unison {
 
@@ -35,6 +36,28 @@ bool propertiesOnly(const ReconItem& item) {
         return side && (side->status == "unchanged" || side->status == "props_changed");
     };
     return unchanged(item.root1) && unchanged(item.root2);
+}
+
+// As the engine counts an action: the files, links and folders it covers
+int64_t entryCount(const ReconItem& item) {
+    if (item.direction == "merge" || propertiesOnly(item)) return 1;
+    const bool right = item.direction == "left_to_right";
+    const auto &from = right ? item.root1 : item.root2, &to = right ? item.root2 : item.root1;
+    const auto& side = from && from->type != "absent" ? from : to;
+    return std::max(side ? side->itemCount : 1, 1);
+}
+
+double toSeconds(std::chrono::steady_clock::time_point time) {
+    return std::chrono::duration<double>(time.time_since_epoch()).count();
+}
+
+// A folder's own name, or the drive for its root
+std::string folderName(const std::string& path) {
+    const auto end = path.find_last_not_of("/\\");
+    if (end == std::string::npos) return path;
+    const auto slash = path.find_last_of("/\\", end);
+    const auto start = slash == std::string::npos ? 0 : slash + 1;
+    return path.substr(start, end + 1 - start);
 }
 
 bool isDirItem(const ReconItem& item) {
@@ -202,6 +225,9 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
         if (state_ == BusyState::Syncing) {
             lastProgressAt_ = std::chrono::steady_clock::now();
             lastActivity_ = msg;
+            const double now = toSeconds(lastProgressAt_);
+            if (msg.rfind("Checking ", 0) == 0) progress_.setOperation(now, SyncOperation::Checking, msg.substr(9));
+            else if (msg.rfind("Saving", 0) == 0) progress_.setOperation(now, SyncOperation::SavingHistory, "");
         }
         view_.setStatusText(isBusy() ? pairLabel_ + msg : msg);
     };
@@ -256,6 +282,46 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
         if (!p.path.empty()) oss << "   ·   " << p.path;
         view_.setStatusText(oss.str());
         view_.setProgress(overall, true);
+
+        // Whole sync: the engine's figures for this pair, the plan's for the others
+        SyncProgressTracker::Counts counts;
+        const bool entries = p.entriesTotal > 0; // Not from an older engine
+        counts.bytesDone = p.bytesDone;
+        counts.bytesTotal = p.bytesTotal;
+        counts.itemsDone = entries ? p.entriesDone : p.itemsDone;
+        counts.itemsTotal = entries ? p.entriesTotal : p.itemsTotal;
+        for (size_t i = 0; i < pairPlans_.size(); ++i) {
+            const auto active = static_cast<size_t>(activeEnginePair_);
+            if (i == active) continue;
+            counts.bytesTotal += pairPlans_[i].bytes;
+            counts.itemsTotal += pairPlans_[i].entries;
+            if (i > active) continue;
+            counts.bytesDone += pairPlans_[i].bytes;
+            counts.itemsDone += pairPlans_[i].entries;
+        }
+        const double now = toSeconds(lastProgressAt_);
+        progress_.progress(now, counts, overall);
+        const auto it = itemIndexMap_.find(itemLookupKey(activeEnginePair_, p.index));
+        auto operation = SyncOperation::Copying;
+        if (it != itemIndexMap_.end() && it->second < allItems_.size()) {
+            const auto& item = allItems_[it->second];
+            const auto action = actionIconFor(item);
+            if (action == SyncActionIcon::Merge) operation = SyncOperation::Merging;
+            else if (item.isDeletion) operation = SyncOperation::Deleting;
+            else if (propertiesOnly(item)) operation = SyncOperation::UpdatingDetails;
+            else if (action == SyncActionIcon::UpdateLeft || action == SyncActionIcon::UpdateRight)
+                operation = SyncOperation::Replacing;
+        }
+        progress_.setOperation(now, operation, p.entryPath.empty() ? p.path : p.entryPath);
+    };
+
+    engine_.onSyncPaused = [this](bool paused) {
+        if (state_ != BusyState::Syncing) return;
+        paused_ = paused;
+        lastProgressAt_ = std::chrono::steady_clock::now();
+        setHeld();
+        publishProgress();
+        if (!abortRequested_ && paused) view_.setStatusText(pairLabel_ + "Paused");
     };
 
     engine_.onItemDone = [this](const ItemDoneEvent& ev) {
@@ -281,6 +347,8 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
 
     engine_.onPrompt = [this](const PromptEvent& ev) {
         awaitingPrompt_ = true;
+        setHeld();
+        publishProgress();
         if (ev.kind == "confirm_big_deletes") {
             view_.showConfirmPrompt(ev.promptId, "Confirm Large Deletion", ev.message, "Delete Anyway", "Cancel Sync");
         } else if (ev.kind == "confirm_merge") {
@@ -298,7 +366,7 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
         restartingEngine_ = false;
         hasCompared_      = false;
         activeEnginePair_ = -1;
-        view_.setProgress(0.0, false);
+        endProgress();
         view_.setStatusText("Disconnected: " + reason);
         updateCapabilities();
     };
@@ -338,7 +406,8 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onCompare            = [this]() { runCompare(); };
     view_.onSync               = [this]() { runSync(); };
     view_.onAbort              = [this]() { abortSync(); };
-    view_.onBusyTick           = [this]() { checkStall(); };
+    view_.onPause              = [this](bool pause) { pauseSync(pause); };
+    view_.onBusyTick           = [this]() { busyTick(); };
     view_.onToggleItemCheck    = [this](size_t vis) { toggleItemCheck(vis); };
     view_.onCycleItemDirection = [this](size_t vis) { cycleItemDirection(vis); };
     view_.onSetDirection       = [this](const std::vector<size_t>& rows, const std::string& dir) {
@@ -378,6 +447,8 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onPromptReply = [this](int promptId, bool accepted) {
         awaitingPrompt_ = false;
         lastProgressAt_ = std::chrono::steady_clock::now();
+        setHeld();
+        publishProgress();
         engine_.replyPrompt(promptId, accepted);
     };
 }
@@ -661,7 +732,7 @@ void SyncPresenter::runCompare() {
 }
 
 void SyncPresenter::checkStall(std::chrono::steady_clock::time_point now) {
-    if (!isBusy() || awaitingPrompt_) return;
+    if (!isBusy() || awaitingPrompt_ || paused_) return;
     const auto stalledSecs =
         std::chrono::duration_cast<std::chrono::seconds>(now - lastProgressAt_).count();
     if (stalledSecs < 5) return;
@@ -850,6 +921,15 @@ void SyncPresenter::runSync() {
     pairLabel_ = pairLabel(vp.front(), vp.size(), pairs_.size());
     view_.setStatusText("Starting synchronization...");
     view_.setProgress(0.0, true);
+    pauseRequested_ = paused_ = false;
+    heldPair_ = nullptr;
+    progress_.start(toSeconds(lastProgressAt_));
+    SyncProgressTracker::Counts counts;
+    for (const auto& plan : pairPlans_) {
+        counts.bytesTotal += plan.bytes;
+        counts.itemsTotal += plan.entries;
+    }
+    progress_.progress(toSeconds(lastProgressAt_), counts, 0);
     updateCapabilities();
 
     // Fast path: single pair is already scanned & locked in the engine!
@@ -861,7 +941,7 @@ void SyncPresenter::runSync() {
                 state_            = BusyState::Idle;
                 hasCompared_      = false;
                 activeEnginePair_ = -1;
-                view_.setProgress(0.0, false);
+                endProgress();
                 view_.setStatusText("Synchronization failed: " + msg);
                 updateCapabilities();
                 view_.showError("Synchronization Failed", msg);
@@ -899,7 +979,7 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
     auto fail = [this](const std::string&, const std::string& msg) {
         invalidateComparison();
         state_ = BusyState::Idle;
-        view_.setProgress(0.0, false);
+        endProgress();
         view_.setStatusText("Synchronization failed: " + msg);
         updateCapabilities();
         view_.showError("Synchronization Failed", msg);
@@ -907,6 +987,14 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
     auto sync = [this, stepIdx, validPairIndices, accum, fail]() {
         if (abortRequested_) {
             syncPairStep(stepIdx, validPairIndices, accum);
+            return;
+        }
+        if (pauseRequested_) {
+            // The previous pair finished before the pause reached it
+            heldPair_ = [this, stepIdx, validPairIndices, accum]() { syncPairStep(stepIdx, validPairIndices, accum); };
+            paused_ = true;
+            setHeld();
+            publishProgress();
             return;
         }
         engine_.sync(!settings_.confirmBigDeletes,
@@ -949,7 +1037,7 @@ void SyncPresenter::finishSync(const SyncResult& res) {
     engine_.closeProfile(nullptr, nullptr);
     hasCompared_      = false;
     activeEnginePair_ = -1;
-    view_.setProgress(0.0, false);
+    endProgress();
 
     std::ostringstream oss;
     const bool incomplete = !res.failed.empty() || !res.partial.empty() || res.notStarted > 0;
@@ -961,6 +1049,83 @@ void SyncPresenter::finishSync(const SyncResult& res) {
     oss << "   ·   Compare again (F5) to check both sides.";
     view_.setStatusText(oss.str());
     updateCapabilities();
+}
+
+void SyncPresenter::pauseSync(bool pause) {
+    if (state_ != BusyState::Syncing || abortRequested_ || awaitingPrompt_ || pause == pauseRequested_) return;
+    pauseRequested_ = pause;
+    lastProgressAt_ = std::chrono::steady_clock::now();
+    if (heldPair_) {
+        paused_ = false;
+        setHeld();
+        std::exchange(heldPair_, nullptr)();
+    } else if (pause) {
+        engine_.pauseSync();
+    } else {
+        engine_.resumeSync();
+    }
+    view_.setStatusText(pairLabel_ + (pause ? "Pausing..." : "Resuming synchronization..."));
+    publishProgress();
+}
+
+void SyncPresenter::setHeld() { progress_.setHeld(toSeconds(lastProgressAt_), paused_ || awaitingPrompt_); }
+
+void SyncPresenter::busyTick(std::chrono::steady_clock::time_point now) {
+    checkStall(now);
+    publishProgress(now);
+}
+
+void SyncPresenter::publishProgress(std::chrono::steady_clock::time_point now) {
+    if (state_ != BusyState::Syncing) return;
+    const double seconds = toSeconds(now);
+    progress_.tick(seconds);
+    SyncProgressState state;
+    progress_.fill(seconds, state);
+
+    const auto valid = validPairs();
+    size_t pair = activeEnginePair_ >= 0 ? static_cast<size_t>(activeEnginePair_) : valid.empty() ? 0 : valid.front();
+    if (pair < pairs_.size() && pair < pairPlans_.size()) {
+        const auto& plan = pairPlans_[pair];
+        state.from = folderName(pairs_[pair].left);
+        state.to = folderName(pairs_[pair].right);
+        state.bothWays = plan.toLeft && plan.toRight;
+        if (plan.toLeft && !plan.toRight) std::swap(state.from, state.to);
+    }
+    const auto step = std::find(valid.begin(), valid.end(), pair);
+    if (valid.size() > 1 && step != valid.end())
+        state.pairText = "Pair " + std::to_string(step - valid.begin() + 1) + " of " + std::to_string(valid.size());
+
+    const auto show = [&state](SyncOperation operation, const char* text) {
+        state.operation = operation;
+        state.operationText = text;
+        state.note.clear();
+        state.slow = false;
+    };
+    if (state.operation == SyncOperation::SavingHistory && step != valid.end() && step + 1 == valid.end())
+        state.timeText = "Finishing up";
+    if (abortRequested_) {
+        show(SyncOperation::Stopping, "Stopping…");
+        state.note = "Finishing the current step safely";
+        state.timeText = "Stopping";
+    } else if (awaitingPrompt_) {
+        show(SyncOperation::WaitingForAnswer, "Waiting for your answer");
+    } else if (paused_ && pauseRequested_) {
+        show(SyncOperation::Paused, "Paused");
+    } else if (pauseRequested_) {
+        show(SyncOperation::Pausing, "Pausing…");
+        state.note = "Finishing the current step first";
+    }
+    state.paused = pauseRequested_;
+    state.canStop = !abortRequested_;
+    state.canPause = !abortRequested_ && !awaitingPrompt_;
+    view_.setSyncProgress(&state);
+}
+
+void SyncPresenter::endProgress() {
+    pauseRequested_ = paused_ = false;
+    heldPair_ = nullptr;
+    view_.setProgress(0.0, false);
+    view_.setSyncProgress(nullptr);
 }
 
 void SyncPresenter::abortSync() {
@@ -978,6 +1143,8 @@ void SyncPresenter::abortSync() {
         lastProgressAt_ = std::chrono::steady_clock::now();
         view_.setStatusText("Aborting synchronization...");
         engine_.abortSync();
+        publishProgress();
+        if (heldPair_) std::exchange(heldPair_, nullptr)();
     } else if (state_ == BusyState::Comparing) {
         if (!abortRequested_) {
             abortRequested_ = true;
@@ -1207,6 +1374,7 @@ bool SyncPresenter::itemIsExcluded(const ReconItem& item) {
 
 void SyncPresenter::computeStats() {
     pairWork_.assign(pairs_.size(), 0.0);
+    pairPlans_.assign(pairs_.size(), {});
     ViewStats st;
     st.totalItems    = static_cast<int>(allItems_.size());
     st.countEqual    = equalCount_;
@@ -1246,12 +1414,16 @@ void SyncPresenter::computeStats() {
         ++st.activeItems;
         // Match Session.propagate's one unit per action plus planned bytes.
         ++pairWork_[item.pairIndex];
+        auto& plan = pairPlans_[item.pairIndex];
+        plan.entries += entryCount(item);
         if (action == SyncActionIcon::Merge) {
+            plan.toLeft = plan.toRight = true;
             ++st.merges;
             continue;
         }
         const bool right = item.direction == "left_to_right";
         auto& dest = right ? st.toRight : st.toLeft;
+        (right ? plan.toRight : plan.toLeft) = true;
         if (item.isDeletion) {
             ++dest.deleted;
             ++st.countDeletes;
@@ -1262,6 +1434,7 @@ void SyncPresenter::computeStats() {
         (right ? st.bytesToRight : st.bytesToLeft) += item.sizeBytes;
         st.totalBytes += item.sizeBytes;
         pairWork_[item.pairIndex] += item.sizeBytes;
+        plan.bytes += item.sizeBytes;
         if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
         else if (propertiesOnly(item)) ++dest.properties;
         else ++dest.replaced;

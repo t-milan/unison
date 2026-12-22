@@ -119,6 +119,9 @@ public:
     }
     void replyPrompt(int, bool) override {}
     void abortSync() override {}
+    int pauseCalls = 0, resumeCalls = 0;
+    void pauseSync() override { ++pauseCalls; }
+    void resumeSync() override { ++resumeCalls; }
 };
 
 } // namespace
@@ -211,7 +214,7 @@ int main(int argc, char** argv) {
           elapsed->isVisible() && elapsed->nextTick() && elapsed->bounds.w > 0 &&
           status->toolTip() == status->getText() && status->bounds.w > 0 &&
           status->bounds.x + status->bounds.w <= win.getById<velo::ProgressBar>("progressBar")->bounds.x);
-    elapsed->tick(elapsed->nextTick() + 3660000);
+    elapsed->tick(elapsed->nextTick() + 3661000);
     view.setCapabilities(busy);
     check("clock advances without IPC and survives a busy refresh", elapsed->getText() == "1:01:01");
     view.setProgress(0.0, false);

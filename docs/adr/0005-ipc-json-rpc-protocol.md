@@ -62,10 +62,11 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 - `sync` `{confirm_big_deletes?: bool}` → runs two-phase propagation, handles interactive `confirm_big_deletes` and `confirm_merge` via `prompt` events + `prompt_reply` requests, commits & unlocks archives; returns `{transferred, skipped, failed, partial, not_started, aborted, exit_code}`
 - `prompt_reply` `{prompt_id: int, accept: bool}` → answers an active `prompt` event
 - `abort` requests cooperative cancellation by polling stdin. On Windows the engine polls while waiting for directory listings, directory identity, case sensitivity or SSD detection during `open_profile`, `scan` and `sync`. During Sync this sets a flag for the next safe stopping point. Sync also polls before transfers, during transfer progress and large fingerprint rechecks, and before deletions. Rechecks can emit the existing `status` event without adding to byte counts. Other blocking system calls can delay polling.
+- `pause` and `resume` → `{paused: bool}`. Accepted only while `sync` runs; otherwise `unknown_method`, and `busy` while a prompt awaits its reply. The reply confirms the request. The engine stops at the next progress report or before the next action, with no file I/O outstanding, and then sends `sync_paused`. While paused it keeps the archive locks, answers `abort`, `pause` and `resume`, and refuses other requests with `busy`. The checks before a file is installed run after its copy, so they see changes made during the pause. A closed stdin aborts. Each `sync` starts unpaused.
 - `quit` → unlocks archives and exits cleanly
 
 **Events**:
-- `ready`, `status`, `warning`, `scan_progress`, `transfer_progress`, `item_done`, `prompt`
+- `ready`, `status`, `warning`, `scan_progress`, `transfer_progress`, `item_done`, `prompt`, `sync_paused`
 
 `scan_progress` retains the relative `path` string. Three optional fields extended version 1. A path-only sender remains supported.
 
@@ -78,6 +79,15 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 Phase boundaries are sent even for quick scans. Intermediate path reports use the scanner's existing roughly 50 ms throttle. The event provides no denominator or promise of regular updates while a filesystem call blocks. The desktop measures elapsed time locally and prefers these events over generic scan status text.
 
 `transfer_progress` continues to describe one active session. The desktop weights its `percent` by planned bytes plus one unit per active action to estimate overall progress across retained pairs. This gives zero-byte actions weight. The path, action and byte counters, rate and ETA refer to the current pair. Only the final `sync` response reports the outcome.
+
+Later version 2 engines add three members. A client must accept their absence.
+
+| Field | Meaning |
+|---|---|
+| `entry_path` | The file, link or folder being processed, perhaps inside the folder at `path`. |
+| `entries_done`, `entries_total` | Files, links and folders, unlike `items_done` and `items_total`, which count actions. Copying, replacing or deleting a folder counts everything in it. A merge or a change of properties counts as one. A finished action counts in full, even if it failed. |
+
+`sync_paused` `{paused: bool}` reports that work has stopped, or goes on again after `resume` or `abort`.
 
 ### Items
 

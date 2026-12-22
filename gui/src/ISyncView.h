@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SyncProgress.h"
 #include "SyncTypes.h"
 
 #include <functional>
@@ -207,6 +208,8 @@ public:
     virtual void setViewFilters(const ViewFilterState& filters, const ViewStats& stats)         = 0;
     virtual void setStatusText(const std::string& text)                                         = 0;
     virtual void setProgress(double fraction, bool visible)                                     = 0;
+    // While syncing, a few times a second; without a state once it is over
+    virtual void setSyncProgress(const SyncProgressState* state)                                = 0;
     virtual void setCapabilities(const UiCapabilities& caps)                                    = 0;
     virtual void showError(const std::string& title, const std::string& message)                = 0;
     virtual void showInfo(const std::string& title, const std::string& message)                 = 0;
@@ -235,7 +238,8 @@ public:
     std::function<void()> onCompare;
     std::function<void()> onSync;
     std::function<void()> onAbort;
-    std::function<void()> onBusyTick;
+    std::function<void(bool paused)> onPause;
+    std::function<void()> onBusyTick; // A few times a second while busy
 
     std::function<void(size_t visibleRow)> onToggleItemCheck;
     std::function<void(size_t visibleRow)> onCycleItemDirection;

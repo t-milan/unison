@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "FakeSyncView.h"
@@ -205,6 +206,9 @@ public:
         lastPromptAccepted = accept;
     }
 
+    int pauseCalls = 0, resumeCalls = 0;
+    void pauseSync() override { ++pauseCalls; }
+    void resumeSync() override { ++resumeCalls; }
     void abortSync() override { ++abortCalls; }
 };
 
@@ -738,6 +742,104 @@ int main() {
     engine.emitReady();
     check("Compare reconnects with the existing folders", engine.running && presenter.isBusy() &&
           presenter.folderPairs().size() == savedPairs.size());
+
+    // Progress window: whole-sync totals, pausing, and a pause between pairs
+    {
+        FakeEngineClient e;
+        FakeSyncView v;
+        SyncPresenter p(e, v);
+        e.running = true;
+        v.onFolderPathChanged(0, false, "C:/Work/Projects");
+        v.onFolderPathChanged(0, true, "E:/");
+        v.onAddFolderPair();
+        v.onFolderPathChanged(1, false, "C:/Photos/");
+        v.onFolderPathChanged(1, true, "E:/Photos");
+        ReconItem folder;
+        folder.kind      = "different";
+        folder.path      = "art";
+        folder.direction = "left_to_right";
+        folder.sizeBytes = 4000;
+        folder.root1     = ReplicaState{"dir", "created", "", 4000, 5, 0, "", {}, {}, 0};
+        folder.root2     = ReplicaState{"absent", "unchanged", "", 0, 0, 0, "", {}, {}, 0};
+        ReconItem gone = folder;
+        gone.index      = 1;
+        gone.path       = "old";
+        gone.isDeletion = true;
+        gone.sizeBytes  = 0;
+        gone.root1      = ReplicaState{"absent", "deleted", "", 0, 0, 0, "", {}, {}, 0};
+        gone.root2      = ReplicaState{"dir", "unchanged", "", 900, 3, 0, "", {}, {}, 0};
+        e.nextScan.items = {folder, gone};
+        v.onCompare();
+        e.deferSync = true;
+        v.onSync();
+        const auto soon = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+        p.busyTick(soon);
+        check("progress starts with the plan of every pair", v.syncProgress &&
+              v.syncProgress->itemsText == "0 of 16 items" && v.syncProgress->bytesText == "0.0 of 7.8 KB" &&
+              v.syncProgress->pairText == "Pair 1 of 2" && v.syncProgress->canPause && v.syncProgress->canStop);
+        check("progress names the folders", v.syncProgress->from == "Projects" && v.syncProgress->to == "E:" &&
+              !v.syncProgress->bothWays);
+
+        TransferProgress t{0, "art", 0, 4000, 0, 2, 1000, 4000, 25.0, 0, ""};
+        t.entryPath    = "art/small/oak.png";
+        t.entriesDone  = 2;
+        t.entriesTotal = 8;
+        e.onTransferProgress(t);
+        p.busyTick(soon);
+        check("progress shows the file inside the folder", v.syncProgress->path == "art/small/oak.png" &&
+              v.syncProgress->itemsText == "2 of 16 items" &&
+              v.syncProgress->operation == SyncOperation::Copying);
+        t.index = 1;
+        t.entryPath = "old";
+        e.onTransferProgress(t);
+        p.busyTick(soon);
+        check("progress tells deleting from copying", v.syncProgress->operation == SyncOperation::Deleting);
+        e.onStatus("Saving synchronizer state");
+        p.busyTick(soon);
+        check("first pair is not the finish", v.syncProgress->operation == SyncOperation::SavingHistory &&
+              v.syncProgress->timeText != "Finishing up");
+
+        v.onPause(true);
+        v.onPause(true);
+        check("pause asks once and waits for the engine", e.pauseCalls == 1 && v.syncProgress->paused &&
+              v.syncProgress->operation == SyncOperation::Pausing);
+        e.onSyncPaused(true);
+        check("engine confirms the pause", v.syncProgress->operation == SyncOperation::Paused);
+        p.checkStall(std::chrono::steady_clock::now() + std::chrono::seconds(60));
+        check("a pause is no stall", v.status.find("Still waiting") == std::string::npos);
+        v.onPause(false);
+        e.onSyncPaused(false);
+        check("resume continues", e.resumeCalls == 1 && !v.syncProgress->paused &&
+              v.syncProgress->operation != SyncOperation::Paused);
+
+        e.onPrompt(PromptEvent{7, "confirm_merge", "", "?", {}});
+        check("no pausing during a question", !v.syncProgress->canPause &&
+              v.syncProgress->operation == SyncOperation::WaitingForAnswer);
+        v.onPause(true);
+        check("a pause during a question is ignored", e.pauseCalls == 1);
+        v.onPromptReply(7, true);
+
+        v.onPause(true); // The first pair finishes before it arrives
+        const int calls = e.syncCalls;
+        std::exchange(e.pendingSyncOk, nullptr)(SyncResult{});
+        check("pause holds the next pair", e.syncCalls == calls && v.syncProgress &&
+              v.syncProgress->operation == SyncOperation::Paused && v.syncProgress->pairText == "Pair 2 of 2");
+        v.onPause(false);
+        check("resume starts the held pair", e.syncCalls == calls + 1 && !v.syncProgress->paused);
+        e.onTransferProgress(t);
+        p.busyTick(soon);
+        check("second pair adds to the first", v.syncProgress->itemsText == "10 of 16 items");
+        std::exchange(e.pendingSyncOk, nullptr)(SyncResult{});
+        check("progress ends with the sync", !v.syncProgress && !p.isBusy());
+
+        v.onCompare();
+        v.onSync();
+        v.onPause(true);
+        std::exchange(e.pendingSyncOk, nullptr)(SyncResult{});
+        v.onAbort();
+        check("stop works while the next pair is held", !p.isBusy() && !v.syncProgress &&
+              v.status.rfind("Sync cancelled", 0) == 0);
+    }
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

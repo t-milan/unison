@@ -204,6 +204,9 @@ module Session : sig
     percent : float;
     rate_bytes_per_sec : float;
     eta : string;
+    entry_path : string; (* May be inside the directory at [path] *)
+    entries_done : int;  (* Files, links and directories, unlike items *)
+    entries_total : int;
   }
 
   type item_outcome =

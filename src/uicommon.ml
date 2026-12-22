@@ -1267,6 +1267,9 @@ module Session = struct
     percent : float;
     rate_bytes_per_sec : float;
     eta : string;
+    entry_path : string; (* May be inside the directory at [path] *)
+    entries_done : int;  (* Files, links and directories, unlike items *)
+    entries_total : int;
   }
 
   type item_outcome =
@@ -1463,7 +1466,26 @@ module Session = struct
     ri : Common.reconItem;
     mutable bytes_transferred : Uutil.Filesize.t;
     bytes_to_transfer : Uutil.Filesize.t;
+    mutable entries_done : int;
+    entries : int;
   }
+
+  (* What one action covers. Replacing or deleting a directory counts
+     everything in it, a change of properties or a merge only itself. *)
+  let entry_count ri =
+    let count from_rc to_rc =
+      max 1 (fst (if from_rc.typ = `ABSENT then to_rc.size else from_rc.size))
+    in
+    match ri.replicas with
+    | Problem _ -> 0
+    | Different { rc1 = { status = `Unchanged | `PropsChanged; _ };
+                  rc2 = { status = `Unchanged | `PropsChanged; _ }; _ } -> 1
+    | Different { rc1; rc2; direction; _ } ->
+        match direction with
+        | Replica1ToReplica2 -> count rc1 rc2
+        | Replica2ToReplica1 -> count rc2 rc1
+        | Merge -> 1
+        | Conflict _ -> 0
 
   let propagate
       ?(on_progress = fun _ -> ())
@@ -1497,6 +1519,8 @@ module Session = struct
               ri;
               bytes_transferred = Uutil.Filesize.zero;
               bytes_to_transfer = Common.riLength ri;
+              entries_done = 0;
+              entries = entry_count ri;
             })
           (Array.of_list reconItemList)
       in
@@ -1507,6 +1531,15 @@ module Session = struct
       let total_to_transfer =
         Uutil.Filesize.(
           add total_bytes_to_transfer (ofInt total_items_to_transfer))
+      in
+      let entries_total =
+        Array.fold_left (fun n item -> n + item.entries) 0 items in
+      let entries_done = ref 0 in
+      let entry_path = ref "" in
+      let finish_entries item n =
+        let n = min n (item.entries - item.entries_done) in
+        item.entries_done <- item.entries_done + n;
+        entries_done := !entries_done + n
       in
       let sta = Stats.init total_bytes_to_transfer in
       let emit_progress idx bytes =
@@ -1545,22 +1578,36 @@ module Session = struct
             percent;
             rate_bytes_per_sec = rate;
             eta;
+            entry_path = !entry_path;
+            entries_done = !entries_done;
+            entries_total;
           }
       in
       let show_progress i bytes _dbg =
         emit_progress (Uutil.File.toLine i) bytes
+      in
+      let show_entry id ev =
+        let i = Uutil.File.toLine id in
+        begin match ev with
+        | `Start path -> entry_path := path
+        | `Done -> finish_entries items.(i) 1
+        end;
+        emit_progress i Uutil.Filesize.zero
       in
       let failed_paths = ref [] in
       let partial_paths = ref [] in
       let not_started = ref (Array.length items) in
       let progress_item i =
         incr total_items_transferred;
+        finish_entries items.(i) max_int;
         emit_progress i Uutil.Filesize.zero
       in
       let ui_wrapper i item =
         Lwt.try_bind
           (fun () ->
             decr not_started;
+            if not (Common.problematic item.ri) then
+              show_entry (Uutil.File.ofLine i) (`Start (Path.toString item.ri.path1));
             Transport.transportItem item.ri (Uutil.File.ofLine i) verify_merge)
           (fun () ->
             let not_skip = not (Common.problematic item.ri) in
@@ -1589,6 +1636,7 @@ module Session = struct
             | _ -> Lwt.fail e)
       in
       Uutil.withProgressPrinter show_progress
+        (fun () -> Uutil.withEntryPrinter show_entry
         (fun () ->
           transportStart ();
           wrap_transport (fun () ->
@@ -1606,7 +1654,7 @@ module Session = struct
                   (fun { ri; _ } -> Common.isDeletion ri)
                   ui_wrapper
               end);
-          transportFinish ());
+          transportFinish ()));
       if commit_archive then begin
         if not (Prefs.read Trace.terse) then
           Trace.status "Saving synchronizer state";

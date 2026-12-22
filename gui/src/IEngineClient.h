@@ -22,6 +22,7 @@ public:
     std::function<void(const TransferProgress&)> onTransferProgress;
     std::function<void(const ItemDoneEvent&)> onItemDone;
     std::function<void(const PromptEvent&)> onPrompt;
+    std::function<void(bool paused)> onSyncPaused;
     std::function<void(const std::string&)> onDisconnected;
 
     virtual bool start(std::string& errorOut) = 0;
@@ -51,6 +52,9 @@ public:
     virtual void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) = 0;
     virtual void replyPrompt(int promptId, bool accept) = 0;
     virtual void abortSync()                            = 0;
+    // Only while syncing. Takes effect once onSyncPaused reports it.
+    virtual void pauseSync()  = 0;
+    virtual void resumeSync() = 0;
 };
 
 } // namespace unison

@@ -724,8 +724,13 @@ void EngineProcess::dispatchEvent(const std::string& name, const json::Value& da
             if (auto* x = data.get("percent")) p.percent = x->asDouble();
             if (auto* x = data.get("rate_bps")) p.rateBps = x->asDouble();
             if (auto* x = data.get("eta")) p.eta = x->asString();
+            if (auto* x = data.get("entry_path")) p.entryPath = x->asString();
+            if (auto* x = data.get("entries_done")) p.entriesDone = x->asInt();
+            if (auto* x = data.get("entries_total")) p.entriesTotal = x->asInt();
             onTransferProgress(p);
         }
+    } else if (name == "sync_paused") {
+        if (auto* x = data.get("paused"); x && onSyncPaused) onSyncPaused(x->asBool());
     } else if (name == "item_done") {
         if (onItemDone) {
             ItemDoneEvent ev;
@@ -1020,5 +1025,8 @@ void EngineProcess::replyPrompt(int promptId, bool accept) {
 }
 
 void EngineProcess::abortSync() { sendRequest("abort", {}, nullptr, nullptr); }
+// Refused if the sync has just finished, which its own result tells
+void EngineProcess::pauseSync() { sendRequest("pause", {}, nullptr, nullptr); }
+void EngineProcess::resumeSync() { sendRequest("resume", {}, nullptr, nullptr); }
 
 } // namespace unison

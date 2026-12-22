@@ -221,6 +221,27 @@ int main(int argc, char* argv[]) {
           ui.waitUntil([&] { return scanned; }) && !progress.empty() && progress.front().examined == 0 &&
           progress.back().examined == 4);
 
+    // Pause during a real transfer. Asked for before Sync starts working, so
+    // it takes effect before the first file whatever the drive's speed.
+    fs::create_directories(root1 / "folder");
+    for (int i = 0; i < 20; ++i) writeFile(root1 / "folder" / (std::to_string(i) + ".txt"), "small file");
+    scanned = false;
+    engine.scan([&](unison::ScanResult r) { scanned = r.items.size() == 1; }, nullptr);
+    check("folder to copy found", ui.waitUntil([&] { return scanned; }));
+    std::vector<bool> pauses;
+    engine.onSyncPaused = [&](bool paused) { pauses.push_back(paused); };
+    synced = false;
+    engine.sync(false, [&](unison::SyncResult r) { syncRes = std::move(r); synced = true; }, nullptr);
+    engine.pauseSync();
+    check("engine reports the pause", ui.waitUntil([&] { return !pauses.empty(); }) && pauses.front());
+    ui.waitUntil([] { return false; }, 300);
+    check("nothing is installed while paused", !synced && !fs::exists(root2 / "folder"));
+    engine.resumeSync();
+    check("sync finishes after resuming", ui.waitUntil([&] { return synced; }) && syncRes.exitCode == 0 &&
+          pauses.size() == 2 && !pauses.back() && readFile(root2 / "folder" / "19.txt") == "small file");
+    check("entries count the folder's contents", last.entriesTotal == 21 && last.entriesDone == 21 &&
+          last.itemsTotal == 1 && last.entryPath.rfind("folder", 0) == 0);
+
     engine.stop();
     check("engine stopped cleanly", !engine.isRunning());
 

@@ -39,7 +39,7 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Windows directory and drive queries | [win_read_tests.ml](../test/win_read_tests.ml) | Idle deadlines, cancellation, saturation, fallback and retry |
 | Remote compatibility | [resilience_tests.ml](../test/resilience_tests.ml) | Client and server greetings, rejection before RPC, production CLI over pipes |
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
-| Desktop | [GUI tests](../gui/tests/) | JSON, presenter, headless SDL view, live engine client |
+| Desktop | [GUI tests](../gui/tests/) | JSON, presenter, progress tracker, headless SDL view and progress window, live engine client |
 | Storage and performance | [Benchmarking](BENCHMARKING.md) | Workload setup, correctness checks, timing and raw measurements |
 
 ### Inherited self-tests
@@ -384,6 +384,16 @@ Windows working tree based on `de3f9a7`. Built with Dune and Release CMake. The 
 - All five CTest targets passed. The [live C++ client](../gui/tests/EngineProcess_test.cpp) passed 13 checks including scan phases, both replicas, counts resetting on rescan and transfer path. The [presenter](../gui/tests/SyncPresenter_test.cpp) passed 89 checks including revised pair weights, late events and cancellation between pairs. The [offscreen view](../gui/tests/VeloSyncView_test.cpp) passed 44 checks including clock ticks without IPC, a long path and timer shutdown. The separate 100,000-row review and 201-file dense comparison smoke test also passed.
 - A live check used the bundled engine with 800 disposable 1 KiB files and isolated state. Sent `abort` on a nonzero scan count and again during transfer after rescanning. Both Windows advisory locks could be acquired after each cancellation and after close. Both were held during review. In that run 17 files transferred before cancellation and 783 on retry. All contents matched and the next scan was clean. The `lk*` files remain on disk by design.
 - The [worker measurements](BENCHMARKING.md#parallel-file-fingerprinting) cover warm NVMe reads. Cold drives, full comparisons with workers, a manual desktop walkthrough and cancellation during a blocking device call remain unverified.
+
+### Sync progress window
+
+Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine matched the Dune build (SHA-256 prefix `7db79e1d`). All seven CTest targets and VeloUI's 823 tests passed, as did the forced Dune tests, including 507 unit checks and 359 IPC checks.
+
+- The [IPC tests](../test/ipc_tests.ml) pause before a transfer, refuse other requests while paused, abort and resume, and check entry counts for copied and deleted folders. The [live C++ client](../gui/tests/EngineProcess_test.cpp) pauses a sync, checks that nothing is installed meanwhile and resumes it.
+- The [tracker tests](../gui/tests/SyncProgress_test.cpp) feed made-up syncs of known length: steady, large files before small ones, a single file, deletions, a drive that slows down and stalls, and a pause. The [presenter](../gui/tests/SyncPresenter_test.cpp) covers totals over two pairs and a pause requested as a pair finishes.
+- The [window tests](../gui/tests/SyncProgressWindow_test.cpp) run offscreen. Pass `--snapshots <existing folder>` to save pictures in light, dark, collapsed, paused and 150% layouts. They were checked by eye.
+- The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
+- Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
 ### Blank default profile
 

@@ -837,6 +837,13 @@ let parse_request line =
 
 (* ---------------- Interactive prompt & abort polling ---------------- *)
 
+(* Set by "pause" and cleared by "resume" while Sync runs. *)
+let pause_requested = ref false
+
+let handle_pause id method_name =
+  pause_requested := (method_name = "pause");
+  send_result id (Json.Object [("paused", Json.bool !pause_requested)])
+
 let poll_abort_during_op op_name () =
   let rec drain () =
     match try_read_line_nonblocking () with
@@ -848,6 +855,8 @@ let poll_abort_during_op op_name () =
           | id, "abort", _ ->
               Abort.all ();
               send_result id (Json.Object [("aborted", Json.bool true)])
+          | id, (("pause" | "resume") as m), _ when op_name = "sync" ->
+              handle_pause id m
           | id, method_name, _ ->
               send_error id "busy"
                 ("Cannot handle '" ^ method_name ^ "' while " ^ op_name ^ " is in progress")
@@ -859,6 +868,34 @@ let poll_abort_during_op op_name () =
   drain ()
 
 let poll_abort_during_sync () = poll_abort_during_op "sync" ()
+
+(* Requests can arrive while a system call is outstanding, when only the flag
+   may be set. Wait here instead: between chunks of a staged copy or between
+   actions, with no I/O in flight. The checks before a file is installed run
+   after its copy, so they still see changes made during the pause. *)
+let wait_while_paused () =
+  if !pause_requested && not (Abort.isAll ()) then begin
+    emit_event "sync_paused" (Json.Object [("paused", Json.bool true)]);
+    let rec loop () =
+      if !pause_requested && not (Abort.isAll ()) then
+        match read_line_blocking () with
+        | None -> Abort.all ()
+        | Some line ->
+            begin match parse_request (String.trim line) with
+            | id, "abort", _ ->
+                Abort.all ();
+                send_result id (Json.Object [("aborted", Json.bool true)])
+            | id, (("pause" | "resume") as m), _ -> handle_pause id m
+            | id, method_name, _ ->
+                send_error id "busy"
+                  ("Cannot handle '" ^ method_name ^ "' while sync is paused")
+            | exception Rpc_error (code, msg) -> send_error Json.Null code msg
+            end;
+            loop ()
+    in
+    loop ();
+    emit_event "sync_paused" (Json.Object [("paused", Json.bool false)])
+  end
 
 let poll_comparison operation () =
   poll_abort_during_op operation ();
@@ -1683,9 +1720,11 @@ let handle_sync params =
             poll_abort_during_sync ()
           end
         in
+        pause_requested := false;
         let on_progress (ev : Uicommon.Session.progress_event) =
+          maybe_poll_abort (Unix.gettimeofday ());
+          wait_while_paused ();
           let now = Unix.gettimeofday () in
-          maybe_poll_abort now;
           let is_final =
             not !sent_final_progress
             && (ev.percent >= 100.
@@ -1713,6 +1752,9 @@ let handle_sync params =
                        Json.float ev.rate_bytes_per_sec
                      else Json.Null );
                    ("eta", Json.string ev.eta);
+                   ("entry_path", Json.string ev.entry_path);
+                   ("entries_done", Json.int ev.entries_done);
+                   ("entries_total", Json.int ev.entries_total);
                  ])
           end
         in
@@ -1784,7 +1826,9 @@ let handle_sync params =
                   ~on_progress
                   ~on_item_done
                   ~verify_merge
-                  ~poll_abort:poll_abort_during_sync
+                  ~poll_abort:(fun () ->
+                    poll_abort_during_sync ();
+                    wait_while_paused ())
                   ~commit_archive:true
                   items_list)))
         in

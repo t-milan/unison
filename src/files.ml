@@ -784,6 +784,7 @@ let copy
            Update.ArchiveFile (desc, fp, stamp, ress) ->
              Lwt_util.run_in_region (copyReg ()) 1 (fun () ->
                Abort.check id;
+               Uutil.showEntry id (`Start (Path.toString pFrom));
                let stmp =
                  if Update.useFastChecking () then Some stamp else None in
                Copy.file ~fresh
@@ -791,6 +792,7 @@ let copy
                  update desc fp stmp ress id
                  >>= fun info ->
                let ress' = Osx.stamp info.Fileinfo.osX in
+               Uutil.showEntry id `Done;
                Lwt.return
                  (Update.ArchiveFile (Props.override info.Fileinfo.desc desc,
                                       fp, Fileinfo.stamp info, ress'),
@@ -801,6 +803,7 @@ let copy
                                  (root2string rootTo) (Path.toString pTo) l.target);
                Abort.check id;
                makeSymlink rootTo (workingDir, pTo, l) >>= fun () ->
+               Uutil.showEntry id `Done;
                Lwt.return (f, []))
          | Update.ArchiveDir (desc, children) ->
              Lwt_util.run_in_region (copyReg ()) 1 (fun () ->
@@ -847,6 +850,7 @@ let copy
                   inherited bits *)
                setDirPropOnRoot rootTo
                  (workingDir, pTo, initialDesc, desc')) >>= fun () ->
+             Uutil.showEntry id `Done;
              Lwt.return (Update.ArchiveDir (desc, newChildren),
                          List.concat_map Fun.id pathl)
          | Update.NoArchive ->

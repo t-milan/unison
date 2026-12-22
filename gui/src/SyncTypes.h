@@ -418,6 +418,11 @@ struct TransferProgress {
     double percent     = 0.0;
     double rateBps     = 0.0;
     std::string eta;
+    // Files, links and folders, unlike items, which count actions. entryPath is
+    // the one being copied, perhaps inside the folder at path.
+    std::string entryPath = {};
+    int entriesDone  = 0;
+    int entriesTotal = 0;
 };
 
 struct ItemDoneEvent {

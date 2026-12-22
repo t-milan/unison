@@ -54,6 +54,11 @@ val setProgressPrinter :
 val withProgressPrinter :
   (File.t -> Filesize.t -> string -> unit) -> (unit -> 'a) -> 'a
 val showProgress : File.t -> Filesize.t -> string -> unit
+(* One action can copy a whole directory. These report each file, link and
+   directory inside it: its path as the copy starts, and that it finished. *)
+val withEntryPrinter :
+  (File.t -> [`Start of string | `Done] -> unit) -> (unit -> 'a) -> 'a
+val showEntry : File.t -> [`Start of string | `Done] -> unit
 val setUpdateStatusPrinter : (string -> unit) option -> unit
 val withUpdateStatusPrinter : (string -> unit) option -> (unit -> 'a) -> 'a
 val showUpdateStatus : string -> unit

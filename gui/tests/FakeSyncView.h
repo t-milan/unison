@@ -54,6 +54,10 @@ public:
         progress        = f;
         progressVisible = v;
     }
+    std::optional<SyncProgressState> syncProgress;
+    void setSyncProgress(const SyncProgressState* s) override {
+        syncProgress = s ? std::optional<SyncProgressState>(*s) : std::nullopt;
+    }
     void setCapabilities(const UiCapabilities& c) override { caps = c; }
     void showError(const std::string&, const std::string& msg) override { lastError = msg; }
     void showInfo(const std::string&, const std::string&) override {}

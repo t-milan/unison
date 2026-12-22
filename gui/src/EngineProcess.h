@@ -53,6 +53,8 @@ public:
     void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) override;
     void replyPrompt(int promptId, bool accept) override;
     void abortSync() override;
+    void pauseSync() override;
+    void resumeSync() override;
 
     // Locate unison executable (explicit arg, beside GUI exe, local dune build, or PATH).
     static std::string findDefaultExecutable(const char* argv0);

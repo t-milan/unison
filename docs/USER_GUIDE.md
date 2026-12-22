@@ -18,6 +18,7 @@ The bottom bar shows elapsed time across all pairs. Hover over the status text t
 
 - **Compare** shows which pair and folder it is scanning, how many entries it has checked and when it is loading history, comparing changes, saving history or preparing results. The count starts over for each pair and includes both sides. A file present on both sides can count twice. The total is unknown until the scan finishes.
 - **Synchronize** shows the current path, actions, bytes, speed and estimated time remaining for the active pair when available. With several pairs, the bar tracks the whole job. Larger transfers contribute more to the overall percentage. Check the final message for any failures.
+- A sync that takes more than a moment also opens the [progress window](#the-progress-window).
 - After five seconds without progress, the status bar shows how long it has been waiting and the last update it received. The last file shown may already be finished. Checking a large destination or saving history can take time even when the progress bar looks full.
 - **Cancel** (or **Abort** in the menu) requests a stop. During **Compare**, pressing **Cancel** again stops the engine and starts a fresh one. Your folder choices stay in place. If the restart itself stalls, press **Cancel** to stop waiting and **Compare** to retry.
 - During **Synchronize**, cancellation waits for a safe stopping point. Repeated clicks won't force the engine to quit. Completed changes remain in place. Compare again before retrying.
@@ -25,6 +26,17 @@ The bottom bar shows elapsed time across all pairs. Hover over the status text t
 On Windows, if a folder stops returning entries for 30 seconds, the engine discards the incomplete list and stops the job. The same limit applies when checking folder identity and case sensitivity. If Windows takes more than a second to identify an SSD, Compare continues reading one file at a time.
 
 The engine also tries to interrupt stalled file reads, copies, metadata changes and disk flushes after 30 seconds without progress. Some drivers can take longer to respond. If a timeout stops the job, check that both original drives are connected and compare again. Changes already completed may remain.
+
+### The progress window
+
+The window covers all folder pairs together. You can keep scrolling through the results in the main window, minimize the progress window or close it. Closing it doesn't stop the sync. **Details** at the bottom of the main window opens it again. It closes when the sync ends, and the main window shows the outcome.
+
+- **Time remaining** is a range when the pace varies or the sync has just begun. Many small files take longer than one large file of the same size, and the estimate allows for that. Pauses don't count.
+- **Items** are files, links and folders, including the contents of copied and deleted folders. The status bar counts actions instead, where a whole folder is one.
+- The colored panel shows what is happening and to which file. It turns amber when the sync has stalled or is much slower than before.
+- **Performance** charts the transfer speed and the items processed per second over the last 60 seconds, 5 minutes or the entire sync. Point at either chart to read both at the same moment, or use the arrow keys. Paused time is left out. Click **Performance** to hide the charts. The app remembers this and the time span in `veloUnison-desktop.json` in the Unison directory.
+- **Pause** takes effect at the next safe point, within a large file or between files. Compare's results stay locked meanwhile, so other Unison programs can't sync these folders. Files changed during a pause are still checked before they are replaced.
+- **Stop** works as **Cancel** does.
 
 ## Choose a mode
 

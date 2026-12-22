@@ -2,6 +2,7 @@
 
 #include "ISyncView.h"
 #include "ShellIconCache.h"
+#include "SyncProgressWindow.h"
 
 #include <velo/Application.h>
 #include <velo/Border.h>
@@ -55,7 +56,9 @@ public:
     void setViewFilters(const ViewFilterState& filters, const ViewStats& stats) override;
     void setStatusText(const std::string& text) override;
     void setProgress(double fraction, bool visible) override;
+    void setSyncProgress(const SyncProgressState* state) override;
     void setCapabilities(const UiCapabilities& caps) override;
+    velo::Window* progressWindow() const { return progressWindow_.window(); } // Null while closed
     void showError(const std::string& title, const std::string& message) override;
     void showInfo(const std::string& title, const std::string& message) override;
     void showDiffDialog(const std::string& title, const std::string& diffText) override;
@@ -103,6 +106,7 @@ private:
     void updateReview();
     void showAllChanges();
     void requestSync();
+    velo::Window& dialogParent(); // For messages: the progress window if open
 
     bool renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const;
     bool renderCenterActionCell(const velo::ListView::CellDraw& draw) const;
@@ -115,6 +119,7 @@ private:
 
     velo::Application& app_;
     velo::Window& window_;
+    SyncProgressWindow progressWindow_{app_, window_};
     mutable ShellIconCache shellIcons_;
 
     std::vector<ProfileInfo> configs_;
@@ -182,6 +187,7 @@ private:
     TransferSummary* summaryStrip_       = nullptr;
     velo::Label* lblStatus_        = nullptr;
     velo::ProgressBar* progressBar_ = nullptr;
+    velo::Button* btnDetails_      = nullptr;
 
     // Menu items
     velo::MenuItem* mnuNewCfg_     = nullptr;

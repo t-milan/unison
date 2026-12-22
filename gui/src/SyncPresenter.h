@@ -4,6 +4,7 @@
 #include "ISyncView.h"
 
 #include <chrono>
+#include <functional>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -32,6 +33,8 @@ public:
     const ViewFilterState& filters() const { return filters_; }
     bool isBusy() const { return state_ != BusyState::Idle || restartingEngine_; }
     void checkStall(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    // Regularly while busy: updates the progress and looks for a stall
+    void busyTick(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
 private:
     enum class BusyState { Idle, Comparing, Syncing };
@@ -64,6 +67,10 @@ private:
     void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum);
     void finishSync(const SyncResult& res);
     void abortSync();
+    void pauseSync(bool pause);
+    void setHeld(); // Stops the progress clock while paused or asking
+    void publishProgress(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    void endProgress();
 
     void toggleItemCheck(size_t visibleRow);
     void cycleItemDirection(size_t visibleRow);
@@ -125,6 +132,17 @@ private:
     bool awaitingPrompt_ = false;
     std::string pairLabel_;
     std::vector<double> pairWork_;
+
+    // What a pair's plan covers, and which way
+    struct PairPlan {
+        int64_t bytes = 0, entries = 0;
+        bool toRight = false, toLeft = false;
+    };
+    std::vector<PairPlan> pairPlans_;
+    SyncProgressTracker progress_;
+    bool pauseRequested_ = false;
+    bool paused_         = false; // The engine has stopped working
+    std::function<void()> heldPair_; // The next pair, waiting for Resume
     bool hasCompared_          = false;
     bool hasScanResult_    = false;
     uint64_t reviewGeneration_ = 0;

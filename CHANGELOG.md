@@ -13,6 +13,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- Synchronize opens a [progress window](docs/USER_GUIDE.md#the-progress-window) with the overall percentage, estimated time remaining, data and item counts, the current file, and live charts of transfer and processing speed. It says why a sync is slow when it can tell. **Pause** holds a sync and **Resume** continues it.
 - Windows jobs can [find a drive by volume label](docs/USER_GUIDE.md#use-a-drive-name) with `[Storage]:\test` or `[Storage]\:\test`. Labeled jobs keep their own history across drive-letter changes. A missing or ambiguous label stops the comparison.
 - [Comparing folders with few or no changes is faster](docs/BENCHMARKING.md#loading-the-fingerprint-cache-on-demand). With 10,000 files per side on an NVMe drive, an unchanged Compare took 174 ms instead of 226 ms.
 - [A first comparison is about 40% faster](docs/BENCHMARKING.md#fewer-calls-per-hashed-file) on an NVMe drive with 10,000 small files per side, because each new or changed file is opened once instead of twice.
