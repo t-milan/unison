@@ -3217,20 +3217,51 @@ let setStasherFun f = stashCurrentVersion := f
    It only updates the archives and perhaps makes backups. *)
 let markEqualLocal fspath paths =
   let root = thisRootsGlobalName fspath in
-  let archive = ref (getArchive root) in
-  Tree.iteri paths Path.empty Path.child
-    (fun path uc ->
-       debug (fun() ->
-         Util.msg "markEqualLocal %s %s\n"
-           (Fspath.toDebugString fspath) (Path.toString path));
-       let arch =
-         updatePathInArchive !archive fspath Path.empty path
-           (fun archive localPath ->
-              !stashCurrentVersion fspath localPath;
-              updateArchiveRec (Updates (uc, New)) archive)
-       in
-       archive := arch);
-  setArchiveLocal root !archive
+  let mark archive localPath uc =
+    debug (fun() ->
+      Util.msg "markEqualLocal %s %s\n"
+        (Fspath.toDebugString fspath) (Path.toString localPath));
+    !stashCurrentVersion fspath localPath;
+    updateArchiveRec (Updates (uc, New)) archive
+  in
+  (* Same result as [updatePathInArchive] on every marked path, but walks
+     the tree and the archive together. Each directory on the way is then
+     rebuilt once instead of once per file below it. *)
+  let rec markTree archive localPath tree =
+    match tree with
+      Tree.Leaf uc ->
+        mark archive localPath uc
+    | Tree.Node (children, uc) ->
+        let archive =
+          match uc with
+            None    -> archive
+          | Some uc -> mark archive localPath uc
+        in
+        if children = [] then archive else begin
+          let (desc, archChildren) =
+            match archive with
+              ArchiveDir (desc, ch) -> (desc, ch)
+            | _                     -> (Props.dummy, NameMap.empty)
+          in
+          let archChildren =
+            List.fold_left
+              (fun ch (name, subtree) ->
+                 let (name', child) =
+                   try NameMap.findi name ch
+                   with Not_found -> (name, NoArchive)
+                 in
+                 match markTree child (Path.child localPath name') subtree with
+                   NoArchive -> NameMap.remove name' ch
+                 | child     -> NameMap.add name' child ch)
+              archChildren children
+          in
+          if NameMap.is_empty archChildren && desc == Props.dummy then
+            NoArchive
+          else
+            ArchiveDir (desc, archChildren)
+        end
+  in
+  setArchiveLocal root (markTree (getArchive root) Path.empty paths)
 
 let markEqualOnRoot =
   Remote.registerRootCmd
@@ -3525,8 +3556,22 @@ let getSubArchiveLocal path =
   subArch
 
 let updateSize path ui =
-  let subArch = getSubArchiveLocal path in
-  updateSizeRec subArch ui
+  match ui with
+    Error _
+  | Updates ((Absent | Symlink _ | File (_, ContentsUpdated _)), _) ->
+      (* The update alone gives the size *)
+      updateSizeRec NoArchive ui
+  | Updates (File (desc, ContentsSame), PrevFile (_, _, _, ress)) ->
+      fileSize desc ress
+  | NoUpdates | Updates _ ->
+      updateSizeRec (getSubArchiveLocal path) ui
+
+let previousSize path (prev : Common.prevState) =
+  match prev with
+    New                         -> sizeZero
+  | PrevSymlink                 -> sizeOne
+  | PrevFile (desc, _, _, ress) -> fileSize desc ress
+  | PrevDir _                   -> updateSize path NoUpdates
 
 (*****************************************************************************)
 (*                                MISC                                       *)

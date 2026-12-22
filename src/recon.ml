@@ -587,7 +587,7 @@ let describeUpdate path props' ui props
       let typ = oldType prev in
       (update2replicaContent path false ui props ucNewStatus typ,
        {typ = typ; status = `Unchanged; desc = oldDesc prev;
-        ui = NoUpdates; size = Update.updateSize path NoUpdates;
+        ui = NoUpdates; size = Update.previousSize path prev;
         props = props'})
   | _  -> assert false
 

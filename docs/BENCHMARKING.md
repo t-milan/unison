@@ -254,9 +254,11 @@ with the first, using the [same test](#comparing) as the OCaml harness.
 The last column shows the median I/O calls for both builds.
 
 The harness copies every client and engine to its own temporary folder first.
-The same engine took 134 ms for a small Sync when run from `_build` and 117 ms
-from a temporary folder. The cause is not known. `bench_updates.py` does the
-same. Comparisons made before December 22, 2026 with executables in different
+The same engine takes about 16 ms longer for a small Sync when run from `_build`
+or `gui/build/bin` than from a temporary folder, but 12 ms less for the Compare
+before it. The two together differ by 3 to 5 ms, about 3%. The cause is not
+known. An antivirus exclusion for one of the four executables tested made no
+difference. `bench_updates.py` also copies its engines. Comparisons made before December 22, 2026 with executables in different
 folders can contain this difference.
 
 After files are rewritten, each build first runs a repetition 0 with `cache`
@@ -498,6 +500,38 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Faster reconciliation
+
+December 22, 2026, on the [reference machine](#reference-machine), not elevated.
+Files that match on both sides used to be added to the archive one at a time,
+rebuilding the path from the root for each. The archive and the matches are now
+walked together. The size of a changed file comes from its update instead of an
+archive lookup. Integers are encoded without boxing, with the same bytes.
+
+[Generated data](#generated-data), 100,000 files, medians of six samples each
+([records](bench/2026-12-22-reconcile-engine.jsonl), `r0` before, `r1` after):
+
+| Stage | Before | After |
+|---|---:|---:|
+| `reconcile-equal+save` | 1,278 ms | 704 ms |
+| `reconcile-changed` | 592 ms | 185 ms |
+| `archive-write` | 119 ms | 96 ms |
+| `fpcache-write` | 158 ms | 132 ms |
+
+The other stages stayed within noise.
+
+A real tree on NVMe, 10,000 files per side, six samples each
+([records](bench/2026-12-22-reconcile-real.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Every file changed | 392 ms | 352 ms | −10% |
+| First comparison | 1,596 ms | 1,531 ms | −4% |
+| 1% changed | 197 ms | 198 ms | noise |
+| Unchanged | 213 ms | 214 ms | noise |
+
+`after-copy`, the same new engine from another file, gave the same verdicts.
 
 ### Smaller comparison results
 

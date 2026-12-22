@@ -99,6 +99,12 @@ let test_umarshal () =
   in
   check_eq ~pp:string_of_bool "umarshal bool true" true (roundtrip_str Umarshal.bool true);
   check_eq ~pp:string_of_bool "umarshal bool false" false (roundtrip_ba Umarshal.bool false);
+  List.iter (fun x ->
+      check ("umarshal int matches int64 for " ^ string_of_int x)
+        (Umarshal.to_string Umarshal.int x
+         = Umarshal.to_string Umarshal.int64 (Int64.of_int x)))
+    [0; 1; -1; 127; 128; -128; -129; 32767; 32768; -32768; -32769;
+     0x7fffffff; 0x80000000; -0x80000000; -0x80000001; max_int; min_int];
   check_eq ~pp:string_of_int "umarshal int min_int" min_int (roundtrip_str Umarshal.int min_int);
   check_eq ~pp:string_of_int "umarshal int max_int" max_int (roundtrip_ba Umarshal.int max_int);
   check_eq ~pp:(function None -> "None" | Some i -> Printf.sprintf "Some %d" i)
@@ -1496,6 +1502,168 @@ let test_storage_errors () =
       [-39; -112]
   end
 
+(* Runs in a child process, because the archive directory is fixed at
+   startup and must not be the user's. *)
+let archive_updates_child dir =
+  let root side =
+    let path = Filename.concat dir side in
+    Unix.mkdir path 0o700;
+    path
+  in
+  let left = root "left" in
+  let right = root "right" in
+  let write_len name len =
+    Out_channel.with_open_bin (Filename.concat dir name)
+      (fun oc -> output_string oc (String.make len 'x')) in
+  write_len "five" 5;
+  write_len "nine" 9;
+  Trace.messageDisplayer := (fun _ -> ());
+  Util.warnPrinter := Some (fun _ -> ());
+  Uicommon.Session.open_roots ~prefs:["batch = true"; "log = false"] left right;
+  let base = Fspath.canonize (Some dir) in
+  (* Without unsynchronized properties, which [updateArchive] removes *)
+  let desc n =
+    Props.strip (Fileinfo.get true base (Path.fromString n)).Fileinfo.desc in
+  let five = desc "five" and nine = desc "nine" and dir_desc = desc "left" in
+  let name = Name.fromString and ress = Osx.ressDummy in
+  let stamp = Fileinfo.RescanStamp in
+  let fp s =
+    Os.fullfingerprint_of_data (Fingerprint.of_blake3 (Blake3.string s))
+      base Path.empty `FILE in
+  let file d s = Common.File (d, Common.ContentsUpdated (fp s, stamp, ress)) in
+  let folder d = Common.Dir (d, [], Common.PropsSame, false) in
+  let link target = Common.Symlink {Os.target; directory = None} in
+  let names l =
+    List.fold_left (fun m (n, a) -> Update.NameMap.add (name n) a m)
+      Update.NameMap.empty l in
+  let old d s = Update.ArchiveFile (d, fp s, stamp, ress) in
+  let seed =
+    Update.ArchiveDir (dir_desc, names [
+      "File", old five "1"; "gone", old five "2";
+      "Folder", Update.ArchiveDir (dir_desc, names [
+        "a", old five "3"; "b", old nine "4";
+        "link", Update.ArchiveSymlink {Os.target = "t"; directory = None}])]) in
+  Fun.protect ~finally:Uicommon.Session.close_session (fun () ->
+    ignore (Uicommon.Session.scan ~displayWaitMessage:ignore ());
+    let roots = List.map snd (Globals.rootsInCanonicalOrder ()) in
+    let local = List.hd roots in
+    let reset () =
+      List.iter (fun r ->
+        Update.replaceArchiveLocal r (Path.forceLocal Path.empty) seed) roots in
+    let result () =
+      Umarshal.to_string Update.marchive (Update.getSubArchiveLocal Path.empty) in
+    let stashed = ref [] in
+    Update.setStasherFun (fun fspath path ->
+      if fspath = local then stashed := Path.toString path :: !stashed);
+    (* One path at a time, through the functions a sync uses *)
+    let reference tree =
+      reset ();
+      Tree.iteri tree Path.empty Path.child (fun path uc ->
+        let path = Path.forceLocal path in
+        Update.replaceArchiveLocal local path
+          (Update.updateArchive local path (Common.Updates (uc, Common.New))));
+      result () in
+    let walked tree =
+      reset ();
+      stashed := [];
+      Update.markEqual (Tree.map (fun n -> (n, n)) (fun uc -> (uc, uc)) tree);
+      result () in
+    let same label tree = check label (walked tree = reference tree) in
+    let leaf uc = Tree.Leaf uc in
+    let node ?uc l = Tree.Node (List.map (fun (n, t) -> (name n, t)) l, uc) in
+
+    same "markEqual updates, adds and removes"
+      (node ["File", leaf (file nine "5"); "gone", leaf Common.Absent;
+             "Folder", node ~uc:(folder dir_desc)
+               ["a", leaf (Common.File (nine, Common.ContentsSame));
+                "new", leaf (link "u")];
+             "new", node ["deep", node ["x", leaf (file five "6")]]]);
+    same "markEqual removes the last file of a folder"
+      (node ["Folder", node ["a", leaf Common.Absent; "b", leaf Common.Absent;
+                             "link", leaf Common.Absent]]);
+    same "markEqual does not create a folder for a missing file"
+      (node ["none", node ["x", leaf Common.Absent]]);
+    same "markEqual replaces a file by a folder"
+      (node ["File", node ~uc:(folder dir_desc) ["x", leaf (file five "7")]]);
+    same "markEqual on the root itself" (leaf (file five "8"));
+    ignore (walked (node ["Folder", node ["a", leaf (file five "9")];
+                          "File", leaf (file five "9")]));
+    check "markEqual offers each path for backup in order"
+      (List.rev !stashed = ["Folder/a"; "File"]);
+    if (Case.ops ())#mode <> Case.Sensitive
+       && Name.compare (name "FILE") (name "File") = 0 then begin
+      let tree = node ["FOLDER", node ["A", leaf (file nine "10")]] in
+      same "markEqual ignores letter case" tree;
+      ignore (walked tree);
+      check "markEqual keeps the archived spelling" (!stashed = ["Folder/a"])
+    end;
+
+    (* No folder lists two spellings of one name. A scan rejects those. *)
+    let random = Random.State.make [|2026|] in
+    let pick a = a.(Random.State.int random (Array.length a)) in
+    let rec tree depth =
+      let uc () = pick [|file five "11"; file nine "12"; Common.Absent;
+                         link "v"; folder dir_desc|] in
+      if depth = 0 || Random.State.int random 3 = 0 then leaf (uc ())
+      else
+        node ?uc:(if Random.State.int random 3 = 0 then Some (uc ()) else None)
+          (List.init (1 + Random.State.int random 4) (fun _ ->
+             (pick [|"File"; "gone"; "Folder"; "a"; "b"; "link"; "n"|],
+              tree (depth - 1)))) in
+    let wrong = ref 0 in
+    for _ = 1 to 2000 do
+      let t = tree 4 in
+      if walked t <> reference t then incr wrong
+    done;
+    check_eq ~pp:string_of_int "markEqual matches single-path updates" 0 !wrong;
+
+    reset ();
+    let size label expected (items, bytes) =
+      check_eq ~pp:(fun (i, b) -> Printf.sprintf "%d items, %d bytes" i b)
+        ("size of " ^ label) expected (items, Uutil.Filesize.toInt bytes) in
+    let path = Path.fromString in
+    let update uc prev = Update.updateSize (path "Folder/a") (Common.Updates (uc, prev)) in
+    let prev = Common.PrevFile (five, fp "3", stamp, ress) in
+    size "a changed file" (1, 9) (update (file nine "x") prev);
+    size "changed properties" (1, 5) (update (Common.File (five, Common.ContentsSame)) prev);
+    size "a deletion" (0, 0) (update Common.Absent prev);
+    size "a link" (1, 0) (update (link "w") prev);
+    size "an unchanged folder" (4, 14) (Update.updateSize (path "Folder") Common.NoUpdates);
+    size "a folder with one change" (4, 18)
+      (Update.updateSize (path "Folder")
+         (Common.Updates (Common.Dir (dir_desc,
+            [name "a", Common.Updates (file nine "x", prev)], Common.PropsSame, false),
+            Common.PrevDir dir_desc)));
+    List.iter (fun (p, prev) ->
+      check ("previous size of " ^ p)
+        (Update.previousSize (path p) prev
+         = Update.updateSize (path p) Common.NoUpdates))
+      ["Folder/a", prev; "Folder", Common.PrevDir dir_desc;
+       "Folder/link", Common.PrevSymlink; "missing", Common.New])
+
+let test_archive_updates () =
+  Printf.printf "Testing archive updates...\n%!";
+  with_temp_dir "unison_archive" (fun dir ->
+    let home = Filename.concat dir "home" in
+    Unix.mkdir home 0o700;
+    let env =
+      Array.append [|"UNISON=" ^ home|]
+        (Array.of_list (List.filter
+           (fun v -> not (String.starts_with ~prefix:"UNISON=" v))
+           (Array.to_list (Unix.environment ())))) in
+    let pid =
+      Unix.create_process_env Sys.executable_name
+        [|Sys.executable_name; "archive-updates"; dir|] env
+        Unix.stdin Unix.stdout Unix.stderr in
+    check "archive updates" (snd (Unix.waitpid [] pid) = Unix.WEXITED 0))
+
+let () =
+  if Array.length Sys.argv = 3 && Sys.argv.(1) = "archive-updates" then begin
+    archive_updates_child Sys.argv.(2);
+    Printf.printf "  %d archive checks passed, %d failed\n%!" !passed !failed;
+    exit (if !failed > 0 then 1 else 0)
+  end
+
 let () =
   test_umarshal ();
   test_unicode_and_case ();
@@ -1511,5 +1679,6 @@ let () =
   test_list_directory ();
   test_directory_stats ();
   test_storage_errors ();
+  test_archive_updates ();
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

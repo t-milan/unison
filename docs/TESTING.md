@@ -214,6 +214,14 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Faster reconciliation · December 22, 2026
+
+- `dune runtest --force` passed, including 462 unit and 332 IPC checks. All five CTest suites passed, and the bundled engine matched the Dune build.
+- New archive checks run in a child process with its own `UNISON` directory. They compare the archive with one updated a path at a time, for fixed cases and 2,000 random trees, and check the backup order, the spelling kept in the archive and update sizes.
+- Integers encode to the same bytes as before at every size boundary.
+- One difference was found and accepted. If one folder listed two spellings of a name as matching files, the archive could keep the other spelling. A scan reports such names as errors, so they never get this far.
+- Not run: a real 100,000-file tree, the hard drives and a remote root.
+
 ## Compact comparison results · December 22, 2026
 
 [Protocol version 2](adr/0005-ipc-json-rpc-protocol.md#items) changed the item format and both JSON codecs.
