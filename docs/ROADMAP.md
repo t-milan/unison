@@ -51,6 +51,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Keep files that Sync deletes or overwrites, in the Recycle Bin or a version folder on the same volume, and make this the desktop default. Decide retention, space limits, behavior on drives without a Recycle Bin and how the user restores a file. Check how the inherited `backup` preferences interact with [desktop profile support](adr/0011-desktop-profile-compatibility.md). Keeping a copy must not weaken staging, identity checks or archive commit.
 - [ ] Test physical USB unplug and reattachment during Compare and Sync, including a different drive assigned the original letter. Exercise volume mount points, sleep, hibernation, abrupt exit and locked files.
 - [x] Keep a [completion report](USER_GUIDE.md#after-a-sync) across comparisons, with completed, failed and unstarted work per pair and actionable errors. [Checks](TESTING.md#completion-report-and-errors) include a live sync with failures.
+- [x] Mark a job with [unsaved changes](USER_GUIDE.md#save-changes-to-a-job) and ask before losing them. See the [checks](TESTING.md#unsaved-changes).
+- [ ] Warn when **Save As** would replace another saved job, and ask before closing the window during a sync.
 - [ ] Keep the last outcome of each saved configuration across restarts and show it in the list. Decide where to store it and for how long, since reports contain file names.
 
 ## 5. Explain errors without jargon

@@ -51,6 +51,15 @@ double toSeconds(std::chrono::steady_clock::time_point time) {
     return std::chrono::duration<double>(time.time_since_epoch()).count();
 }
 
+// Empty rows and the order of filter rules make no difference to a job
+bool sameJob(std::vector<FolderPair> pairsA, SyncSettings a, std::vector<FolderPair> pairsB, SyncSettings b) {
+    for (auto* pairs : {&pairsA, &pairsB})
+        pairs->erase(std::remove(pairs->begin(), pairs->end(), FolderPair{}), pairs->end());
+    for (auto* rules : {&a.ignorePatterns, &a.includePatterns, &b.ignorePatterns, &b.includePatterns})
+        std::sort(rules->begin(), rules->end());
+    return pairsA == pairsB && a == b;
+}
+
 // A folder's own name, or the drive for its root
 std::string folderName(const std::string& path) {
     const auto end = path.find_last_not_of("/\\");
@@ -178,8 +187,8 @@ SyncPresenter::SyncPresenter(IEngineClient& engine, ISyncView& view, std::string
     settings_.ignorePatterns = defaultIgnorePatterns();
     wireEngineCallbacks(std::move(initialProfile));
     wireViewCallbacks();
+    saved_ = {pairs_, settings_};
 
-    view_.setWindowTitle("Unison");
     view_.setFolderPairs(pairs_);
     view_.setSettings(settings_);
     view_.setOverviewTree(OverviewNode{"", "All folders", "All folders  (0 items)", false, 0, 0, 0.0, {}}, "");
@@ -209,12 +218,11 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
         if (state_ == BusyState::Comparing) return; // Reconnected for a new comparison.
         if (restartingEngine_) {
             restartingEngine_ = false;
-            view_.setWindowTitle(activeConfig_.empty() ? ("Unison " + engineVersion_) : ("Unison — " + activeConfig_));
             view_.setStatusText("Comparison cancelled.");
             updateCapabilities();
             return;
         }
-        view_.setWindowTitle("Unison " + engineVersion_);
+        updateTitle();
         view_.setStatusText("Ready — loading configurations...");
         refreshConfigs(initialProfile);
     };
@@ -377,7 +385,15 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onNewConfig      = [this]() { newConfig(); };
     view_.onSelectConfig   = [this](const std::string& name, bool andCompare) { selectConfig(name, andCompare); };
     view_.onSaveConfig     = [this]() { saveCurrentConfig(); };
-    view_.onSaveConfigAs   = [this](const std::string& name, const std::string& label) { saveConfigAs(name, label); };
+    view_.onSaveConfigAs   = [this](const std::string& name, const std::string& label) {
+        saveConfigAs(name, label, std::exchange(afterSave_, nullptr));
+    };
+    view_.onSaveConfigCancelled = [this]() { afterSave_ = nullptr; };
+    view_.onCloseRequested      = [this]() {
+        if (!hasUnsavedChanges()) return true;
+        leaveJob([this]() { view_.closeWindow(); });
+        return false;
+    };
     view_.onDeleteConfig   = [this]() { deleteCurrentConfig(); };
     view_.onRefreshConfigs = [this]() { refreshConfigs(); };
 
@@ -454,9 +470,48 @@ void SyncPresenter::wireViewCallbacks() {
     };
 }
 
-void SyncPresenter::refreshConfigs(const std::string& compareName) {
+bool SyncPresenter::hasUnsavedChanges() const {
+    return !sameJob(pairs_, settings_, saved_.pairs, saved_.settings);
+}
+
+void SyncPresenter::leaveJob(std::function<void()> then) {
+    if (!hasUnsavedChanges()) {
+        then();
+        return;
+    }
+    const std::string job = activeConfig_.empty() ? "this job" : "'" + activeConfig_ + "'";
+    UnsavedPrompt prompt;
+    prompt.canSave = !isBusy() && !validPairs().empty();
+    if (prompt.canSave) {
+        prompt.message = activeConfig_.empty()
+            ? "This job hasn't been saved. Save it to use it again?"
+            : "Save your changes to " + job + "?\nOtherwise it keeps its last saved folders and settings.";
+    } else {
+        prompt.message = "The changes to " + job + " haven't been saved.\n" +
+            (isBusy() ? "They can't be saved while a comparison or sync is running."
+                      : "Saving needs both a left and a right folder.");
+    }
+    view_.askUnsaved(prompt, [this, then = std::move(then)](UnsavedChoice choice) {
+        if (choice == UnsavedChoice::Save) saveCurrentConfig(then);
+        else if (choice == UnsavedChoice::Discard) then();
+    });
+}
+
+void SyncPresenter::updateTitle() {
+    const bool unsaved = hasUnsavedChanges();
+    std::string title = !activeConfig_.empty() ? "Unison — " + activeConfig_
+                        : unsaved                ? "Unison — New job"
+                        : engineVersion_.empty() ? "Unison"
+                                                 : "Unison " + engineVersion_;
+    if (unsaved) title += "*";
+    if (title == title_) return;
+    title_ = std::move(title);
+    view_.setWindowTitle(title_);
+}
+
+void SyncPresenter::refreshConfigs(const std::string& compareName, std::function<void()> then) {
     engine_.listProfiles(
-        [this, compareName](std::vector<ProfileInfo> list) {
+        [this, compareName, then](std::vector<ProfileInfo> list) {
             configs_ = std::move(list);
             view_.setConfigurations(configs_, activeConfig_);
             if (!compareName.empty()) {
@@ -468,28 +523,38 @@ void SyncPresenter::refreshConfigs(const std::string& compareName) {
                                     (configs_.size() == 1 ? " saved configuration." : " saved configurations."));
             }
             updateCapabilities();
+            if (then) then();
         },
-        [this](const std::string&, const std::string& msg) {
+        [this, then](const std::string&, const std::string& msg) {
             view_.setStatusText("Failed to load configurations: " + msg);
             view_.showError("Configuration Error", msg);
+            if (then) then();
         });
 }
 
 void SyncPresenter::newConfig() {
     if (state_ != BusyState::Idle) return;
+    if (hasUnsavedChanges()) {
+        leaveJob([this]() {
+            saved_ = {pairs_, settings_}; // Saved or given up
+            newConfig();
+        });
+        return;
+    }
     invalidateComparison();
+    ++jobGeneration_;
     activeConfig_.clear();
     activeLabel_.clear();
     blankDefault_ = false;
     pairs_                   = {FolderPair{"", ""}};
     settings_                = SyncSettings{};
     settings_.ignorePatterns = defaultIgnorePatterns();
+    saved_ = {pairs_, settings_};
     filters_ = {};
 
     view_.setConfigurations(configs_, "");
     view_.setFolderPairs(pairs_);
     view_.setSettings(settings_);
-    view_.setWindowTitle(engineVersion_.empty() ? "Unison" : ("Unison " + engineVersion_));
     rebuildAll();
     view_.setStatusText("New configuration — select folders and click Compare.");
     updateCapabilities();
@@ -504,50 +569,70 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
                 view_.showProblem(explainProfile(cfg));
                 return;
             }
-            invalidateComparison();
-            activeConfig_ = cfg.name;
-            activeLabel_  = cfg.label;
-            blankDefault_ = cfg.isBlankDefault();
-            pairs_        = cfg.pairs;
-            if (pairs_.empty() && cfg.roots.size() >= 2) {
-                pairs_.push_back(FolderPair{cfg.roots[0], cfg.roots[1]});
+            if (!hasUnsavedChanges()) {
+                loadConfig(ProfileInfo(cfg), andCompare);
+                return;
             }
-            if (pairs_.empty()) pairs_.push_back(FolderPair{"", ""});
-            settings_ = cfg.settings;
-            if (blankDefault_) settings_.ignorePatterns = defaultIgnorePatterns();
-            filters_ = {};
-
-            view_.setConfigurations(configs_, activeConfig_);
-            view_.setFolderPairs(pairs_);
-            view_.setSettings(settings_);
-            view_.setWindowTitle("Unison — " + activeConfig_);
-            rebuildAll();
-            view_.setStatusText(blankDefault_
-                ? "Choose two folders. Save (Ctrl+S) to use them as your default pair."
-                : "Loaded configuration '" + activeConfig_ + "'.");
-            updateCapabilities();
-            if (andCompare && !validPairs().empty()) {
-                runCompare();
+            view_.setConfigurations(configs_, activeConfig_); // Still the open one
+            if (name == activeConfig_) { // Double-clicking it compares with the changes
+                if (andCompare && !validPairs().empty()) runCompare();
+                return;
             }
+            leaveJob([this, name, andCompare]() {
+                for (const auto& c : configs_) {
+                    if (c.name != name) continue;
+                    loadConfig(ProfileInfo(c), andCompare);
+                    return;
+                }
+            });
             return;
         }
     }
 }
 
-void SyncPresenter::saveCurrentConfig() {
+void SyncPresenter::loadConfig(const ProfileInfo& cfg, bool andCompare) {
+    if (state_ != BusyState::Idle) return;
+    invalidateComparison();
+    ++jobGeneration_;
+    activeConfig_ = cfg.name;
+    activeLabel_  = cfg.label;
+    blankDefault_ = cfg.isBlankDefault();
+    pairs_        = cfg.pairs;
+    if (pairs_.empty() && cfg.roots.size() >= 2) {
+        pairs_.push_back(FolderPair{cfg.roots[0], cfg.roots[1]});
+    }
+    if (pairs_.empty()) pairs_.push_back(FolderPair{"", ""});
+    settings_ = cfg.settings;
+    if (blankDefault_) settings_.ignorePatterns = defaultIgnorePatterns();
+    saved_   = {pairs_, settings_};
+    filters_ = {};
+
+    view_.setConfigurations(configs_, activeConfig_);
+    view_.setFolderPairs(pairs_);
+    view_.setSettings(settings_);
+    rebuildAll();
+    view_.setStatusText(blankDefault_
+        ? "Choose two folders. Save (Ctrl+S) to use them as your default pair."
+        : "Loaded configuration '" + activeConfig_ + "'.");
+    updateCapabilities();
+    if (andCompare && !validPairs().empty()) runCompare();
+}
+
+void SyncPresenter::saveCurrentConfig(std::function<void()> then) {
     if (state_ != BusyState::Idle) return;
     if (validPairs().empty()) {
         view_.showError("Save Configuration", "Enter at least one complete Left and Right folder pair before saving.");
         return;
     }
     if (activeConfig_.empty()) {
+        afterSave_ = std::move(then);
         view_.showSaveConfigDialog("", activeLabel_);
         return;
     }
-    saveConfigAs(activeConfig_, activeLabel_);
+    saveConfigAs(activeConfig_, activeLabel_, std::move(then));
 }
 
-void SyncPresenter::saveConfigAs(const std::string& name, const std::string& label) {
+void SyncPresenter::saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then) {
     if (state_ != BusyState::Idle || name.empty()) return;
     auto vp = validPairs();
     if (vp.empty()) {
@@ -564,26 +649,33 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
 
     engine_.saveProfile(
         prof,
-        [this](ProfileInfo saved) {
-            activeConfig_ = saved.name;
-            activeLabel_  = saved.label;
-            blankDefault_ = false;
-            view_.setWindowTitle("Unison — " + activeConfig_);
-            view_.setStatusText("Saved configuration '" + activeConfig_ + "'.");
-            refreshConfigs();
+        [this, then = std::move(then), job = Job{pairs_, settings_}, generation = jobGeneration_](ProfileInfo saved) {
+            if (generation == jobGeneration_) {
+                activeConfig_ = saved.name;
+                activeLabel_  = saved.label;
+                blankDefault_ = false;
+                saved_        = job;
+                updateCapabilities();
+            }
+            view_.setStatusText("Saved configuration '" + saved.name + "'.");
+            refreshConfigs({}, then);
         },
         [this](const std::string&, const std::string& msg) { view_.showError("Save Configuration Failed", msg); });
 }
 
-void SyncPresenter::saveFilterChanges() {
-    auto vp = validPairs();
-    if (vp.empty()) return;
+// Adds only this rule to the saved job. Other unsaved changes stay unsaved.
+void SyncPresenter::saveExclusion(const std::string& pattern) {
+    auto& rules = saved_.settings.ignorePatterns;
+    const bool added = !pattern.empty() && std::find(rules.begin(), rules.end(), pattern) == rules.end();
+    if (added) rules.push_back(pattern);
     ProfileInfo prof;
     prof.guiCompatible = true;
     prof.name     = activeConfig_;
     prof.label    = activeLabel_;
-    prof.settings = settings_;
-    for (size_t idx : vp) prof.pairs.push_back(pairs_[idx]);
+    prof.settings = saved_.settings;
+    for (const auto& pair : saved_.pairs)
+        if (!pair.left.empty() && !pair.right.empty()) prof.pairs.push_back(pair);
+    if (prof.pairs.empty()) return;
     prof.roots = {prof.pairs[0].left, prof.pairs[0].right};
     engine_.saveProfile(
         prof,
@@ -596,7 +688,12 @@ void SyncPresenter::saveFilterChanges() {
             }
             view_.setConfigurations(configs_, activeConfig_);
         },
-        [this](const std::string&, const std::string& message) {
+        [this, pattern, added, generation = jobGeneration_](const std::string&, const std::string& message) {
+            if (added && generation == jobGeneration_) {
+                auto& rules = saved_.settings.ignorePatterns;
+                rules.erase(std::remove(rules.begin(), rules.end(), pattern), rules.end());
+                updateCapabilities();
+            }
             view_.showError("Filter not saved", "The exclusion applies to this session only. " + message);
         });
 }
@@ -611,9 +708,11 @@ void SyncPresenter::deleteCurrentConfig() {
             engine_.deleteProfile(
                 target,
                 [this, target]() {
+                    ++jobGeneration_;
                     activeConfig_.clear();
                     activeLabel_.clear();
                     blankDefault_ = false;
+                    saved_ = {pairs_, settings_}; // Deleted on purpose, so don't ask to save what is left
                     view_.setStatusText("Deleted configuration '" + target + "'.");
                     refreshConfigs();
                 },
@@ -1322,7 +1421,7 @@ void SyncPresenter::applyIgnore(size_t visibleRow, const std::string& mode) {
             }
             view_.setSettings(settings_);
             const bool autoSave = !activeConfig_.empty() && !blankDefault_;
-            if (autoSave) saveFilterChanges();
+            if (autoSave) saveExclusion(res.pattern);
             const std::string savedNote = autoSave ? "" : " (active for session)";
             if (singleActivePair) {
                 view_.setStatusText("Excluded via filter '" + res.pattern + "'" + savedNote + " — " +
@@ -2143,7 +2242,9 @@ void SyncPresenter::updateCapabilities() {
     caps.canDiff         = (ready && hasCompared_ && selectedVisibleRows_.size() == 1);
     caps.canSaveConfig   = (ready && !validPairs().empty());
     caps.canDeleteConfig = (ready && !activeConfig_.empty());
+    caps.unsaved         = hasUnsavedChanges();
     view_.setCapabilities(caps);
+    updateTitle();
 }
 
 } // namespace unison

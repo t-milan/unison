@@ -65,6 +65,15 @@ There is no comparison by size alone, because edits often keep the size. If a co
 
 **Ignore time shift** helps if every file seems to differ by a whole number of hours, for example on a FAT32 USB drive after a daylight saving change. Enter hours, or hours and minutes, such as `1` or `1, 4:30`. Times that differ by exactly that much, in either direction, count as equal and are left alone. Files with different sizes still differ. A file whose size stayed the same and whose time moved by exactly that amount is not read again, except with **File content**.
 
+## Save changes to a job
+
+Changing the folders or settings of a job doesn't change the saved job. Until you save, **Unsaved changes** appears above Saved Jobs, and the job's name ends with `*` there and in the window title. Compare and Synchronize use what you see, saved or not.
+
+- **Save** (Ctrl+S) keeps the changes. A new job asks for a name first.
+- If you open another job, start a new one or close the window, the app asks whether to save. **Cancel** stays where you were. If a folder is missing or a comparison or sync is running, saving isn't possible, so you can only cancel or discard the changes.
+- Excluding an item from the results saves that rule right away for a saved job, without saving your other changes.
+- Signing out of Windows closes the app without asking.
+
 ## Review changes
 
 - Read the plan under each destination. **To right** means the right folder will change. Check new items, replacements, metadata changes and deletions before you start. Byte totals are estimates for directional transfers and exclude merges. One action can affect an entire folder, including every file listed beneath it. Pair numbers identify which folders a row belongs to.

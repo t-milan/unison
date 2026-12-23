@@ -6,6 +6,7 @@
 #include <ctime>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace unison {
@@ -327,6 +328,18 @@ struct SyncSettings {
 
     bool hasSizeFilter() const { return minSizeUnit != SizeUnit::None || maxSizeUnit != SizeUnit::None; }
     bool hasTimeFilter() const { return timeSpanKind != TimeSpanKind::None; }
+
+    // Everything a saved job keeps. Add new settings here, or changing them
+    // won't count as an unsaved change.
+    bool operator==(const SyncSettings& o) const {
+        const auto fields = [](const SyncSettings& s) {
+            return std::tie(s.syncMode, s.confirmBigDeletes, s.confirmMerge, s.autoAccept, s.syncTimes,
+                            s.ignoreArchives, s.openEachFile, s.compareBy, s.timeShift, s.parallelReads,
+                            s.ignorePatterns, s.includePatterns, s.minSizeValue, s.minSizeUnit, s.maxSizeValue,
+                            s.maxSizeUnit, s.timeSpanKind, s.timeSpanDays);
+        };
+        return fields(*this) == fields(o);
+    }
 };
 
 // Why the desktop cannot open a profile, see ADR-0005

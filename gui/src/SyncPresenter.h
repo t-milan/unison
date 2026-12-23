@@ -29,6 +29,7 @@ public:
     const std::vector<FolderPair>& folderPairs() const { return pairs_; }
     const SyncSettings& settings() const { return settings_; }
     const std::vector<size_t>& visibleItemIndices() const { return visibleToAll_; }
+    bool hasUnsavedChanges() const;
     const ViewStats& stats() const { return stats_; }
     const ViewFilterState& filters() const { return filters_; }
     bool isBusy() const { return state_ != BusyState::Idle || restartingEngine_; }
@@ -42,12 +43,15 @@ private:
     void wireEngineCallbacks(std::string initialProfile);
     void wireViewCallbacks();
 
-    void refreshConfigs(const std::string& compareName = {});
+    void refreshConfigs(const std::string& compareName = {}, std::function<void()> then = {});
+    void leaveJob(std::function<void()> then); // Runs it unless the user cancels to keep unsaved changes
+    void updateTitle();
     void newConfig();
     void selectConfig(const std::string& name, bool andCompare);
-    void saveCurrentConfig();
-    void saveConfigAs(const std::string& name, const std::string& label);
-    void saveFilterChanges();
+    void loadConfig(const ProfileInfo& cfg, bool andCompare);
+    void saveCurrentConfig(std::function<void()> then = {});
+    void saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then = {});
+    void saveExclusion(const std::string& pattern);
     void deleteCurrentConfig();
 
     void addFolderPair();
@@ -124,6 +128,15 @@ private:
     bool blankDefault_ = false; // Don't auto-save exclusions until the user saves the pair.
     std::vector<FolderPair> pairs_;
     SyncSettings settings_;
+
+    struct Job {
+        std::vector<FolderPair> pairs;
+        SyncSettings settings;
+    };
+    Job saved_; // As last loaded or saved
+    uint64_t jobGeneration_ = 0; // Changes when another job replaces this one
+    std::function<void()> afterSave_; // Waiting for the Save As dialog
+    std::string title_;
 
     BusyState state_           = BusyState::Idle;
     bool abortRequested_       = false;

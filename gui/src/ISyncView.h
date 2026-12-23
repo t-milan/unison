@@ -187,7 +187,15 @@ struct UiCapabilities {
     bool canSaveConfig    = false;
     bool canDeleteConfig  = false;
     bool busy             = false;
+    bool unsaved          = false; // The job differs from its saved configuration
 };
+
+// Asked before unsaved changes would be lost
+struct UnsavedPrompt {
+    std::string message;
+    bool canSave = true;
+};
+enum class UnsavedChoice { Save, Discard, Cancel };
 
 // Pure View interface (no VeloUI / SDL types) so SyncPresenter can be unit-tested standalone.
 class ISyncView {
@@ -224,11 +232,16 @@ public:
     virtual void showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                                    const std::string& acceptLabel, const std::string& cancelLabel) = 0;
 
+    virtual void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) = 0;
+    virtual void closeWindow() = 0; // Without asking
+
     // User action callbacks wired by Presenter
+    std::function<bool()> onCloseRequested; // False keeps the window open
     std::function<void()> onNewConfig;
     std::function<void(const std::string& name, bool andCompare)> onSelectConfig;
     std::function<void()> onSaveConfig;
     std::function<void(const std::string& name, const std::string& label)> onSaveConfigAs;
+    std::function<void()> onSaveConfigCancelled; // showSaveConfigDialog() closed without saving
     std::function<void()> onDeleteConfig;
     std::function<void()> onRefreshConfigs;
 

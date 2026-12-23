@@ -78,6 +78,14 @@ public:
                            const std::string&) override {
         lastPromptId = id;
     }
+    std::optional<UnsavedPrompt> unsavedPrompt;
+    std::function<void(UnsavedChoice)> answerUnsaved;
+    bool closed = false;
+    void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) override {
+        unsavedPrompt = prompt;
+        answerUnsaved = std::move(onChoice);
+    }
+    void closeWindow() override { closed = true; }
 };
 
 } // namespace unison

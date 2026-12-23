@@ -68,6 +68,10 @@ public:
     void showSaveConfigDialog(const std::string& suggestedName, const std::string& suggestedLabel) override;
     void showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                            const std::string& acceptLabel, const std::string& cancelLabel) override;
+    void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) override;
+    void closeWindow() override { window_.close(); }
+    bool isClosed() const { return closed_; }
+    velo::Window* unsavedBox() const { return unsavedBox_; } // Null while closed
 
     void openSettingsDialog();
     void openFilterDialog();
@@ -149,6 +153,7 @@ private:
     bool updatingConfigs_  = false;
     bool updatingOverview_ = false;
     bool busy_             = false;
+    bool closed_           = false; // The window and its widgets go soon after
 
     // Top toolbar
     velo::Button* btnCompare_      = nullptr;
@@ -165,6 +170,10 @@ private:
     velo::IconButton* btnCfgSave_   = nullptr;
     velo::IconButton* btnCfgDelete_ = nullptr;
     velo::ListView* lvConfigs_      = nullptr;
+    velo::Grid* unsavedNotice_      = nullptr;
+    velo::Window* unsavedBox_       = nullptr;
+    velo::Button* btnSaveChanges_   = nullptr;
+    mutable std::string markedConfig_; // The open job's text while unsaved
     velo::ListView* lvOverview_     = nullptr;
 
     // Right workspace: Folder pairs + 3-pane spreadsheet + per-side footer

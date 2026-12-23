@@ -88,8 +88,13 @@ public:
         if (onOk) onOk(p);
     }
 
-    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
+    bool failSave = false;
+    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) override {
         ++saveCalls;
+        if (failSave) {
+            onErr("io", "disk full");
+            return;
+        }
         bool replaced = false;
         for (auto& existing : profiles) {
             if (existing.name == prof.name) {
@@ -537,6 +542,7 @@ int main() {
 
     // 9. New configuration prompts Save As when saving unnamed config, and initializes default OS exclusions
     view.onNewConfig();
+    if (view.caps.unsaved) view.answerUnsaved(UnsavedChoice::Discard);
     bool hasRecycleIgnore = std::find(presenter.settings().ignorePatterns.begin(),
                                       presenter.settings().ignorePatterns.end(),
                                       "Name $RECYCLE.BIN") != presenter.settings().ignorePatterns.end();
@@ -581,6 +587,7 @@ int main() {
 
     // 11. Exclude via filter on an expanded directory sub-item uses exact child relPath & auto-saves active config
     view.onSelectConfig("work", false);
+    if (view.caps.unsaved) view.answerUnsaved(UnsavedChoice::Discard);
     if (view.pairs.size() > 1) view.onRemoveFolderPair(1);
     check("parallel reads default to automatic", presenter.settings().parallelReads == ParallelReads::Automatic);
     auto mentionsParallel = [&] {
@@ -595,6 +602,7 @@ int main() {
     view.onCompare();
     check("Compare can disable parallel reads", std::find(engine.lastOpenPrefs.begin(), engine.lastOpenPrefs.end(),
           "parallelhash = false") != engine.lastOpenPrefs.end());
+    view.onSaveConfig();
     int prevSaves = engine.saveCalls;
     size_t subRow = 0;
     for (size_t r = 0; r < view.rows.size(); ++r) {
@@ -696,6 +704,7 @@ int main() {
 
     // 13. Second Cancel during Compare force-stops and restarts a hung engine; Sync stays cooperative
     view.onSelectConfig("work", false);
+    if (view.caps.unsaved) view.answerUnsaved(UnsavedChoice::Discard);
     const auto savedPairs = presenter.folderPairs();
     engine.deferScan      = true;
     view.onCompare();
@@ -870,6 +879,100 @@ int main() {
         v.onAbort();
         check("stop works while the next pair is held", !p.isBusy() && !v.syncProgress &&
               v.status.rfind("Sync cancelled", 0) == 0);
+    }
+
+    // Unsaved changes
+    {
+        FakeEngineClient e;
+        for (const char* name : {"A", "B"}) {
+            ProfileInfo job;
+            job.name = name;
+            job.guiCompatible = true;
+            job.pairs = {{std::string("C:/") + name, "D:/x"}};
+            job.settings.ignorePatterns = {"Name one", "Name two"};
+            e.profiles.push_back(job);
+        }
+        e.nextScan.items = {makeItem(0, "a", "left_to_right", false, false, 42, true, false)};
+        FakeSyncView v;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        check("an untouched window closes at once", v.onCloseRequested() && !v.unsavedPrompt && !v.caps.unsaved);
+        v.onSelectConfig("A", false);
+        check("a loaded job is saved", !v.caps.unsaved && v.title == "Unison — A");
+        v.onAddFolderPair();
+        auto reordered = p.settings();
+        std::swap(reordered.ignorePatterns[0], reordered.ignorePatterns[1]);
+        v.onSettingsChanged(reordered);
+        check("an empty row and rule order are not changes", !v.caps.unsaved);
+
+        auto timeSize = p.settings();
+        timeSize.compareBy = CompareBy::TimeSize;
+        v.onSettingsChanged(timeSize);
+        check("a changed setting is marked", v.caps.unsaved && v.title == "Unison — A*");
+        v.onSelectConfig("A", true);
+        check("double-clicking the open job compares with its changes", !v.unsavedPrompt && e.scanCalls == 1 &&
+              p.settings().compareBy == CompareBy::TimeSize && v.caps.unsaved);
+        v.onIgnoreItem(0, "path");
+        check("an exclusion is saved without the other changes", e.saveCalls == 1 && v.caps.unsaved &&
+              e.profiles[0].settings.compareBy == CompareBy::Automatic &&
+              e.profiles[0].settings.ignorePatterns.back() == "Path {a}");
+
+        v.onSelectConfig("B", false);
+        check("switching asks first", v.unsavedPrompt && v.unsavedPrompt->canSave && v.activeConfig == "A");
+        v.answerUnsaved(UnsavedChoice::Cancel);
+        check("Cancel stays with the changes", v.activeConfig == "A" && v.caps.unsaved && e.saveCalls == 1);
+        v.onSelectConfig("B", false);
+        e.failSave = true;
+        v.answerUnsaved(UnsavedChoice::Save);
+        check("a failed save doesn't switch", v.activeConfig == "A" && v.caps.unsaved && v.lastError == "disk full");
+        e.failSave = false;
+        v.onSelectConfig("B", false);
+        v.answerUnsaved(UnsavedChoice::Save);
+        check("Save saves and switches", v.activeConfig == "B" && !v.caps.unsaved && v.title == "Unison — B" &&
+              e.profiles[0].settings.compareBy == CompareBy::TimeSize && e.profiles[1].pairs[0].left == "C:/B");
+
+        v.onSwapFolderPair(0);
+        check("changed folders are marked", v.caps.unsaved);
+        v.onSwapFolderPair(0);
+        check("changing them back clears the mark", !v.caps.unsaved && v.title == "Unison — B");
+        v.onSwapFolderPair(0);
+        const int saves = e.saveCalls;
+        v.onSelectConfig("A", false);
+        v.answerUnsaved(UnsavedChoice::Discard);
+        check("Don't save switches without saving", v.activeConfig == "A" && e.saveCalls == saves &&
+              p.settings().compareBy == CompareBy::TimeSize && e.profiles[1].pairs[0].left == "C:/B");
+
+        v.onFolderPathChanged(0, false, "");
+        v.unsavedPrompt.reset();
+        check("closing asks, and can't save half a pair", !v.onCloseRequested() && v.unsavedPrompt &&
+              !v.unsavedPrompt->canSave && !v.closed);
+        v.onNewConfig();
+        v.answerUnsaved(UnsavedChoice::Discard);
+        check("new job after giving up changes", v.activeConfig.empty() && !v.caps.unsaved && v.pairs[0].left.empty());
+
+        v.onFolderPathChanged(0, false, "C:/n");
+        v.onFolderPathChanged(0, true, "D:/n");
+        check("a new job is marked", v.caps.unsaved && v.title == "Unison — New job*");
+        v.onCloseRequested();
+        v.answerUnsaved(UnsavedChoice::Save);
+        check("saving a new job asks for a name", v.askedSaveAs && !v.closed);
+        v.onSaveConfigCancelled();
+        v.onSaveConfigAs("C", "");
+        check("a later save doesn't close the window", !v.closed && p.activeConfig() == "C" && !v.caps.unsaved);
+        v.onSwapFolderPair(0);
+        v.onCloseRequested();
+        v.answerUnsaved(UnsavedChoice::Save);
+        check("Save closes once saved", v.closed && e.profiles[2].pairs[0].left == "D:/n");
+
+        v.onSwapFolderPair(0);
+        e.deferScan = true;
+        v.onCompare();
+        v.onCloseRequested();
+        check("can't save while comparing", !v.unsavedPrompt->canSave);
+        v.onAbort();
+        std::exchange(e.pendingScanOk, nullptr)(ScanResult{});
+        v.onDeleteConfig();
+        check("a deleted job isn't offered for saving", !v.caps.unsaved && v.onCloseRequested());
     }
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);

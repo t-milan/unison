@@ -83,7 +83,8 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                 <!-- Configuration Panel -->
                 <Border row="0" background="card" borderbrush="card" cornerradius="6" padding="8">
                     <Grid rows="auto,*" rowspacing="6">
-                        <Grid row="0" columns="*,auto,auto,auto,auto" columnspacing="2">
+                        <StackPanel row="0" orientation="vertical" padding="0" spacing="6">
+                        <Grid columns="*,auto,auto,auto,auto" columnspacing="2">
                             <Label column="0" text="Configuration" style="captionstrong" valign="center" />
                             <IconButton id="btnCfgNew" column="1" iconsize="15" monochrome="true" valign="center"
                                         tooltip="New configuration (Ctrl+N)" />
@@ -94,6 +95,12 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                             <IconButton id="btnCfgDelete" column="4" iconsize="15" monochrome="true" valign="center"
                                         enabled="false" tooltip="Delete selected configuration" />
                         </Grid>
+                        <Grid id="unsavedNotice" columns="*,auto" columnspacing="8" visible="false">
+                            <Label column="0" text="Unsaved changes" style="bodystrong" valign="center" />
+                            <Button id="btnSaveChanges" column="1" text="Save" width="64" height="28"
+                                    tooltip="Save the folders and settings of this job (Ctrl+S)" />
+                        </Grid>
+                        </StackPanel>
                         <ListView id="lvConfigs" row="1" compact="true" singleselect="true" hscroll="disabled">
                             <ListViewColumn header="Saved Jobs" width="230" minwidth="100" />
                         </ListView>
@@ -1227,6 +1234,8 @@ void VeloSyncView::bindWidgets() {
     lblFooterLeft_   = window_.getById<velo::Label>("lblFooterLeft");
     lblFooterCenter_ = window_.getById<velo::Label>("lblFooterCenter");
     lblFooterRight_  = window_.getById<velo::Label>("lblFooterRight");
+    unsavedNotice_   = window_.getById<velo::Grid>("unsavedNotice");
+    btnSaveChanges_  = window_.getById<velo::Button>("btnSaveChanges");
     emptyPanel_      = window_.getById<velo::Border>("emptyPanel");
     emptyTitle_      = window_.getById<velo::Label>("emptyTitle");
     emptyHint_       = window_.getById<velo::Label>("emptyHint");
@@ -1412,7 +1421,10 @@ void VeloSyncView::wireEvents() {
     progressWindow_.onPause  = [this](bool pause) { if (onPause) onPause(pause); };
     progressWindow_.onStop   = [this]() { if (onAbort) onAbort(); };
     progressWindow_.onClosed = [this]() { btnDetails_->setVisible(window_.isOpen()); };
-    window_.onClosed         = [this]() { progressWindow_.update(nullptr); };
+    window_.onClosed         = [this]() {
+        closed_ = true;
+        progressWindow_.update(nullptr);
+    };
     if (btnSettings_) btnSettings_->onClick = [this]() { openSettingsDialog(); };
     if (mnuSettings_) mnuSettings_->onClick = [this]() { openSettingsDialog(); };
     if (btnFilter_) btnFilter_->onClick = [this]() { openFilterDialog(); };
@@ -1424,11 +1436,13 @@ void VeloSyncView::wireEvents() {
     if (mnuNewCfg_) mnuNewCfg_->onClick = [this]() { if (onNewConfig) onNewConfig(); };
     if (btnCfgOpen_) btnCfgOpen_->onClick = [this]() { if (onRefreshConfigs) onRefreshConfigs(); };
     if (btnCfgSave_) btnCfgSave_->onClick = [this]() { if (onSaveConfig) onSaveConfig(); };
+    btnSaveChanges_->onClick = btnCfgSave_->onClick;
     if (mnuSaveCfg_) mnuSaveCfg_->onClick = [this]() { if (onSaveConfig) onSaveConfig(); };
     if (mnuSaveCfgAs_) mnuSaveCfgAs_->onClick = [this]() { showSaveConfigDialog(activeConfig_, ""); };
     if (btnCfgDelete_) btnCfgDelete_->onClick = confirmDeleteConfig;
     if (mnuDelCfg_) mnuDelCfg_->onClick = confirmDeleteConfig;
-    if (mnuExit_) mnuExit_->onClick = [this]() { window_.close(); };
+    if (mnuExit_) mnuExit_->onClick = [this]() { if (window_.onCloseRequested()) window_.close(); };
+    window_.onCloseRequested = [this]() { return !onCloseRequested || onCloseRequested(); };
 
     // Action menu
     if (mnuLtoR_) mnuLtoR_->onClick = [fireDir]() { fireDir("left_to_right"); };
@@ -1451,7 +1465,9 @@ void VeloSyncView::wireEvents() {
     if (lvConfigs_) {
         lvConfigs_->cellText = [this](size_t row, int) -> std::string_view {
             if (row >= configs_.size()) return {};
-            return configs_[row].name;
+            if (!caps_.unsaved || configs_[row].name != activeConfig_) return configs_[row].name;
+            markedConfig_ = activeConfig_ + "*";
+            return markedConfig_;
         };
         lvConfigs_->rowToolTip = [this](size_t row) -> std::string_view {
             if (row >= configs_.size()) return {};
@@ -2418,6 +2434,7 @@ void VeloSyncView::setOverviewTree(const OverviewNode& root, const std::string& 
 
 void VeloSyncView::setRows(ReviewRows rows) {
     rows_ = std::move(rows);
+    if (closed_) return; // The presenter clears the rows when it goes, after the widgets
     syncingSelection_ = true;
     if (lvLeft_) lvLeft_->setItemCount(rows_.size());
     if (lvCenter_) lvCenter_->setItemCount(rows_.size());
@@ -2613,7 +2630,11 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
     btnAbort_->setVisible(caps.canAbort);
     btnSync_->setVisible(!caps.canAbort);
     btnSync_->setChecked(caps.canSync);
+    const bool marked = caps_.unsaved != caps.unsaved;
     caps_ = caps;
+    unsavedNotice_->setVisible(caps.unsaved);
+    btnSaveChanges_->setEnabled(caps.canSaveConfig);
+    if (marked && !configs_.empty()) lvConfigs_->refreshRows(0, configs_.size() - 1); // Keeps the selection
     updateReview();
     btnReport_->setVisible(report_ && !caps.busy);
     setEn(mnuReport_, report_ && !caps.busy);
@@ -2708,9 +2729,14 @@ void VeloSyncView::showSaveConfigDialog(const std::string& suggestedName, const 
     if (txtName) txtName->onTextChanged = validate;
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnSave) {
-        btnSave->onClick = [this, &dlg, txtName, txtLabel]() {
+        auto saving  = std::make_shared<bool>(false);
+        dlg.onClosed = [this, saving]() {
+            if (!*saving && onSaveConfigCancelled) onSaveConfigCancelled();
+        };
+        btnSave->onClick = [this, &dlg, txtName, txtLabel, saving]() {
             std::string name  = txtName ? txtName->getText() : "";
             std::string label = txtLabel ? txtLabel->getText() : "";
+            *saving = true;
             dlg.close();
             if (onSaveConfigAs) onSaveConfigAs(name, label);
         };
@@ -3356,6 +3382,19 @@ void VeloSyncView::showConfirmPrompt(int promptId, const std::string& title, con
     velo::showMessageBox(parent, title, message, {cancelLabel, acceptLabel}, [this, promptId](int choice) {
         if (onPromptReply) onPromptReply(promptId, choice == 1);
     });
+}
+
+void VeloSyncView::askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) {
+    using C = UnsavedChoice;
+    const auto choices = prompt.canSave ? std::vector<C>{C::Save, C::Discard, C::Cancel}
+                                        : std::vector<C>{C::Cancel, C::Discard};
+    const auto labels  = prompt.canSave ? std::vector<std::string>{"Save", "Don't save", "Cancel"}
+                                        : std::vector<std::string>{"Cancel", "Discard changes"};
+    unsavedBox_ = &velo::showMessageBox(window_, "Unsaved changes", prompt.message, labels,
+                                        [this, choices, onChoice = std::move(onChoice)](int button) {
+                                            unsavedBox_ = nullptr;
+                                            onChoice(button < 0 ? C::Cancel : choices[static_cast<size_t>(button)]);
+                                        });
 }
 
 } // namespace unison

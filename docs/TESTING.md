@@ -395,6 +395,15 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
+### Unsaved changes
+
+Working tree based on `376208db`, engine unchanged (SHA-256 prefix `73eb7be6`). All nine CTest targets passed.
+
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) cover switching, starting a new job and closing with each answer, a failed save, a cancelled Save As, half a folder pair, a running comparison, deletion of the open job, and an exclusion made while other changes are unsaved.
+- The [view tests](../gui/tests/VeloSyncView_test.cpp) click another job, **Save**, **Exit** and the answers, and check that applying unchanged settings leaves no mark. Closing the window here also exposed the use of freed memory on exit.
+- An offscreen run with the real engine and an isolated state directory saved, reloaded and changed a job, then closed the window with **Save**. The new setting was in the profile. Light and dark screenshots were checked.
+- Not checked: a real display, other scales, screen readers and signing out of Windows.
+
 ### Comparison methods
 
 Working tree based on `f999ab71`, engine SHA-256 prefix `73eb7be6`. The forced Dune tests passed, including 443 IPC checks. The bundled engine matched the Dune build, and all nine CTest targets passed with it. All 73 Windows filesystem cases passed, four of them new, without the optional switches.

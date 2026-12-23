@@ -463,6 +463,56 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     check("toolbar requires review of hidden deletion", guarded.window().hasDialog() && !guardedEngine.syncCalls);
 
+    // Unsaved changes: the marker, the prompt and closing
+    {
+        HeadlessFakeEngine jobEngine;
+        for (const char* name : {"first", "second"}) {
+            ProfileInfo job;
+            job.name = name;
+            job.guiCompatible = true;
+            job.pairs = {{"C:/Left", "C:/Right"}};
+            jobEngine.profiles.push_back(job);
+        }
+        VeloSyncView jobs(fx.app);
+        SyncPresenter jobPresenter(jobEngine, jobs);
+        velo::Window& w = jobs.window();
+        auto* list   = w.getById<velo::ListView>("lvConfigs");
+        auto* notice = w.getById<velo::Grid>("unsavedNotice");
+        jobEngine.onReady(EngineReadyInfo{1, "2.54.0-fork", "C:/tmp/unison"});
+        jobs.onSelectConfig("first", false);
+        fx.app.processEvents();
+        check("saved job is not marked", !notice->isVisible() && list->cellText(0, 0) == "first");
+        velo::Window& unchanged = jobs.openUnifiedSettingsDialog(0);
+        fx.app.processEvents();
+        sdltest::clickCenter(unchanged, "dlgSetOk");
+        fx.app.processEvents();
+        check("applying unchanged settings leaves no mark", !w.hasDialog() && !notice->isVisible());
+
+        jobs.onFolderPathChanged(0, false, "C:/Other");
+        fx.app.processEvents();
+        check("unsaved job is marked", notice->isVisible() && list->cellText(0, 0) == "first*" &&
+              list->cellText(1, 0) == "second" && !list->selectedRanges().empty());
+        const SDL_Rect other = list->cellRect(1, 0);
+        sdltest::click(w, other.x + other.w / 2, other.y + other.h / 2);
+        fx.app.processEvents();
+        const auto selected = list->selectedRanges();
+        check("choosing another job asks and keeps the open one selected", w.hasDialog() &&
+              jobPresenter.activeConfig() == "first" && !selected.empty() && selected.front().first == 0);
+        if (jobs.unsavedBox()) sdltest::clickCenter(*jobs.unsavedBox(), "button2");
+        fx.app.processEvents();
+        check("Cancel keeps the job and its changes", !w.hasDialog() && notice->isVisible());
+        sdltest::clickCenter(w, "btnSaveChanges");
+        fx.app.processEvents();
+        check("Save clears the mark", !notice->isVisible() && list->cellText(0, 0) == "first");
+        jobs.onFolderPathChanged(0, false, "C:/Third");
+        w.getById<velo::MenuItem>("mnuExit")->onClick();
+        fx.app.processEvents();
+        check("Exit asks before closing", w.isOpen() && w.hasDialog());
+        if (jobs.unsavedBox()) sdltest::clickCenter(*jobs.unsavedBox(), "button1");
+        fx.app.processEvents();
+        check("Don't save closes the window", jobs.isClosed());
+    }
+
     std::printf("Headless dual-pane VeloSyncView UI tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }
