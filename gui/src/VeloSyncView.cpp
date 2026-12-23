@@ -601,6 +601,8 @@ void drawClippedText(const velo::RenderContext& ctx, TTF_Font* font, std::string
     SDL_SetRenderClipRect(ctx.renderer, hadClip ? &prevClip : nullptr);
 }
 
+SDL_Color renameColor(bool dark) { return dark ? SDL_Color{200, 160, 255, 255} : SDL_Color{112, 60, 176, 255}; }
+
 void drawFilledArrow(SDL_Renderer* r, const SDL_Rect& box, bool right, SDL_Color color, float scale) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(r, color.r, color.g, color.b, color.a);
@@ -682,11 +684,17 @@ void drawCompareReasonIcon(SDL_Renderer* r, const SDL_Rect& box, CompareReason r
         velo::drawGlyph(r, velo::Glyph::Cross, rR, red);
         break;
     case CompareReason::RenamedLeft:
+        drawDoc(rL, renameColor(dark), false);
+        drawDoc(rR, mutedFill, false);
+        break;
     case CompareReason::ModifiedLeft:
         drawDoc(rL, green, false);
         drawDoc(rR, mutedFill, false);
         break;
     case CompareReason::RenamedRight:
+        drawDoc(rL, mutedFill, false);
+        drawDoc(rR, renameColor(dark), false);
+        break;
     case CompareReason::ModifiedRight:
         drawDoc(rL, mutedFill, false);
         drawDoc(rR, blue, false);
@@ -1700,7 +1708,7 @@ void VeloSyncView::configureDualPanes() {
             if (row < rows_.size()) {
                 const auto& r = rows_[row];
                 st.dimmed     = r.dimmed || !r.leftExists;
-                if (r.isFolderHeader) {
+                if (r.isFolderHeader && r.leftTint != RowVisualKind::Rename) {
                     const bool dark = window_.theme().isDark;
                     st.background   = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 12};
                 } else if (r.leftExists && r.leftTint != RowVisualKind::Normal) {
@@ -1715,7 +1723,18 @@ void VeloSyncView::configureDualPanes() {
         lvLeft_->onScrolled         = [this]() { syncScrollFrom(lvLeft_); };
         lvLeft_->onSelectionChanged = [this]() { syncSelectionFrom(lvLeft_); };
         lvLeft_->onHeaderClicked    = [this](int col) { if (onHeaderClicked) onHeaderClicked(0, col); };
-        lvLeft_->onItemInvoked      = [this](size_t row) { if (onDiffItem) onDiffItem(row); };
+        lvLeft_->onItemInvoked      = [this](size_t row) {
+            if (row < rows_.size() && rows_[row].expandable) toggleExpanded(row);
+            else if (onDiffItem) onDiffItem(row);
+        };
+        lvLeft_->onItemPressed      = [this](const velo::ListView::ItemPress& press) {
+            if (press.column != 0 || press.row >= rows_.size() || !rows_[press.row].expandable) return false;
+            const SDL_Rect cell  = lvLeft_->cellRect(press.row, 0);
+            const SDL_Rect arrow = expanderRect(rows_[press.row], cell, window_.scale());
+            if (press.at.x < cell.x || press.at.x >= arrow.x + arrow.w) return false;
+            toggleExpanded(press.row);
+            return true;
+        };
     }
 
     // Center interactive Checkbox + Comparison Reason + Colored Directional Arrow pane
@@ -1735,7 +1754,7 @@ void VeloSyncView::configureDualPanes() {
             return row < rows_.size() ? std::string_view(rows_[row].tooltip) : std::string_view{};
         };
         lvCenter_->onItemPressed = [this](const velo::ListView::ItemPress& press) {
-            if (press.row >= rows_.size()) return false;
+            if (press.row >= rows_.size() || rows_[press.row].insideRename) return false;
             SDL_Rect cell = lvCenter_->cellRect(press.row, 0);
             int splitX    = cell.x + (cell.w * 28) / 100;
             if (press.at.x < splitX) {
@@ -1771,7 +1790,7 @@ void VeloSyncView::configureDualPanes() {
             if (row < rows_.size()) {
                 const auto& r = rows_[row];
                 st.dimmed     = r.dimmed || !r.rightExists;
-                if (r.isFolderHeader) {
+                if (r.isFolderHeader && r.rightTint != RowVisualKind::Rename) {
                     const bool dark = window_.theme().isDark;
                     st.background   = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 12};
                 } else if (r.rightExists && r.rightTint != RowVisualKind::Normal) {
@@ -1786,7 +1805,18 @@ void VeloSyncView::configureDualPanes() {
         lvRight_->onScrolled         = [this]() { syncScrollFrom(lvRight_); };
         lvRight_->onSelectionChanged = [this]() { syncSelectionFrom(lvRight_); };
         lvRight_->onHeaderClicked    = [this](int col) { if (onHeaderClicked) onHeaderClicked(2, col); };
-        lvRight_->onItemInvoked      = [this](size_t row) { if (onDiffItem) onDiffItem(row); };
+        lvRight_->onItemInvoked      = [this](size_t row) {
+            if (row < rows_.size() && rows_[row].expandable) toggleExpanded(row);
+            else if (onDiffItem) onDiffItem(row);
+        };
+        lvRight_->onItemPressed      = [this](const velo::ListView::ItemPress& press) {
+            if (press.column != 0 || press.row >= rows_.size() || !rows_[press.row].expandable) return false;
+            const SDL_Rect cell  = lvRight_->cellRect(press.row, 0);
+            const SDL_Rect arrow = expanderRect(rows_[press.row], cell, window_.scale());
+            if (press.at.x < cell.x || press.at.x >= arrow.x + arrow.w) return false;
+            toggleExpanded(press.row);
+            return true;
+        };
     }
 }
 
@@ -1867,6 +1897,29 @@ void VeloSyncView::syncSelectionFrom(velo::ListView* source) {
     if (onSelectionChanged) onSelectionChanged(selectedVisibleRows());
 }
 
+SDL_Rect VeloSyncView::expanderRect(const DualPaneRow& row, const SDL_Rect& cell, float scale) const {
+    const bool numberPair = pairs_.size() > 1 && !row.isSyntheticGroup;
+    return {cell.x + velo::scaled(3 + row.indentDepth * 18 + (numberPair ? 22 : 0), scale), cell.y,
+            velo::scaled(16, scale), cell.h};
+}
+
+void VeloSyncView::toggleExpanded(size_t row) {
+    if (!onToggleExpanded) return;
+    const int y = lvRight_ ? lvRight_->offset().y : 0;
+    onToggleExpanded(row); // Replaces the rows. This one keeps its place
+    if (row >= rows_.size()) return;
+    syncingSelection_ = true;
+    for (velo::ListView* lv : {lvLeft_, lvCenter_, lvRight_}) {
+        if (!lv) continue;
+        lv->setSelection({{row, row}});
+        lv->setFocusedRow(row);
+    }
+    syncingSelection_ = false;
+    if (lvRight_) lvRight_->scrollTo(lvRight_->offset().x, y, velo::ScrollViewer::Scroll::Jump);
+    syncScrollFrom(lvRight_);
+    if (onSelectionChanged) onSelectionChanged(selectedVisibleRows());
+}
+
 bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const {
     if (draw.row >= rows_.size()) return false;
     const DualPaneRow& r = rows_[draw.row];
@@ -1884,7 +1937,14 @@ bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isL
     const std::string& otherType = isLeft ? r.rightType : r.leftType;
 
     // Draw crisp native file/folder icon (or faint ghost icon on empty target side like FreeFileSync)
-    const int iconX = draw.rect.x + indentPx;
+    int iconX = draw.rect.x + indentPx;
+    if (r.expandable) {
+        const SDL_Rect arrow = expanderRect(r, draw.rect, sc);
+        const int size       = velo::scaled(10, sc);
+        velo::drawGlyph(draw.ctx.renderer, r.expanded ? velo::Glyph::ChevronDown : velo::Glyph::ChevronRight,
+                        {arrow.x + (arrow.w - size) / 2, cy - size / 2, size, size}, draw.ctx.theme.textSecondary);
+        iconX = arrow.x + arrow.w;
+    }
     const SDL_Rect iconRect{iconX, cy - iconPx / 2, iconPx, iconPx};
 
     if (exists) {
@@ -1907,6 +1967,13 @@ bool VeloSyncView::renderPathCell(const velo::ListView::CellDraw& draw, bool isL
         const int textW     = (draw.rect.x + draw.rect.w - velo::scaled(4, sc)) - textX;
         if (textW > 4) {
             drawClippedText(draw.ctx, font, name, textColor, {textX, draw.rect.y, textW, draw.rect.h}, false);
+        }
+        int nameW = 0, nameH = 0;
+        if (!r.folderNote.empty() && TTF_GetStringSize(font, name.data(), name.size(), &nameW, &nameH)) {
+            const int gap = velo::scaled(8, sc);
+            drawClippedText(draw.ctx, draw.ctx.captionFont ? draw.ctx.captionFont : font, r.folderNote,
+                            r.dimmed ? draw.ctx.theme.textDisabled : draw.ctx.theme.textSecondary,
+                            {textX + nameW + gap, draw.rect.y, textW - nameW - gap, draw.rect.h}, false);
         }
     } else if (otherExists) {
         // Faint ghost placeholder icon aligned horizontally with the opposite side
@@ -1981,7 +2048,7 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     if (!caps_.reviewing && !r.isEqual) {
         if (r.isSyntheticGroup || r.statusText.empty()) return true;
         std::string_view result = r.statusText;
-        if (result == "Sync" || result == "Delete") result = "Not confirmed";
+        if (result == "Sync" || result == "Delete" || result == "Rename") result = "Not confirmed";
         if (result == "Excluded") result = "Skipped";
         const bool failed = result == "Failed" || result == "Partial" || result == "Error";
         const SDL_Color color = failed ? (dark ? SDL_Color{255, 120, 130, 255} : SDL_Color{196, 43, 28, 255})
@@ -1989,6 +2056,8 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
         drawClippedText(draw.ctx, draw.ctx.captionFont, result, color, draw.rect, true);
         return true;
     }
+
+    if (r.insideRename) return true; // The folder's own row has the action
 
     // 1. Left slot: interactive Checkbox
     const int cbSize = velo::scaled(13, sc);
@@ -2012,8 +2081,10 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
 
     // 2. Middle slot: Comparison Reason micro-icon (shows WHY the item differs)
     const int reasonX = cb.x + cb.w + velo::scaled(5, sc);
-    const int reasonW = velo::scaled(22, sc);
-    drawCompareReasonIcon(renderer, {reasonX, draw.rect.y, reasonW, draw.rect.h}, r.reason, dark, sc);
+    // A rename says so instead, and needs the room for it
+    const bool rename = r.action == SyncActionIcon::RenameRight || r.action == SyncActionIcon::RenameLeft;
+    const int reasonW = rename ? 0 : velo::scaled(22, sc);
+    if (!rename) drawCompareReasonIcon(renderer, {reasonX, draw.rect.y, reasonW, draw.rect.h}, r.reason, dark, sc);
 
     // 3. Right slot: Chunky FreeFileSync-style Sync Action pill
     const int pillX   = reasonX + reasonW + velo::scaled(5, sc);
@@ -2034,6 +2105,12 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     case SyncActionIcon::UpdateLeft:
         fg = dark ? SDL_Color{96, 205, 255, 255} : SDL_Color{0, 95, 184, 255};
         bg = dark ? SDL_Color{96, 205, 255, 42} : SDL_Color{0, 95, 184, 30};
+        break;
+    case SyncActionIcon::RenameRight:
+    case SyncActionIcon::RenameLeft:
+        fg   = renameColor(dark);
+        bg   = fg;
+        bg.a = dark ? 44 : 30;
         break;
     case SyncActionIcon::DeleteRight:
     case SyncActionIcon::DeleteLeft:
@@ -2086,6 +2163,17 @@ bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) 
     case SyncActionIcon::UpdateLeft:
         drawFilledArrow(renderer, {pill.x + padX, pill.y, pill.w - padX * 2, pill.h}, false, fg, sc);
         break;
+    case SyncActionIcon::RenameRight:
+    case SyncActionIcon::RenameLeft: {
+        const bool right  = r.action == SyncActionIcon::RenameRight;
+        const int arrowW  = velo::scaled(14, sc);
+        const SDL_Rect at{right ? pill.x + pill.w - padX - arrowW : pill.x + padX, pill.y, arrowW, pill.h};
+        const int textX = right ? pill.x + velo::scaled(2, sc) : at.x + at.w;
+        const int textR = right ? at.x : pill.x + pill.w - velo::scaled(2, sc);
+        drawClippedText(draw.ctx, draw.ctx.captionFont, "Rename", fg, {textX, pill.y, textR - textX, pill.h}, true);
+        drawFilledArrow(renderer, at, right, fg, sc);
+        break;
+    }
     case SyncActionIcon::DeleteRight: {
         SDL_Rect xBox{pill.x + padX, cy - velo::scaled(4, sc), velo::scaled(8, sc), velo::scaled(8, sc)};
         velo::drawGlyph(renderer, velo::Glyph::Cross, xBox, fg);
@@ -2142,6 +2230,11 @@ SDL_Color VeloSyncView::tintForKind(RowVisualKind kind) const {
         return dark ? SDL_Color{255, 120, 130, 26} : SDL_Color{196, 43, 28, 20};
     case RowVisualKind::Conflict:
         return dark ? SDL_Color{252, 210, 40, 26} : SDL_Color{184, 96, 0, 22};
+    case RowVisualKind::Rename: {
+        SDL_Color tint = renameColor(dark);
+        tint.a         = dark ? 30 : 22;
+        return tint;
+    }
     case RowVisualKind::Merge:
         return dark ? SDL_Color{76, 194, 176, 24} : SDL_Color{0, 130, 114, 18};
     default:

@@ -46,7 +46,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 - [x] [Repeat renames and moves](USER_GUIDE.md#repeat-renames-and-moves) on the other side without copying or reading, as an option that is off by default. See the [checks](TESTING.md#renames-and-moves).
 - [ ] Next for renames: recognize a folder of which most files moved together, also into a new folder. Rename it first, then sync the remaining differences. Decide how the review shows this, and how a failure between the two steps recovers.
-- [ ] Make a rename easier to tell from a copy in the review, where both show a green arrow.
+- [x] Make a rename [easier to tell from a copy](USER_GUIDE.md#repeat-renames-and-moves) in the review: its own label and colour, and one row for a folder.
+- [ ] After some use, decide whether renames need their own button under **Show**, and whether copied and deleted folders should be collapsible too.
 - [ ] Try more renames on real folders. A [first one](TESTING.md#renames-and-moves) worked on a USB hard drive. When is the option reliable enough to be on by default?
 
 ## 4. Make mistakes recoverable

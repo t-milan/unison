@@ -120,6 +120,8 @@ private:
     velo::Window& dialogParent(); // For messages: the progress window if open
 
     bool renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const;
+    SDL_Rect expanderRect(const DualPaneRow& row, const SDL_Rect& cell, float scale) const;
+    void toggleExpanded(size_t row);
     bool renderCenterActionCell(const velo::ListView::CellDraw& draw) const;
     bool renderOverviewCell(const velo::ListView::CellDraw& draw) const;
     SDL_Color tintForKind(RowVisualKind kind) const;

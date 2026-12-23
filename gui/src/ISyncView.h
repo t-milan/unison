@@ -18,6 +18,7 @@ enum class RowVisualKind {
     RightToLeft,
     Delete,
     Merge,
+    Rename,
     Conflict,
     Error,
     Done,
@@ -27,9 +28,11 @@ enum class SyncActionIcon {
     None,
     CopyRight,
     UpdateRight,
+    RenameRight, // On the right, without copying
     DeleteRight,
     CopyLeft,
     UpdateLeft,
+    RenameLeft,
     DeleteLeft,
     Merge,
     Conflict,
@@ -61,6 +64,10 @@ struct DualPaneRow {
     bool isSubItem        = false;
     bool isSyntheticGroup = false;
     bool isEqual          = false;
+    bool expandable       = false; // A renamed folder. Its contents can be listed
+    bool expanded         = false;
+    bool insideRename     = false; // Moves along with its folder, without an action of its own
+    std::string folderNote;        // Shown after the folder's name, such as "12 files"
     std::string relPath;
     std::string leftPath, rightPath; // Where they differ from relPath after a rename
 
@@ -268,6 +275,7 @@ public:
 
     std::function<void(size_t visibleRow)> onToggleItemCheck;
     std::function<void(size_t visibleRow)> onCycleItemDirection;
+    std::function<void(size_t visibleRow)> onToggleExpanded;
     std::function<void(const std::vector<size_t>& visibleRows, const std::string& direction)> onSetDirection;
     std::function<void(size_t visibleRow, const std::string& mode)> onIgnoreItem;
     std::function<void(size_t visibleRow)> onDiffItem;

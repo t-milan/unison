@@ -1099,6 +1099,13 @@ int main() {
         moved.root2->status    = "unchanged";
         moved.root1->sizeBytes = moved.root2->sizeBytes = 5000;
         moved.renamesToRight = moved.renamesToLeft = true;
+        DirChild deep, photo;
+        deep.name  = "2024";
+        deep.type  = "dir";
+        photo.name = "one.jpg";
+        photo.type = "file";
+        deep.children = {photo, photo};
+        moved.root2->children = {deep, photo};
         // Also edited on the right, so the rename has to be copied
         auto copied = makeItem(1, "b", "left_to_right", false, false, 70, true, true);
         copied.root1->status    = "moved_in";
@@ -1118,13 +1125,40 @@ int main() {
         check("a rename that copies doesn't claim otherwise",
               other.relPath == "b" && other.statusText == "Sync" &&
                   other.tooltip.find("Nothing is copied") == std::string::npos);
+        check("a renamed folder is one closed row", v.rows.size() == 2 && row->expandable && !row->expanded &&
+                                                       row->folderNote == "3 files" && !other.expandable);
+        check("and says Rename in its own colour", row->action == SyncActionIcon::RenameRight &&
+                                                       row->leftTint == RowVisualKind::Rename &&
+                                                       row->rightTint == RowVisualKind::Rename);
+        v.onToggleExpanded(at);
+        check("opening it lists its contents without actions",
+              v.rows.size() == 6 && v.rows[at].expanded && v.rows[at + 1].insideRename && v.rows[at + 1].dimmed &&
+                  v.rows[at + 1].action == SyncActionIcon::None && v.rows[at + 1].leftPath == "trip/Pictures/2024");
+        v.onToggleItemCheck(at);
+        check("skipping it keeps it open and its contents quiet",
+              v.rows.size() == 6 && !v.rows[at].checked && v.rows[at + 1].insideRename);
+        v.onToggleItemCheck(at);
+        v.onToggleExpanded(at + 1);
+        check("a file inside has nothing to open", v.rows.size() == 6);
+        v.onToggleExpanded(at);
+        check("closing it", v.rows.size() == 2 && v.rows[at].checked);
         ViewFilterState f;
+        f.searchText = "one.jpg";
+        v.onFiltersChanged(f);
+        check("searching for a file inside opens it", v.rows.size() == 5 && v.rows[0].expanded);
+        v.onToggleExpanded(0);
+        check("but it can still be closed", v.rows.size() == 1);
+        v.onToggleExpanded(0);
+        v.onToggleExpanded(0);
         f.searchText = "pictures";
         v.onFiltersChanged(f);
         check("search finds the new name", v.rows.size() == 1 && v.rows[0].relPath == "trip/Photos");
         v.onSetDirection({0}, "right_to_left");
         check("undoing a rename isn't a deletion",
-              v.stats.toLeft.renamed == 1 && v.stats.countDeletes == 0 && v.stats.bytesToLeft == 0);
+              v.stats.toLeft.renamed == 1 && v.stats.countDeletes == 0 && v.stats.bytesToLeft == 0 &&
+                  v.rows[0].action == SyncActionIcon::RenameLeft);
+        v.onCompare();
+        check("a new comparison starts closed", !v.rows[0].expanded);
     }
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);

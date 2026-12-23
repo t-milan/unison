@@ -70,7 +70,7 @@ There is no comparison by size alone, because edits often keep the size. If a co
 
 Normally, Sync copies a renamed folder again and deletes the old one. With **Repeat renames and moves** under **Synchronization** (F8), it renames the folder on the other side instead, which takes a moment and copies nothing. The setting is experimental and off by default.
 
-The review shows one action with the new name on one side and the old name on the other. To undo the rename, reverse the arrow.
+The review shows one purple row that says **Rename**, with the new name on one side and the old name on the other. The arrow points to the side that will change. To undo the rename, reverse the arrow. A renamed folder shows how many files it contains. Nothing inside it changed, so its contents are hidden. To see them in grey, click the arrow in front of its name, double-click the folder or press **Enter**. Searching for a file inside opens it too.
 
 It works for files and folders that were synchronized before. In these cases, Sync still copies and deletes as usual:
 

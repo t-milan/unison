@@ -473,6 +473,55 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     check("toolbar requires review of hidden deletion", guarded.window().hasDialog() && !guardedEngine.syncCalls);
 
+    // A renamed folder opens with its arrow, a double-click or Enter
+    {
+        HeadlessFakeEngine renameEngine;
+        VeloSyncView renames(fx.app);
+        SyncPresenter renamePresenter(renameEngine, renames);
+        velo::Window& w = renames.window();
+        renames.onFolderPathChanged(0, false, "C:/Left");
+        renames.onFolderPathChanged(0, true, "C:/Right");
+        ReconItem folder;
+        folder.kind = "different";
+        folder.path = "Old";
+        folder.direction = folder.defaultDirection = "left_to_right";
+        folder.renamesToRight = folder.renamesToLeft = true;
+        folder.root1.emplace();
+        folder.root1->type = "dir";
+        folder.root1->status = "moved_out";
+        folder.root1->movedPath = "New";
+        folder.root2.emplace();
+        folder.root2->type = "dir";
+        folder.root2->status = "unchanged";
+        DirChild file;
+        file.name = "a.txt";
+        file.type = "file";
+        folder.root2->children = {file, file};
+        renameEngine.scanRes.items = {folder};
+        renames.onCompare();
+        fx.app.processEvents();
+        auto* left   = w.getById<velo::ListView>("lvLeft");
+        auto* center = w.getById<velo::ListView>("lvCenter");
+        check("a renamed folder starts closed", left->itemCount() == 1 && left->cellText(0, 0) == "New");
+        const SDL_Rect cell = left->cellRect(0, 0);
+        const auto arrow = [&] { sdltest::click(w, cell.x + 11, cell.y + cell.h / 2); fx.app.processEvents(); };
+        arrow();
+        check("its arrow opens it in every pane", left->itemCount() == 3 && center->itemCount() == 3 &&
+              !center->selectedRanges().empty() && center->selectedRanges().front() == velo::RowRange{0, 0});
+        const SDL_Rect inside = center->cellRect(1, 0);
+        sdltest::click(w, inside.x + inside.w - 20, inside.y + inside.h / 2);
+        fx.app.processEvents();
+        check("clicking beside a file inside changes nothing", renamePresenter.stats().toRight.renamed == 1);
+        arrow();
+        check("and closes it", left->itemCount() == 1 && center->itemCount() == 1);
+        left->onItemInvoked(0);
+        check("so does Enter", left->itemCount() == 3);
+        const SDL_Rect action = center->cellRect(0, 0);
+        sdltest::click(w, action.x + action.w - 20, action.y + action.h / 2);
+        fx.app.processEvents();
+        check("clicking Rename still changes the direction", renamePresenter.stats().toRight.renamed == 0);
+    }
+
     // Unsaved changes: the marker, the prompt and closing
     {
         HeadlessFakeEngine jobEngine;

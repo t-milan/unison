@@ -94,6 +94,9 @@ private:
     void rebuildAll();
     void rebuildOverviewTree();
     void rebuildVisibleRows();
+    bool isExpanded(const ReconItem& item) const;
+    void toggleExpanded(size_t visibleRow);
+    void reopenForSearch();
     void computeStats();
     DualPaneRow makeDualPaneRow(const ReconItem& item, int indentDepth = 0) const;
     DualPaneRow makeSubItemRow(const ReconItem& parent, const DirChild& child, const std::string& fullRelPath,
@@ -177,6 +180,7 @@ private:
     int64_t equalBytes_ = 0;
     std::vector<size_t> visibleToAll_;
     std::vector<VisibleRowRef> visibleRowRefs_;
+    std::map<std::pair<int, std::string>, bool> expanded_; // Renamed folders opened or closed by the user
     std::unordered_map<uint64_t, size_t> itemIndexMap_;
     std::vector<std::optional<size_t>> firstVisibleRow_;
     std::vector<size_t> selectedVisibleRows_;

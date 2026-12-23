@@ -44,6 +44,15 @@ bool isRename(const ReconItem& item) {
            (item.direction == "right_to_left" && item.renamesToLeft);
 }
 
+bool isDirItem(const ReconItem& item);
+
+// A folder that was renamed, whatever is to be done about it. Its contents did
+// not change, so they are listed only on request.
+bool isRenamedFolder(const ReconItem& item) {
+    return (item.renamesToRight || item.renamesToLeft) && isDirItem(item) &&
+           ((item.root1 && !item.root1->children.empty()) || (item.root2 && !item.root2->children.empty()));
+}
+
 // Where a side has the item. The path of a renamed item is usually the old one.
 std::string pathOn(const std::optional<ReplicaState>& side, const std::string& path) {
     return side && side->status == "moved_out" && !side->movedPath.empty() ? side->movedPath : path;
@@ -424,6 +433,7 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onOverviewFolderSelected = [this](const std::string& key) {
         if (state_ != BusyState::Idle) return;
         filters_.folderFilter = key;
+        reopenForSearch();
         rebuildVisibleRows();
         view_.setViewFilters(filters_, stats_);
     };
@@ -435,6 +445,7 @@ void SyncPresenter::wireViewCallbacks() {
     view_.onBusyTick           = [this]() { busyTick(); };
     view_.onToggleItemCheck    = [this](size_t vis) { toggleItemCheck(vis); };
     view_.onCycleItemDirection = [this](size_t vis) { cycleItemDirection(vis); };
+    view_.onToggleExpanded     = [this](size_t vis) { toggleExpanded(vis); };
     view_.onSetDirection       = [this](const std::vector<size_t>& rows, const std::string& dir) {
         applyDirection(rows, dir);
     };
@@ -446,6 +457,7 @@ void SyncPresenter::wireViewCallbacks() {
         const bool folderChanged = f.folderFilter != filters_.folderFilter;
         filters_ = f;
         if (folderChanged) rebuildOverviewTree();
+        reopenForSearch();
         rebuildVisibleRows();
         view_.setViewFilters(filters_, stats_);
     };
@@ -1007,6 +1019,7 @@ void SyncPresenter::invalidateComparison() {
 }
 
 void SyncPresenter::clearResults() {
+    expanded_.clear();
     ++reviewGeneration_;
     pendingEdits_ = 0;
     hasCompared_ = false;
@@ -1722,6 +1735,37 @@ void SyncPresenter::rebuildOverviewTree() {
     view_.setOverviewTree(root.build(root.totalBytes), filters_.folderFilter);
 }
 
+bool SyncPresenter::isExpanded(const ReconItem& item) const {
+    if (!isRenamedFolder(item)) return true;
+    if (const auto it = expanded_.find({item.pairIndex, item.path}); it != expanded_.end()) return it->second;
+    // Show what was looked for inside it
+    const auto& folder = filters_.folderFilter;
+    if (folder.size() > item.path.size() && folder.compare(0, item.path.size(), item.path) == 0 &&
+        folder[item.path.size()] == '/') return true;
+    if (filters_.searchText.empty()) return false;
+    std::string query = filters_.searchText;
+    std::transform(query.begin(), query.end(), query.begin(), lowerAscii);
+    if (containsInsensitive(item.path, query)) return false;
+    for (const auto* side : {&item.root1, &item.root2})
+        if (*side && containsInsensitive((*side)->movedPath, query)) return false;
+    return true;
+}
+
+// What is looked for next may be in a folder that was closed before
+void SyncPresenter::reopenForSearch() {
+    for (auto it = expanded_.begin(); it != expanded_.end();) it = it->second ? std::next(it) : expanded_.erase(it);
+}
+
+void SyncPresenter::toggleExpanded(size_t visibleRow) {
+    if (visibleRow >= visibleRowRefs_.size()) return;
+    const auto& ref = visibleRowRefs_[visibleRow];
+    if (!ref.allIdx || ref.isSubItem) return;
+    const auto& item = allItems_[*ref.allIdx];
+    if (!isRenamedFolder(item)) return;
+    expanded_[{item.pairIndex, item.path}] = !isExpanded(item);
+    rebuildVisibleRows();
+}
+
 void SyncPresenter::rebuildVisibleRows() {
     // ListView::setItemCount clears the selection, even for a same-size sort.
     if (!selectedVisibleRows_.empty()) {
@@ -1917,7 +1961,7 @@ void SyncPresenter::rebuildVisibleRows() {
         visibleRowRefs_.push_back(VisibleRowRef{idx, {}, {}, baseIndent, false});
 
         // Expand recursive children for directory ReconItems (new or deleted folders)
-        if (isDirItem(item)) {
+        if (isDirItem(item) && isExpanded(item)) {
             bool onLeft  = item.root1 && item.root1->type == "dir";
             bool onRight = item.root2 && item.root2->type == "dir";
             const std::vector<DirChild>* kids = nullptr;
@@ -1940,6 +1984,7 @@ void SyncPresenter::rebuildVisibleRows() {
                 more.isSubItem   = true;
                 more.checkable   = false;
                 more.dimmed      = true;
+                more.insideRename = isRenamedFolder(item);
                 std::string msg  = "... " + std::to_string(truncated) + " more items";
                 if (onLeft) {
                     more.leftExists = true;
@@ -2099,11 +2144,13 @@ SyncActionIcon SyncPresenter::actionIconFor(const ReconItem& item) {
     if (item.direction == "merge") return SyncActionIcon::Merge;
     if (item.direction == "left_to_right") {
         if (item.isDeletion) return SyncActionIcon::DeleteRight;
+        if (isRename(item)) return SyncActionIcon::RenameRight;
         if (item.root2 && item.root2->type != "absent") return SyncActionIcon::UpdateRight;
         return SyncActionIcon::CopyRight;
     }
     if (item.direction == "right_to_left") {
         if (item.isDeletion) return SyncActionIcon::DeleteLeft;
+        if (isRename(item)) return SyncActionIcon::RenameLeft;
         if (item.root1 && item.root1->type != "absent") return SyncActionIcon::UpdateLeft;
         return SyncActionIcon::CopyLeft;
     }
@@ -2114,9 +2161,11 @@ std::string SyncPresenter::actionTextFor(const ReconItem& item) {
     switch (actionIconFor(item)) {
     case SyncActionIcon::CopyRight:   return "->";
     case SyncActionIcon::UpdateRight: return "=>";
+    case SyncActionIcon::RenameRight: return "r->";
     case SyncActionIcon::DeleteRight: return "x->";
     case SyncActionIcon::CopyLeft:    return "<-";
     case SyncActionIcon::UpdateLeft:  return "<=";
+    case SyncActionIcon::RenameLeft:  return "<-r";
     case SyncActionIcon::DeleteLeft:  return "<-x";
     case SyncActionIcon::Merge:       return "<->";
     case SyncActionIcon::Conflict:    return "?";
@@ -2195,6 +2244,8 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
             tint = RowVisualKind::Error;
         } else if (item.isConflict && !item.forced) {
             tint = RowVisualKind::Conflict;
+        } else if (isRename(item) || ((item.renamesToRight || item.renamesToLeft) && itemIsExcluded(item))) {
+            tint = RowVisualKind::Rename;
         } else if (item.isDeletion && ((isLeft && item.direction == "right_to_left") ||
                                        (!isLeft && item.direction == "left_to_right"))) {
             tint = RowVisualKind::Delete;
@@ -2223,6 +2274,26 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
     } else {
         row.checkable = true;
         row.checked   = !itemIsExcluded(item);
+    }
+
+    if (isRenamedFolder(item)) {
+        row.expandable = true;
+        row.expanded   = isExpanded(item);
+        const auto& side = item.root1 && !item.root1->children.empty() ? *item.root1 : *item.root2;
+        int dirs = 0, files = 0;
+        int64_t bytes = 0;
+        countDirChildrenRecursive(side.children, dirs, files, bytes);
+        const bool all  = side.childrenTruncated == 0;
+        const int count = all ? files : side.itemCount - 1;
+        row.folderNote  = formatCount(count) + (all ? " file" : " item") + (count == 1 ? "" : "s");
+        if (row.leftExists) {
+            row.leftSize = formatBytes(side.sizeBytes);
+            row.leftDate = formatTimestamp(item.root1->mtime);
+        }
+        if (row.rightExists) {
+            row.rightSize = formatBytes(side.sizeBytes);
+            row.rightDate = formatTimestamp(item.root2->mtime);
+        }
     }
 
     row.forced     = item.forced;
@@ -2283,12 +2354,22 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
     row.actionText     = actionTextFor(parent);
     row.statusText     = statusTextFor(parent);
     row.dimmed         = (parent.syncStatus == "ok");
+    // Unless the folder is to be copied instead, nothing happens to its contents
+    row.insideRename   = isRenamedFolder(parent) && (isRename(parent) || itemIsExcluded(parent));
+    if (row.insideRename) {
+        row.dimmed = true;
+        row.reason = CompareReason::Unknown;
+        row.action = SyncActionIcon::None;
+        row.actionText.clear();
+        row.statusText.clear();
+    }
 
     std::string sz   = (child.type == "file") ? formatBytes(child.sizeBytes) : (child.type == "dir" ? "" : "<LINK>");
     std::string date = (child.type == "dir") ? "" : formatTimestamp(child.mtime);
 
     RowVisualKind sideTint = RowVisualKind::Normal;
-    if (parent.syncStatus == "failed") sideTint = RowVisualKind::Error;
+    if (row.insideRename) sideTint = RowVisualKind::Normal;
+    else if (parent.syncStatus == "failed") sideTint = RowVisualKind::Error;
     else if (parent.isConflict && !parent.forced) sideTint = RowVisualKind::Conflict;
     else if (parent.isDeletion) sideTint = RowVisualKind::Delete;
     else sideTint = onLeft ? RowVisualKind::LeftToRight : RowVisualKind::RightToLeft;
@@ -2311,7 +2392,8 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
     }
 
     std::ostringstream tip;
-    tip << fullRelPath << "\nPart of folder '" << parent.path << "' (" << compareReasonText(row.reason) << ")";
+    tip << fullRelPath << "\nPart of folder '" << parent.path << "' (" << compareReasonText(compareReasonFor(parent)) << ")";
+    if (row.insideRename) tip << "\nNothing inside this folder changed.";
     if (child.type == "file") tip << "\nSize: " << sz;
     row.tooltip = tip.str();
     return row;

@@ -405,7 +405,7 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - An edit on the other side is kept, before or after Compare. A folder that was renamed and edited is copied.
 - A plain change of time still does a full check first and refuses an edit that kept size and time.
 
-The presenter and view tests cover the names on both sides, counts, search, undoing and the setting. A comparison and sync ran in the real window classes with SDL's offscreen driver.
+The presenter and view tests cover the names on both sides, counts, search, undoing and the setting. They also open and close a renamed folder with its arrow and with Enter, skip it while open, and check that clicking beside a file inside changes nothing. The review was checked by eye in light and dark, offscreen at 100% scale, but not at other scales or with a screen reader. A comparison and sync ran in the real window classes with SDL's offscreen driver.
 
 On December 23, 2026, 40 files of 1 MB in one renamed folder were synchronized on NVMe with engine `9e340c9e`. "Before" is the inherited detection.
 
