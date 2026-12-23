@@ -149,6 +149,7 @@ int main(int argc, char* argv[]) {
     serial.settings.parallelReads = unison::ParallelReads::Off;
     serial.settings.compareBy     = unison::CompareBy::TimeSize;
     serial.settings.timeShift     = "1, 4:30";
+    serial.settings.detectMoves   = true;
     bool saved = false;
     engine.saveProfile(serial, false, [&](unison::ProfileInfo info) {
         saved = info.settings.parallelReads == unison::ParallelReads::Off;
@@ -160,7 +161,8 @@ int main(int argc, char* argv[]) {
         for (const auto& p : profiles)
             if (p.name == "serial")
                 loaded = p.guiCompatible && p.settings.parallelReads == unison::ParallelReads::Off &&
-                         p.settings.compareBy == unison::CompareBy::TimeSize && p.settings.timeShift == "1, 4:30";
+                         p.settings.compareBy == unison::CompareBy::TimeSize && p.settings.timeShift == "1, 4:30" &&
+                         p.settings.detectMoves;
     }, nullptr);
     check("disabled parallel reads, comparison method and time shift reload", ui.waitUntil([&] { return loaded; }));
 

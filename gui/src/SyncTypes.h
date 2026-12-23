@@ -307,6 +307,7 @@ struct SyncSettings {
     bool ignoreArchives    = false;
     bool openEachFile      = false;
     CompareBy compareBy    = CompareBy::Automatic;
+    bool detectMoves       = false; // The engine's moves-experimental preference
     std::string timeShift; // Such as "1, 4:30". Empty for none.
     ParallelReads parallelReads = ParallelReads::Automatic;
     std::vector<std::string> ignorePatterns;
@@ -334,7 +335,7 @@ struct SyncSettings {
     bool operator==(const SyncSettings& o) const {
         const auto fields = [](const SyncSettings& s) {
             return std::tie(s.syncMode, s.confirmBigDeletes, s.confirmMerge, s.autoAccept, s.syncTimes,
-                            s.ignoreArchives, s.openEachFile, s.compareBy, s.timeShift, s.parallelReads,
+                            s.ignoreArchives, s.openEachFile, s.compareBy, s.detectMoves, s.timeShift, s.parallelReads,
                             s.ignorePatterns, s.includePatterns, s.minSizeValue, s.minSizeUnit, s.maxSizeValue,
                             s.maxSizeUnit, s.timeSpanKind, s.timeSpanDays);
         };
@@ -409,6 +410,8 @@ struct ReconItem {
     bool forced     = false;
     bool partial    = false;
     int64_t sizeBytes = 0;
+    bool renamesToRight = false; // Syncing in this direction only renames, and copies nothing
+    bool renamesToLeft  = false;
     std::string fileType;
     std::optional<ReplicaState> root1;
     std::optional<ReplicaState> root2;

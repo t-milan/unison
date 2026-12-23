@@ -29,6 +29,7 @@ const char* operationText(SyncOperation operation) {
     case SyncOperation::CopyingLargeFile:  return "Copying a large file";
     case SyncOperation::Replacing:         return "Updating files";
     case SyncOperation::Deleting:          return "Deleting";
+    case SyncOperation::Renaming:          return "Renaming";
     case SyncOperation::UpdatingDetails:   return "Updating file details";
     case SyncOperation::Merging:           return "Merging changes";
     case SyncOperation::Checking:          return "Checking files";

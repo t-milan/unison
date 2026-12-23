@@ -1711,8 +1711,8 @@ let matchByTime =
      set to {\\tt true}, a file that is new in both replicas, with the same \
      name, size and modification time, counts as equal without being read. \
      A new file whose name does not exist in the other replica is not read \
-     either until it is copied, so {\\tt moves-experimental} cannot recognize \
-     it as a renamed file. All other new files are still read. \
+     either until it is copied, so {\\tt moves-experimental} recognizes \
+     it as a renamed file only by its file number. All other new files are still read. \
      If two files taken as equal do differ, Unison \
      does not notice until one of them changes, and then replaces the other. \
      Run once with {\\tt fastcheck = false} to read all files and find such \
@@ -1769,7 +1769,14 @@ type scanInfo =
          file, so checks just before changing files must query it. *)
       listingStats : bool;
       (* The other replica, if new files may be compared by time and size *)
-      peer : peer }
+      peer : peer;
+      (* The files of this replica at the last sync, by file number, if moved
+         files are to be recognized *)
+      previous : previousFiles Lazy.t option }
+
+and previousFiles =
+  (int, Path.local * Props.t * Os.fullfingerprint
+        * Fileinfo.stamp * Osx.ressStamp) Hashtbl.t
 
 and peer =
   | NoPeer
@@ -2108,6 +2115,54 @@ let getChildrenWithStats useListing fspath path =
     (fun (name, st) -> Option.iter (Hashtbl.replace stats name) st) entries;
   (groupChildren (List.map fst entries), Hashtbl.find_opt stats)
 
+(* Moves of files keep their file number, size and time. This is the evidence
+   on which an unchanged file at its old path is not read again either. *)
+
+(* Set by [Moves], which depends on this module *)
+let detectMoves = ref (fun () -> false)
+
+(* Files that were not read can share a pseudo-fingerprint. To follow such a
+   file, identify it by its path at the last sync, in any spelling. *)
+let movedFingerprint path desc fp =
+  if not (Os.isPseudoFingerprint fp) then fp else
+  let old = (Case.ops ())#normalizeMatchedString (Path.toString path) in
+  Os.pseudoFingerprint (Path.fromString ("moved/" ^ old)) (Props.length desc)
+
+let previousFiles archive =
+  let t = Hashtbl.create 1024 in
+  let rec add path = function
+    | ArchiveFile (desc, fp, (Fileinfo.InodeStamp n as stamp), ress)
+      when n <> 0 ->
+        Hashtbl.add t n (path, desc, fp, stamp, ress)
+    | ArchiveDir (_, children) ->
+        NameMap.iter (fun nm a -> add (Path.child path nm) a) children
+    | ArchiveFile _ | ArchiveSymlink _ | NoArchive -> () in
+  add Path.empty archive;
+  t
+
+let mayHaveMoved scanInfo stats =
+  match scanInfo.previous with
+  | None -> false
+  | Some files ->
+      Hashtbl.mem (Lazy.force files) (stats.Unix.LargeFile.st_ino land 0x3FFFFFFF)
+
+(* Excel files are never trusted without reading them. Read one that may have
+   moved, to find out whether it still has the contents of the last sync. *)
+let mustReadMoved scanInfo path info =
+  Fpcache.excelFile path &&
+  match scanInfo.previous with
+  | None -> false
+  | Some files -> Hashtbl.mem (Lazy.force files) info.Fileinfo.inode
+
+(* The fingerprint that a new file had at its previous path *)
+let previousFingerprint scanInfo path info =
+  Option.bind scanInfo.previous (fun files ->
+    Hashtbl.find_all (Lazy.force files) info.Fileinfo.inode
+    |> List.find_map (fun (old, desc, fp, stamp, ress) ->
+         let data = Fpcache.dataClearlyUnchanged true path info desc stamp in
+         if data && Fpcache.ressClearlyUnchanged true info ress data
+         then Some (movedFingerprint old desc fp) else None))
+
 (* What the other replica has in the folder being scanned. That folder is
    listed at most once, and only if needed. *)
 type peerFolder =
@@ -2299,6 +2354,7 @@ let rec buildUpdateChildren
                    st.st_size <= 1048576L &&
                    st.st_mtime < Unix.gettimeofday () -. 2. &&
                    not (Path.followLink path') && Fpcache.canPrefetch path' &&
+                   not (mayHaveMoved scanInfo st) &&
                    unread st.st_mtime (Uutil.Filesize.ofInt64 st.st_size) = None ->
                 if Queue.length pending >= 16 then finishOne ();
                 let read = Fingerprint.submit pool ~length:st.st_size fspath path' in
@@ -2391,11 +2447,19 @@ and buildUpdateRecWithStats ?read ?(unread = fun _ _ -> None) stats archive curr
           let fp = Option.map (fun (digest, _) ->
               Os.fullfingerprint_of_data digest currfspath path info.typ) data in
           (* A digest already read means that the file had to be read. *)
-          let unread =
+          let known =
             if archive <> NoArchive || data <> None then None else
-            unread (Props.time info.desc) (Props.length info.desc) in
+            let length = Props.length info.desc in
+            let unread = unread (Props.time info.desc) length in
+            (* A file that matches the other replica is equal to it, moved or not *)
+            let previous =
+              if unread = Some Path.empty then None else
+              previousFingerprint scanInfo path info in
+            if previous <> None then previous else
+            if mustReadMoved scanInfo path info then None else
+            Option.map (fun key -> Os.pseudoFingerprint key length) unread in
           let (desc, fp, stamp, ress) =
-            Fpcache.fingerprint ~newfile:true ?unread ?observed
+            Fpcache.fingerprint ~newfile:true ?known ?observed
               scanInfo.fastCheck currfspath path info fp in
           Xferhint.insertEntry currfspath path fp;
           Updates (File (desc, ContentsUpdated (fp, stamp, ress)),
@@ -2902,6 +2966,9 @@ let t1 = Unix.gettimeofday () in
       dirStamp; rescanProps; archHash = archiveHash fspath;
       showStatus = not !Trace.runningasserver;
       listingStats = not (Prefs.read openEachFile);
+      previous =
+        if !detectMoves () && useFastChecking ()
+        then Some (lazy (previousFiles archive)) else None;
       peer =
         if not (Prefs.read matchByTime && useFastChecking ()) ||
            !Trace.runningasserver then NoPeer else
@@ -3614,7 +3681,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
     { fastCheck; dirFastCheck = false; hashPool = None;
       dirStamp = Props.changedDirStamp; rescanProps = true;
       archHash = "" (* Not used *); showStatus = false;
-      listingStats = false; peer = NoPeer } in
+      listingStats = false; peer = NoPeer; previous = None } in
   let (_, uiNew) = buildUpdateRec archive fspath localPath scanInfo in
   markPossiblyUpdatedRec fspath pathInArchive uiNew;
   explainUpdate pathInArchive uiNew;

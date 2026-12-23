@@ -313,8 +313,11 @@ let rec collect_archive_children ~budget ~truncated prefix cmap =
 let replica_content_to_json ~budget path rc errors =
   let status_str, moved_path = status_to_string_and_moved rc.status in
   let item_count, size = rc.size in
+  (* The old path of a renamed item describes what is at the new one *)
+  let desc = match rc.status with
+    | `MovedOut (_, moved, _) -> moved.desc | _ -> rc.desc in
   let mtime =
-    if rc.typ = `ABSENT then Json.Null else mtime_json rc.desc
+    if rc.typ = `ABSENT then Json.Null else mtime_json desc
   in
   let truncated = ref 0 in
   let children =
@@ -345,7 +348,7 @@ let replica_content_to_json ~budget path rc errors =
       ("item_count", Json.int item_count);
       ("mtime", mtime);
       ( "attributes",
-        Json.string (if rc.typ = `ABSENT then "" else Props.attributesToString rc.desc) );
+        Json.string (if rc.typ = `ABSENT then "" else Props.attributesToString desc) );
       ("errors", Json.Array (List.map Json.string errors));
       ("children", Json.Array children);
       ("children_truncated", Json.int !truncated);
@@ -398,6 +401,12 @@ let recon_item_to_json ~budget index ri =
           ("partial", Json.bool partial);
           ("size_bytes", Json.int64 size_bytes);
           ("file_type", Json.string file_type);
+          (* The directions in which this only renames on the other side *)
+          ("renames", Json.Array (List.filter_map
+             (fun (dir, from, target) ->
+               if Common.isRename from target then Some (Json.string dir) else None)
+             [("left_to_right", diff.rc1, diff.rc2);
+              ("right_to_left", diff.rc2, diff.rc1)]));
           ("root1", replica_content_to_json ~budget ri.path1 diff.rc1 diff.errors1);
           ("root2", replica_content_to_json ~budget ri.path2 diff.rc2 diff.errors2);
         ]
@@ -436,6 +445,7 @@ let parse_extra_profile_metadata name =
   let fast_check = ref true in
   let match_by_time = ref false in
   let time_shift = ref "" in
+  let detect_moves = ref false in
   let parallel_hash = ref "default" in
   let sync_mode = ref "two_way" in
   let min_size_val = ref 0L in
@@ -561,6 +571,7 @@ let parse_extra_profile_metadata name =
                     | "fastcheck" when String.lowercase_ascii v = "default" -> fast_check := true
                     | "fastcheck" -> boolean fast_check
                     | "matchbytime" -> boolean match_by_time
+                    | "moves-experimental" -> boolean detect_moves
                     | "timeshift" ->
                         if Props.parseTimeShifts v = None then problem ~setting:k "value"
                         else time_shift := v
@@ -592,6 +603,7 @@ let parse_extra_profile_metadata name =
     (if not !fast_check then "content"
      else if !match_by_time then "time_size" else "automatic"),
     !time_shift,
+    !detect_moves,
     !parallel_hash,
     !sync_mode,
     !min_size_val,
@@ -613,6 +625,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
         open_each_file,
         compare_by,
         time_shift,
+        detect_moves,
         parallel_hash,
         sync_mode,
         min_size_val,
@@ -660,6 +673,7 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("open_each_file", Json.bool open_each_file);
       ("compare_by", Json.string compare_by);
       ("time_shift", Json.string time_shift);
+      ("detect_moves", Json.bool detect_moves);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
@@ -1122,6 +1136,7 @@ let handle_save_profile params =
     String.trim (Option.value ~default:"" (opt_string params "time_shift")) in
   if contains_newline time_shift || Props.parseTimeShifts time_shift = None then
     rpc_err "invalid_params" ("Invalid time shift: " ^ time_shift);
+  let detect_moves = opt_bool params "detect_moves" false in
   let parallel_hash =
     match opt_string params "parallel_hash" with
     | Some (("default" | "true" | "false") as m) -> m
@@ -1193,6 +1208,7 @@ let handle_save_profile params =
       if open_each_file then output_string ch "openeachfile = true\n";
       if compare_by = "content" then output_string ch "fastcheck = false\n";
       if compare_by = "time_size" then output_string ch "matchbytime = true\n";
+      if detect_moves then output_string ch "moves-experimental = true\n";
       if time_shift <> "" then Printf.fprintf ch "timeshift = %s\n" time_shift;
       if parallel_hash <> "default" then Printf.fprintf ch "parallelhash = %s\n" parallel_hash);
   let pairs_json =
@@ -1219,6 +1235,7 @@ let handle_save_profile params =
       ("open_each_file", Json.bool open_each_file);
       ("compare_by", Json.string compare_by);
       ("time_shift", Json.string time_shift);
+      ("detect_moves", Json.bool detect_moves);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);

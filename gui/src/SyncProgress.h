@@ -10,7 +10,7 @@
 namespace unison {
 
 enum class SyncOperation {
-    Starting, Copying, CopyingSmallFiles, CopyingLargeFile, Replacing, Deleting, UpdatingDetails, Merging,
+    Starting, Copying, CopyingSmallFiles, CopyingLargeFile, Replacing, Deleting, Renaming, UpdatingDetails, Merging,
     Checking, SavingHistory, WaitingForAnswer, Pausing, Paused, Stopping
 };
 

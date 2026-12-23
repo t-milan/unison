@@ -395,6 +395,35 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
+### Renames and moves
+
+`test_moves` in [ipc_tests.ml](../test/ipc_tests.ml) runs each case with Automatic, Time and size and File content:
+
+- Renamed files and folders on either side become one action that copies nothing. The destination keeps its file IDs, a further comparison finds nothing, and later edits are found. Reversing the direction undoes a rename.
+- Two files with equal sizes and times but different contents are not confused when they swap names, when one is deleted and the other is new, or when both sides move a different one to the same name. In the last case Time and size counts them as equal by definition, with or without the setting, and keeps both.
+- A renamed folder is recognized with an empty file or an Excel file in it, whether both sides or only one had the folder at first. The first version missed these with Time and size, which showed on a real folder with 30 empty files. An Excel edit that keeps size and time is still copied.
+- An edit on the other side is kept, before or after Compare. A folder that was renamed and edited is copied.
+- A plain change of time still does a full check first and refuses an edit that kept size and time.
+
+The presenter and view tests cover the names on both sides, counts, search, undoing and the setting. A comparison and sync ran in the real window classes with SDL's offscreen driver.
+
+On December 23, 2026, 40 files of 1 MB in one renamed folder were synchronized on NVMe with engine `9e340c9e`. "Before" is the inherited detection.
+
+| Case | Before: read / written | Now: read / written |
+|---|---|---|
+| Automatic | 81 / 0 MB | 0 / 0 MB |
+| Time and size | 120 / 40 MB | 0 / 0 MB |
+| Mirror | 81 / 0 MB | 0 / 0 MB |
+| Renamed and one file edited | 121 / 40 MB | 82 / 40 MB |
+
+With `ignoreinodenumbers`, which imitates a drive without file IDs, Automatic read 40 MB and wrote none, and Time and size read 121 MB and wrote 40 MB. Every run ended with identical folders.
+
+All nine CTest targets, 507 unit checks, 1,102 IPC checks and 73 Windows filesystem cases passed, and the bundled engine matches the Dune build. The measurements predate the fix for empty and Excel files. The final engine is `5469847e`. A scratch copy of that folder's 9,012 names and dates, with tiny contents, was renamed in one action. The maintainer then confirmed the rename in the desktop app on the real pair, an internal and a USB hard drive.
+
+The [Windows filesystem cases](../test/windows_filesystem_tests.ps1) don't turn the option on.
+
+Not checked: read and write volumes on hard drives, real FAT32 drives, network shares, remote pairs and very large folders.
+
 ### Replacing a job and closing during a sync
 
 Working tree based on `0e374f0e`, engine SHA-256 prefix `00bb302c`. The bundled engine matched the Dune build. The forced Dune tests passed, including 507 unit and 445 IPC checks, as did all nine CTest targets and all 73 Windows filesystem cases without the optional switches.

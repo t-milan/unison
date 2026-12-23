@@ -39,6 +39,7 @@ val copy :
 (* Copy the permission bits from a path in one replica to another path in a  *)
 (* second replica.                                                           *)
 val setProp :
+     ?renamed:bool ->            (* just renamed by [move]; skips a full check *)
      Common.root                (* source root *)
   -> Path.t                     (* source path *)
   -> Common.root                (* target root *)

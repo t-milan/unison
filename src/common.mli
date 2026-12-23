@@ -209,3 +209,6 @@ val problematic : reconItem -> bool
    directory *)
 val partiallyProblematic : reconItem -> bool
 val isDeletion  : reconItem -> bool
+(* [isRename from to]: propagating renames an item in the replica of [to] and
+   copies no contents *)
+val isRename : replicaContent -> replicaContent -> bool

@@ -204,6 +204,7 @@ const char* iconFor(SyncOperation operation) {
     case SyncOperation::Replacing:        return "copy";
     case SyncOperation::Deleting:         return "delete";
     case SyncOperation::UpdatingDetails:  return "info";
+    case SyncOperation::Renaming:
     case SyncOperation::Merging:          return "swap";
     case SyncOperation::Checking:         return "compare";
     case SyncOperation::SavingHistory:    return "save";

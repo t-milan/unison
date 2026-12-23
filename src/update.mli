@@ -53,6 +53,14 @@ val entriesExamined : unit -> int
 val markEqual :
   (Name.t * Name.t, Common.updateContent * Common.updateContent) Tree.t -> unit
 
+(* Whether new files are matched with files that were moved, by file number.
+   Set by [Moves]. *)
+val detectMoves : (unit -> bool) ref
+(* The fingerprint of a file at [path] in the archive, as a scan reports it
+   for that file at a new path *)
+val movedFingerprint :
+  Path.local -> Props.t -> Os.fullfingerprint -> Os.fullfingerprint
+
 val getSubArchiveLocal : Path.t -> archive
 (* Get and update a part of an archive (the archive remains unchanged) *)
 val updateArchive : Fspath.t -> Path.local -> Common.updateItem -> archive

@@ -544,6 +544,195 @@ let test_compare_methods c tmp =
      ["time_shift", Json.string "1\nroot = x"]; ["compare_by", Json.string "size"]];
   ignore (ok "delete_profile" ["name", Json.string "method"])
 
+let test_moves c tmp =
+  let ok method_name args =
+    call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("move " ^ method_name) in
+  let count = ref 0 in
+  let (/) = Filename.concat in
+  let put ?(time = 1_600_000_000.) path text = write_text path text; Unix.utimes path time time in
+  let mkdir path = Unix.mkdir path 0o700 in
+  let id path = (Unix.LargeFile.stat path).st_ino in
+  let moves = "moves-experimental = true" in
+  let scan prefs (left, right) =
+    ignore (ok "open_profile"
+      ["root1", Json.string left; "root2", Json.string right;
+       "prefs", Json.Array (List.map Json.string ("times = true" :: prefs))]);
+    match Json.member "items" (ok "scan" []) with Some (Json.Array l) -> l | _ -> [] in
+  let failures () =
+    match Json.member "failed" (ok "sync" []) with Some (Json.Array l) -> List.length l | _ -> -1 in
+  let text name item = match Json.member name item with Some (Json.String s) -> s | _ -> "" in
+  let status side item = Option.fold ~none:"" ~some:(text "status") (Json.member side item) in
+  let target side item = Option.fold ~none:"" ~some:(text "moved_path") (Json.member side item) in
+  let paths items = List.sort compare (List.map (text "path") items) in
+  let copies_nothing item = match Json.member "size_bytes" item with
+    | None | Some (Json.Int 0L) -> true | _ -> false in
+
+  List.iter (fun (mode, prefs) ->
+    let check name = check (mode ^ ": " ^ name) in
+    (* A synchronized pair: two files that look the same but for their
+       contents, and a folder. The second round lets both histories settle. *)
+    let pair () =
+      incr count;
+      let dir side = let p = tmp / Printf.sprintf "moves%d_%s" !count side in mkdir p; p in
+      let (left, right) as roots = (dir "left", dir "right") in
+      List.iter (fun r ->
+        put (r / "a") "AAAA"; put (r / "b") "BBBB";
+        List.iter (fun d -> mkdir (r / d)) ["Photos"; "Photos/raw"; "Photos/raw/deep"];
+        put (r / "Photos/1") "1111"; put (r / "Photos/raw/deep/2") "2222") [left; right];
+      put (left / "late") "late";
+      ignore (scan prefs roots); check "first sync" (failures () = 0);
+      check "nothing left to do" (scan prefs roots = []);
+      roots in
+    let on = moves :: prefs in
+
+    let (left, right) as roots = pair () in
+    let before = id (right / "Photos/raw/deep/2") in
+    Sys.rename (left / "Photos") (left / "Pictures");
+    Sys.rename (left / "late") (left / "Photos.txt");
+    check "without the setting a rename is a deletion and a new folder"
+      (paths (scan prefs roots) = ["Photos"; "Photos.txt"; "Pictures"; "late"]);
+    let items = scan on roots in
+    check "renames are found"
+      (paths items = ["Photos"; "late"]
+       && List.for_all (fun i -> status "root1" i = "moved_out" && copies_nothing i
+                                 && Json.member "renames" i = Some (Json.Array
+                                      [Json.string "left_to_right"; Json.string "right_to_left"])
+                                 && text "direction" i = "left_to_right") items
+       && List.sort compare (List.map (target "root1") items) = ["Photos.txt"; "Pictures"]
+       && List.exists (fun i -> Option.bind (Json.member "root1" i) (Json.member "mtime")
+                                = Some (Json.Float 1_600_000_000.)) items);
+    check "renames are repeated" (failures () = 0
+      && not (Sys.file_exists (right / "Photos")) && read_text (right / "Photos.txt") = "late"
+      && read_text (right / "Pictures/1") = "1111"
+      && id (right / "Pictures/raw/deep/2") = before);
+    check "and remembered" (scan on roots = [] && scan prefs roots = []);
+    put (left / "Pictures/raw/deep/2") "edit" ~time:1_600_000_500.;
+    check "a later edit is found" (paths (scan on roots) = ["Pictures/raw/deep/2"]);
+    check "and synchronized" (failures () = 0 && read_text (right / "Pictures/raw/deep/2") = "edit");
+    Sys.rename (right / "Pictures") (right / "Photos");
+    check "a rename on the right is found"
+      (match scan on roots with
+       | [i] -> status "root2" i = "moved_out" && text "direction" i = "right_to_left" | _ -> false);
+    ignore (ok "set_direction" ["indices", Json.Array [Json.int 0]; "direction", Json.string "left_to_right"]);
+    check "undoing a rename" (failures () = 0 && Sys.file_exists (right / "Pictures/1")
+      && not (Sys.file_exists (right / "Photos")) && scan on roots = []);
+
+    (* Two new files with one name, time and size are equal by definition with
+       Time and size. The setting must not change either outcome. *)
+    List.iter (fun (name, prefs) ->
+      let (left, right) as roots = pair () in
+      Sys.rename (left / "a") (left / "x"); Sys.rename (right / "b") (right / "x");
+      let items = scan prefs roots in
+      check ("different files moved to one name, " ^ name)
+        (if mode = "time and size" then paths items = ["a"; "b"]
+         else List.exists (fun i -> text "path" i = "x" && text "direction" i = "conflict") items);
+      if items <> [] then ignore (failures ());
+      check ("both of them are kept, " ^ name)
+        (read_text (left / "x") = "AAAA" && read_text (right / "x") = "BBBB"))
+      ["setting off", prefs; "setting on", on];
+
+    let (left, right) as roots = pair () in
+    Sys.rename (left / "a") (left / "tmp"); Sys.rename (left / "b") (left / "a");
+    Sys.rename (left / "tmp") (left / "b");
+    ignore (scan on roots); check "swapped names" (failures () = 0);
+    check "swapped files keep their contents"
+      (read_text (right / "a") = read_text (left / "a") && read_text (right / "b") = read_text (left / "b")
+       && read_text (left / "a") = "BBBB");
+
+    (* One file that is not recognized makes the whole folder different. *)
+    List.iter (fun (name, text) ->
+      List.iter (fun both ->
+        let (left, right) as roots = pair () in
+        List.iter (fun r -> mkdir (r / "Uni"); put (r / "Uni/notes") "notes"; put (r / "Uni" / name) text)
+          (if both then [left; right] else [left]);
+        if scan prefs roots <> [] then ignore (failures ());
+        check "a folder to rename is synchronized" (scan on roots = []);
+        let before = id (right / "Uni" / name) in
+        Sys.rename (left / "Uni") (left / "Uni-1");
+        let where = Printf.sprintf " with %s, first on %s" name (if both then "both sides" else "one side") in
+        check ("a renamed folder" ^ where)
+          (match scan on roots with
+           | [i] -> status "root1" i = "moved_out" && copies_nothing i | _ -> false);
+        check ("is renamed" ^ where)
+          (failures () = 0 && not (Sys.file_exists (right / "Uni"))
+           && id (right / "Uni-1" / name) = before && scan on roots = []);
+        (* Excel can keep the time and size of a file that it changes. *)
+        if name = "sheet.xls" then begin
+          Sys.rename (left / "Uni-1") (left / "Uni-2");
+          put (left / "Uni-2" / name) "SHEET";
+          ignore (scan on roots);
+          check ("a hidden Excel edit is copied" ^ where)
+            (failures () = 0 && read_text (right / "Uni-2" / name) = "SHEET")
+        end)
+        [true; false])
+      ["empty", ""; "sheet.xls", "sheet"];
+
+    let (left, right) as roots = pair () in
+    put (left / "copy") "CCCC"; Sys.remove (left / "a");
+    ignore (scan on roots); check "a new file and a deletion" (failures () = 0);
+    check "a new file that looks like a deleted one is copied"
+      (read_text (right / "copy") = "CCCC" && not (Sys.file_exists (right / "a")));
+
+    let (left, right) as roots = pair () in
+    List.iter (fun r -> Sys.rename (r / "Photos") (r / "Pictures")) [left; right];
+    check "the same rename on both sides needs no action" (scan on roots = []);
+
+    let (left, right) as roots = pair () in
+    Sys.rename (left / "Photos") (left / "Pictures");
+    put (right / "Photos/1") "edit" ~time:1_600_000_500.;
+    ignore (scan on roots); ignore (failures ());
+    check "an edit on the other side is kept" (read_text (right / "Photos/1") = "edit");
+
+    let (left, right) as roots = pair () in
+    Sys.rename (left / "Photos") (left / "Pictures");
+    check "rename to refuse" (List.length (scan on roots) = 1);
+    put (right / "Photos/raw/deep/2") "edit" ~time:1_600_000_500.;
+    check "an edit after Compare stops the rename" (failures () = 1
+      && read_text (right / "Photos/raw/deep/2") = "edit" && not (Sys.file_exists (right / "Pictures")));
+
+    let (left, right) as roots = pair () in
+    Sys.rename (left / "Photos") (left / "Pictures");
+    put (left / "Pictures/1") "edit" ~time:1_600_000_500.;
+    ignore (scan on roots); check "a renamed and edited folder" (failures () = 0);
+    check "is still synchronized" (read_text (right / "Pictures/1") = "edit"
+      && read_text (right / "Pictures/raw/deep/2") = "2222" && not (Sys.file_exists (right / "Photos"))))
+    ["automatic", []; "time and size", ["matchbytime = true"]; "content", ["fastcheck = false"]];
+
+  (* Only a rename skips the full check before setting properties. *)
+  let left = tmp / "movesprops_left" and right = tmp / "movesprops_right" in
+  List.iter (fun r -> mkdir r; put (r / "a") "AAAA") [left; right];
+  check "equal files" (scan [moves] (left, right) = []);
+  Unix.utimes (left / "a") 1_600_000_500. 1_600_000_500.;
+  check "a changed time" (List.length (scan [moves] (left, right)) = 1);
+  put (right / "a") "BBBB";
+  check "an edit that keeps size and time still stops a plain time change"
+    (failures () = 1 && (Unix.stat (right / "a")).st_mtime = 1_600_000_000.);
+
+  (* The two sides can spell a folder differently. *)
+  let left = tmp / "movescase_left" and right = tmp / "movescase_right" in
+  List.iter mkdir [left; right; left / "Docs"; right / "docs"];
+  List.iter (fun p -> put p "same") [left / "Docs/a"; right / "docs/a"];
+  let prefs = [moves; "matchbytime = true"] in
+  if Sys.win32 then begin
+    check "nothing to do" (scan prefs (left, right) = []);
+    Sys.rename (left / "Docs") (left / "Papers");
+    check "a rename is found if folder names differ in case"
+      (match scan prefs (left, right) with [i] -> status "root1" i = "moved_out" | _ -> false);
+    check "and repeated" (failures () = 0 && read_text (right / "Papers/a") = "same")
+  end;
+  ignore (ok "close_profile" []);
+
+  ignore (ok "save_profile" ["name", Json.string "moves"; "root1", Json.string left;
+                             "root2", Json.string right; "detect_moves", Json.bool true]);
+  check "the setting is saved and reloads"
+    (match Json.member "profiles" (ok "list_profiles" []) with
+     | Some (Json.Array l) ->
+         let p = List.find (fun p -> Json.member "name" p = Some (Json.String "moves")) l in
+         Json.member "detect_moves" p = Some (Json.Bool true)
+         && Json.member "gui_compatible" p = Some (Json.Bool true)
+     | _ -> false);
+  ignore (ok "delete_profile" ["name", Json.string "moves"])
+
 let test_pause c tmp =
   let request method_name args = call_with_prompt_handler c method_name (Json.Object args) in
   let ok method_name args = request method_name args |> expect_ok ("pause " ^ method_name) in
@@ -1377,6 +1566,7 @@ let () =
       if Sys.win32 then test_drive_labels c tmp;
       test_refused_folder c tmp;
       test_compare_methods c tmp;
+      test_moves c tmp;
       test_pause c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");

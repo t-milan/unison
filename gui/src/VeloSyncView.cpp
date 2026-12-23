@@ -462,7 +462,7 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                 <Grid rows="auto,auto,auto,auto,*" padding="10" rowspacing="10">
                     <!-- Card 1: Mode -->
                     <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
-                        <Grid rows="auto,auto,auto" rowspacing="6">
+                        <Grid rows="auto,auto,auto,auto" rowspacing="6">
                             <Grid row="0" columns="*,auto" columnspacing="6">
                                 <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
                                 <InfoBadge id="infoSyncMode" column="1" valign="center" />
@@ -472,6 +472,12 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                                 <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times"
                                           checked="true" valign="center" />
                                 <InfoBadge id="infoSyncTimes" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="3" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkDetectMoves" column="0"
+                                          text="Repeat renames and moves instead of copying again (experimental)"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoDetectMoves" column="1" valign="center" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -675,10 +681,12 @@ void drawCompareReasonIcon(SDL_Renderer* r, const SDL_Rect& box, CompareReason r
         drawDoc(rL, mutedFill, false);
         velo::drawGlyph(r, velo::Glyph::Cross, rR, red);
         break;
+    case CompareReason::RenamedLeft:
     case CompareReason::ModifiedLeft:
         drawDoc(rL, green, false);
         drawDoc(rR, mutedFill, false);
         break;
+    case CompareReason::RenamedRight:
     case CompareReason::ModifiedRight:
         drawDoc(rL, mutedFill, false);
         drawDoc(rR, blue, false);
@@ -1567,7 +1575,7 @@ void VeloSyncView::configureDualPanes() {
             if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
-                    revealInExplorer(resolvedPairs_[row.pairIndex].left, row.relPath);
+                    revealInExplorer(resolvedPairs_[row.pairIndex].left, row.leftPath.empty() ? row.relPath : row.leftPath);
                 }
             }
         });
@@ -1575,7 +1583,7 @@ void VeloSyncView::configureDualPanes() {
             if (auto r = lv->contextRow() ? lv->contextRow() : primarySelectedRow(); r && *r < rows_.size()) {
                 const auto& row = rows_[*r];
                 if (row.pairIndex >= 0 && static_cast<size_t>(row.pairIndex) < pairs_.size()) {
-                    revealInExplorer(resolvedPairs_[row.pairIndex].right, row.relPath);
+                    revealInExplorer(resolvedPairs_[row.pairIndex].right, row.rightPath.empty() ? row.relPath : row.rightPath);
                 }
             }
         });
@@ -2491,11 +2499,12 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
     auto direction = [](const char* label, const DestinationPlan& plan, int64_t bytes) {
         std::ostringstream line;
         line << label;
-        if (!plan.added && !plan.replaced && !plan.deleted && !plan.properties) {
+        if (!plan.added && !plan.replaced && !plan.deleted && !plan.properties && !plan.renamed) {
             line << "   ·   No changes";
         } else {
             if (plan.added) line << "   ·   " << plan.added << " new";
             if (plan.replaced) line << "   ·   " << plan.replaced << (plan.replaced == 1 ? " replacement" : " replacements");
+            if (plan.renamed) line << "   ·   " << plan.renamed << (plan.renamed == 1 ? " rename" : " renames");
             if (plan.properties) line << "   ·   " << plan.properties << " metadata";
             if (plan.deleted) line << "   ·   " << plan.deleted << (plan.deleted == 1 ? " deletion" : " deletions");
             line << "   ·   " << formatBytes(bytes);
@@ -2813,6 +2822,14 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "Compare won't show it, and a later change to one replaces the other. Run File content once to check them.\n\n"
         "File content is Unison's 'fastcheck = false' preference.\n\n"
         "With every method, Sync checks a file again before replacing it. For an unread file it can only check the time, size and attributes.");
+
+    wireInfo(
+        "infoDetectMoves",
+        "If you renamed or moved a file or folder since the last sync, Unison does the same on the other side "
+        "('moves-experimental' preference).\n\n"
+        "A folder is only recognized if nothing inside it changed and it wasn't moved into a new folder. Otherwise it is "
+        "copied again and the old one is deleted, as without this setting.\n\n"
+        "Compare shows each rename for review. This has no effect in the Update modes, which never delete.");
 
     wireInfo(
         "infoTimeShift",
@@ -3251,6 +3268,8 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
     if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
     if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
+    auto* chkDetectMoves = dlg.getById<velo::CheckBox>("chkDetectMoves");
+    chkDetectMoves->setChecked(settings_.detectMoves);
     auto* optTimeSize  = dlg.getById<velo::RadioButton>("optCompareTimeSize");
     auto* optContent   = dlg.getById<velo::RadioButton>("optCompareContent");
     auto* txtTimeShift = dlg.getById<velo::TextBox>("txtTimeShift");
@@ -3310,7 +3329,7 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (btnOk) {
         btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkOpenEachFile, chkBigDel,
                           chkParallelHash, chkMerge, chkAuto, txtNewExcl, txtNewIncl, optTimeSize, optContent,
-                          txtTimeShift]() {
+                          txtTimeShift, chkDetectMoves]() {
             const std::string timeShift = txtTimeShift ? trimSpaces(txtTimeShift->getText()) : std::string();
             if (!isValidTimeShift(timeShift)) {
                 // The text under the box says what is wrong
@@ -3347,6 +3366,7 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
                                      : optContent && optContent->isChecked() ? CompareBy::Content
                                                                              : CompareBy::Automatic;
             next.timeShift         = timeShift;
+            next.detectMoves       = chkDetectMoves->isChecked();
             next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
             next.openEachFile      = chkOpenEachFile ? chkOpenEachFile->isChecked() : false;

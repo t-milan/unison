@@ -21,7 +21,7 @@ val canPrefetch : Path.local -> bool
 (* Get the fingerprint of a file, possibly from the cache *)
 val fingerprint :
   ?newfile:bool ->
-  ?unread:Path.local -> ?observed:Fingerprint.observed ->
+  ?known:Os.fullfingerprint -> ?observed:Fingerprint.observed ->
   bool -> Fspath.t -> Path.local -> Fileinfo.t -> Os.fullfingerprint option ->
   Props.t * Os.fullfingerprint * Fileinfo.stamp * Osx.ressStamp
 

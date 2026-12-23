@@ -194,11 +194,11 @@ let fileUpdated ui =
     Updates (File (_, ContentsUpdated _), _) -> true
   | _                                        -> false
 
-let setPropLocal (fspath, (path, ui, newDesc, oldDesc)) =
+let setPropLocal ?fastCheck (fspath, (path, ui, newDesc, oldDesc)) =
   (* [ui] provides the modtime while [newDesc] provides the other
      file properties *)
   let localPath = Update.translatePathLocal fspath path in
-  ignore (Update.checkNoUpdates fspath localPath ui);
+  ignore (Update.checkNoUpdates ?fastCheck fspath localPath ui);
   let (workingDir,realPath) = Fspath.findWorkingDir fspath localPath in
   Fileinfo.set workingDir realPath (`Update oldDesc) newDesc;
   let newDesc = Props.purgeExtData newDesc in
@@ -209,7 +209,7 @@ let setPropLocal (fspath, (path, ui, newDesc, oldDesc)) =
 
 let setPropOnRoot = Remote.registerRootCmd "setProp"
   Umarshal.(prod4 Path.m Common.mupdateItem Props.mx Props.m id id) Umarshal.unit
-  setPropLocal
+  (fun args -> setPropLocal args)
 
 let updatePropsOnRoot =
   Remote.registerRootCmd
@@ -229,7 +229,9 @@ let updatePropsOnRoot =
 let updateProps root path propOpt ui =
   updatePropsOnRoot root (path, propOpt, ui)
 
-let setProp rootFrom pathFrom rootTo pathTo newDesc oldDesc uiFrom uiTo =
+(* [renamed]: [move] has just checked the item and renamed it. A full check would
+   now read all of its contents. *)
+let setProp ?(renamed=false) rootFrom pathFrom rootTo pathTo newDesc oldDesc uiFrom uiTo =
   debug (fun() ->
     Util.msg
       "setProp %s %s %s\n   %s %s %s\n"
@@ -238,7 +240,11 @@ let setProp rootFrom pathFrom rootTo pathTo newDesc oldDesc uiFrom uiTo =
       (root2string rootTo) (Path.toString pathTo)
       (Props.toString oldDesc));
   Copy.readPropsExtDataG rootFrom pathFrom newDesc >>= fun (p, newDesc) ->
-  setPropOnRoot rootTo (pathTo, uiTo, newDesc, oldDesc) >>= fun _ ->
+  let args = (pathTo, uiTo, newDesc, oldDesc) in
+  (match rootTo with
+   | (Common.Local, fspath) when renamed ->
+       setPropLocal ~fastCheck:(Update.useFastChecking ()) (fspath, args)
+   | _ -> setPropOnRoot rootTo args) >>= fun _ ->
   (match p with
   | None -> Update.translatePath rootFrom pathFrom
   | Some path -> Lwt.return path) >>= fun localPathFrom ->
@@ -1033,14 +1039,22 @@ let move
      update the source archive. If any props updates fail then they will have
      to be picked up by the next sync. *)
   moveArchiveOnRoot rootFrom (pathFrom, pathFrom', reverting) >>= fun () ->
-  Uutil.showProgress id size "mov";
+  Uutil.showProgress id Uutil.Filesize.zero "mov"; (* Copies nothing *)
   (* Set the props after the rename to avoid the move changing them
      (unlikely, but may happen with inheritance, xattrs, and such).
 
      In current implementation, if a directory was moved then props are set
      on the directory itself only. Any props changes to children have to be
      propagated by the next sync. *)
-  setProp rootFrom pathFrom' rootTo pathTo' newDesc oldDesc uiFrom' NoUpdates
+  (* The archives of both roots now have the entry of the old path. A file
+     that was not read must keep its pseudo-fingerprint from there: the one
+     that the scan reported for the new path is only known to this root. *)
+  let uiFrom' = match uiFrom' with
+    | Updates (File (desc, ContentsUpdated (fp, _, _)), prev)
+        when Os.isPseudoFingerprint fp ->
+        Updates (File (desc, ContentsSame), prev)
+    | ui -> ui in
+  setProp ~renamed:true rootFrom pathFrom' rootTo pathTo' newDesc oldDesc uiFrom' NoUpdates
 
 (* ------------------------------------------------------------ *)
 

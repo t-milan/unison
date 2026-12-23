@@ -44,6 +44,11 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Measure how long Windows takes to finish archive writes and renames during a device stall. Check recovery after a failed commit before changing cancellation during installation.
 - [ ] Walk through a slow USB HDD comparison and sync in the desktop window. Check cancellation while opening folders, listing directories, flushing state or preparing a large result, and lock release on window close. Measure the longest gap between updates on healthy drives. Is 30 seconds an appropriate default for stalled file I/O on removable media?
 
+- [x] [Repeat renames and moves](USER_GUIDE.md#repeat-renames-and-moves) on the other side without copying or reading, as an option that is off by default. See the [checks](TESTING.md#renames-and-moves).
+- [ ] Next for renames: recognize a folder of which most files moved together, also into a new folder. Rename it first, then sync the remaining differences. Decide how the review shows this, and how a failure between the two steps recovers.
+- [ ] Make a rename easier to tell from a copy in the review, where both show a green arrow.
+- [ ] Try more renames on real folders. A [first one](TESTING.md#renames-and-moves) worked on a USB hard drive. When is the option reliable enough to be on by default?
+
 ## 4. Make mistakes recoverable
 
 - [x] Support [Windows volume labels](USER_GUIDE.md#use-a-drive-name) in local roots. Keep history across letter changes, reject ambiguous names and preserve review locks. See [drive label tests](TESTING.md#windows-drive-labels).

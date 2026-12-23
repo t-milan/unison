@@ -353,14 +353,11 @@ let canPrefetch path =
   not (Prefs.read fastercheckUNSAFE) &&
   not (PathTbl.mem (table ()) (Path.toString path))
 
-let fingerprint ?(newfile=false) ?unread ?observed fastCheck currfspath path info optFp =
-  match unread with
-  | Some key ->
-    (* Neither look this up nor save it: a later scan may want the real one.
-       Files of the same size are taken as equal if they have the same key. *)
-    (info.Fileinfo.desc,
-     Os.pseudoFingerprint key (Props.length info.Fileinfo.desc),
-     Fileinfo.stamp info, Fileinfo.ressStamp info)
+let fingerprint ?(newfile=false) ?known ?observed fastCheck currfspath path info optFp =
+  match known with
+  | Some fp ->
+    (* Neither look this up nor save it: a later scan may want to read the file *)
+    (info.Fileinfo.desc, fp, Fileinfo.stamp info, Fileinfo.ressStamp info)
   | None ->
   let res =
     try

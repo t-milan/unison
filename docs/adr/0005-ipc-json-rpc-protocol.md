@@ -52,6 +52,7 @@ Introduce a new UI mode `unison -ui ipc` (implemented in `src/uiipc.ml` using a 
 - `create_profile` `{name, root1, root2, label?}` → `{name, label, key, roots}`
 - `save_profile` accepts a name, one to eight pairs, label, ignore and ignorenot rules, confirmations, auto, sync_times, ignore_archives, open_each_file, parallel_hash, sync_mode, size and time filters, and overwrite. `parallel_hash` is the string `default`, `true` or `false`, matching the `parallelhash` preference. Other values save as `default`, which writes nothing. `list_profiles` and the `save_profile` response report it. A profile with any other `parallelhash` value is not GUI-compatible. Both write methods check existing files for unsupported directives even with overwrite enabled. Without overwrite, a name in use fails with `profile_exists` (`invalid_params` from earlier engines). They then replace via a flushed temporary file.
 - Later version 2 engines also save and report `compare_by` and `time_shift`. `compare_by` is `automatic`, `time_size` (written as `matchbytime = true`) or `content` (`fastcheck = false`). `time_shift` is empty or a list such as `1, 4:30` (`timeshift`). Unlike `parallel_hash`, other values are refused with `invalid_params`. If a member is absent, use `automatic` and the empty string. Comparisons receive these settings as preferences in `open_profile`.
+- Later version 2 engines also save and report `detect_moves`, a boolean for `moves-experimental`. If it is absent, use false.
 - `delete_profile` `{name}` → `{deleted: true}`
 - `open_profile` `{name}` or `{root1, root2}` → `{profile, root1, root2, root1_label, root2_label, is_remote}`
 - `open_profile` also accepts an integer `session` (0–7). The first open replaces all previous sessions. Pass `keep_sessions: true` on subsequent opens with unused slots to retain earlier scans and their archive locks.
@@ -100,6 +101,8 @@ Later version 2 engines add three members. A client must accept their absence.
 | `path2` | Same as `path` |
 | `kind` | `different` |
 | `default_direction` | Same as `direction` |
+
+A renamed or moved item is one item, normally at its old path. The side that changed has the status `moved_out` and the new path in `moved_path`. If the new path conflicts, the item is at the new path instead, with the status `moved_in` and the old path in `moved_path`. Later version 2 engines add `renames`, an array of the directions (`left_to_right`, `right_to_left`) in which synchronizing the item only renames on the other side. `size_bytes` is then zero and `is_deletion` false. In any other direction it is copied and the old one deleted.
 
 `index`, `path`, `direction` and `file_type` are always present. So are `type` and `status` in `root1` and `root2`. Both are missing when `kind` is `problem`.
 

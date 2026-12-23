@@ -64,6 +64,7 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
     if (auto* b = v.get("open_each_file")) info.settings.openEachFile = b->asBool(false);
     if (auto* c = v.get("compare_by")) info.settings.compareBy = compareByFromString(c->asString());
+    if (auto* b = v.get("detect_moves")) info.settings.detectMoves = b->asBool(false);
     if (auto* t = v.get("time_shift")) info.settings.timeShift = t->asString();
     if (auto* p = v.get("parallel_hash")) info.settings.parallelReads = parallelReadsFromString(p->asString());
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
@@ -130,6 +131,8 @@ ReconItem parseReconItem(json::Value& v) {
     if (auto* x = v.get("forced")) ri.forced = x->asBool();
     if (auto* x = v.get("partial")) ri.partial = x->asBool();
     if (auto* x = v.get("size_bytes")) ri.sizeBytes = x->asInt64();
+    for (const auto& direction : parseStringArray(v.get("renames")))
+        (direction == "left_to_right" ? ri.renamesToRight : ri.renamesToLeft) = true;
     if (auto* x = v.get("file_type")) ri.fileType = x->takeString();
     if (auto* x = v.get("root1"); x && x->isObject()) ri.root1 = parseReplicaState(*x);
     if (auto* x = v.get("root2"); x && x->isObject()) ri.root2 = parseReplicaState(*x);
@@ -825,6 +828,7 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, bool replace,
     params["ignore_archives"]     = profile.settings.ignoreArchives;
     params["open_each_file"]      = profile.settings.openEachFile;
     params["compare_by"]          = compareByToString(profile.settings.compareBy);
+    params["detect_moves"]        = profile.settings.detectMoves;
     params["time_shift"]          = profile.settings.timeShift;
     params["parallel_hash"]       = parallelReadsToString(profile.settings.parallelReads);
     params["sync_mode"]           = syncModeToString(profile.settings.syncMode);

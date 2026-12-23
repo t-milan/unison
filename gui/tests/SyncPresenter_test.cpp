@@ -678,6 +678,18 @@ int main() {
     view.onSettingsChanged(eachFile);
     view.onCompare();
     check("file content forwarded alone", sentPref("fastcheck = false") && !sentPref("matchbytime = true"));
+    check("renames are copied by default", !sentPref("moves-experimental = true"));
+    eachFile.detectMoves = true;
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("detecting renames is forwarded", sentPref("moves-experimental = true"));
+    eachFile.syncMode = SyncMode::UpdateLeft;
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("but not to a mode that never deletes", !sentPref("moves-experimental = true"));
+    eachFile.syncMode    = SyncMode::TwoWay;
+    eachFile.detectMoves = false;
+    view.onSettingsChanged(eachFile);
     bool shifts = true;
     for (const char* good : {"", " ", "1", "24", "0:30", "1, 4:30", "24:00"}) shifts = shifts && isValidTimeShift(good);
     for (const char* bad : {"0", "25", "24:01", "1:60", "1:5", "-1", "1,", ",", "1;2", "x", "1:", ":30", "123"})
@@ -1069,6 +1081,50 @@ int main() {
         v.unsavedPrompt.reset();
         std::exchange(e.pendingSyncOk, nullptr)(stopped);
         check("unsaved changes are asked about once stopped", !v.closed && v.unsavedPrompt && v.unsavedPrompt->canSave);
+    }
+
+    // A rename is one action that copies nothing, in either direction
+    {
+        FakeEngineClient e;
+        FakeSyncView v;
+        SyncPresenter p(e, v);
+        std::string err;
+        p.initialize(err);
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "C:/R");
+        auto moved = makeItem(0, "trip/Photos", "left_to_right", false, false, 0, true, true);
+        moved.root1->type = moved.root2->type = "dir";
+        moved.root1->status    = "moved_out";
+        moved.root1->movedPath = "trip/Pictures";
+        moved.root2->status    = "unchanged";
+        moved.root1->sizeBytes = moved.root2->sizeBytes = 5000;
+        moved.renamesToRight = moved.renamesToLeft = true;
+        // Also edited on the right, so the rename has to be copied
+        auto copied = makeItem(1, "b", "left_to_right", false, false, 70, true, true);
+        copied.root1->status    = "moved_in";
+        copied.root1->movedPath = "a";
+        e.nextScan.items = {moved, copied};
+        v.onCompare();
+        check("a rename is counted apart and copies nothing",
+              v.stats.toRight.renamed == 1 && v.stats.bytesToRight == 70 && v.stats.countDeletes == 0);
+        const size_t at = v.rows[0].relPath == "b" ? 1 : 0;
+        const DualPaneRow shown = v.rows[at], other = v.rows[1 - at];
+        const auto* row = &shown;
+        check("each side shows its own name",
+              row->leftPath == "trip/Pictures" && row->rightPath.empty() && row->relPath == "trip/Photos" &&
+                  row->leftName == "trip/Pictures" && row->statusText == "Rename");
+        check("the tooltip names both", row->tooltip.find("trip/Photos  →  trip/Pictures") != std::string::npos &&
+                                            row->tooltip.find("Nothing is copied") != std::string::npos);
+        check("a rename that copies doesn't claim otherwise",
+              other.relPath == "b" && other.statusText == "Sync" &&
+                  other.tooltip.find("Nothing is copied") == std::string::npos);
+        ViewFilterState f;
+        f.searchText = "pictures";
+        v.onFiltersChanged(f);
+        check("search finds the new name", v.rows.size() == 1 && v.rows[0].relPath == "trip/Photos");
+        v.onSetDirection({0}, "right_to_left");
+        check("undoing a rename isn't a deletion",
+              v.stats.toLeft.renamed == 1 && v.stats.countDeletes == 0 && v.stats.bytesToLeft == 0);
     }
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);

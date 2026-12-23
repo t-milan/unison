@@ -271,8 +271,19 @@ let riAction rc rc' =
   | _ ->
       `Copy
 
+(* See the cases of [Transport.doMove] that rename and copy nothing *)
+let isRename rc rc' =
+  let same rc = match rc.status with
+    | `Unchanged | `PropsChanged -> true | _ -> false in
+  match rc.status, rc'.status with
+  | `MovedOut _, _ -> same rc'
+  | _, `MovedOut (_, _, other) -> same rc && other.typ = `ABSENT
+  | `MovedIn (_, _, other), _ -> same other
+  | _, `MovedIn (_, _, other) -> rc.typ = `ABSENT && same other
+  | _ -> false
+
 let rcLength rc rc' =
-  if riAction rc rc' = `SetProps then
+  if riAction rc rc' = `SetProps || isRename rc rc' then
     Uutil.Filesize.zero
   else
     match rc'.status with
@@ -331,7 +342,12 @@ let partiallyProblematic ri =
 
 let isDeletion ri =
   match ri.replicas with
-    Different {rc1 = rc1; rc2 = rc2; direction = rDir} ->
+    (* Undoing a rename, although the item has no contents to copy *)
+    Different {rc1; rc2; direction = Replica1ToReplica2; _}
+      when isRename rc1 rc2 -> false
+  | Different {rc1; rc2; direction = Replica2ToReplica1; _}
+      when isRename rc2 rc1 -> false
+  | Different {rc1 = rc1; rc2 = rc2; direction = rDir} ->
       (match rDir, rc1.typ, rc2.typ with
         Replica1ToReplica2, `ABSENT, _ -> true
       | Replica2ToReplica1, _, `ABSENT -> true

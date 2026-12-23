@@ -66,6 +66,19 @@ There is no comparison by size alone, because edits often keep the size. If a co
 
 **Ignore time shift** helps if every file seems to differ by a whole number of hours, for example on a FAT32 USB drive after a daylight saving change. Enter hours, or hours and minutes, such as `1` or `1, 4:30`. Times that differ by exactly that much, in either direction, count as equal and are left alone. Files with different sizes still differ. A file whose size stayed the same and whose time moved by exactly that amount is not read again, except with **File content**.
 
+## Repeat renames and moves
+
+Normally, Sync copies a renamed folder again and deletes the old one. With **Repeat renames and moves** under **Synchronization** (F8), it renames the folder on the other side instead, which takes a moment and copies nothing. The setting is experimental and off by default.
+
+The review shows one action with the new name on one side and the old name on the other. To undo the rename, reverse the arrow.
+
+It works for files and folders that were synchronized before. In these cases, Sync still copies and deletes as usual:
+
+- Something inside the renamed folder was also changed, added or removed.
+- The file or folder was moved into a folder that is itself new.
+
+A renamed file is recognized without reading it if the drive gives files a lasting number, as NTFS does. On other drives, such as FAT32, Automatic reads the file to recognize it, and **Time and size** copies it. **File content** always reads it. Excel `.xls` files are also read, for the reason given above. An empty file renamed on its own is copied. The setting has no effect in the Update modes, because they never delete.
+
 ## Save changes to a job
 
 Changing the folders or settings of a job doesn't change the saved job. Until you save, **Unsaved changes** appears above Saved Jobs, and the job's name ends with `*` there and in the window title. Compare and Synchronize use what you see, saved or not.

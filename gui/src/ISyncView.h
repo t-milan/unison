@@ -46,6 +46,8 @@ enum class CompareReason {
     DeletedRight,
     ModifiedLeft,
     ModifiedRight,
+    RenamedLeft, // Or moved
+    RenamedRight,
     Conflict,
     Error,
 };
@@ -60,6 +62,7 @@ struct DualPaneRow {
     bool isSyntheticGroup = false;
     bool isEqual          = false;
     std::string relPath;
+    std::string leftPath, rightPath; // Where they differ from relPath after a rename
 
     std::string leftRelDir;
     std::string leftName;
@@ -141,6 +144,7 @@ struct DestinationPlan {
     int added = 0;
     int replaced = 0;
     int properties = 0;
+    int renamed = 0;
     int deleted = 0;
 };
 

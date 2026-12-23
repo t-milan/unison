@@ -38,6 +38,17 @@ bool propertiesOnly(const ReconItem& item) {
     return unchanged(item.root1) && unchanged(item.root2);
 }
 
+// A rename or move is repeated on the other side, or undone, without copying.
+bool isRename(const ReconItem& item) {
+    return (item.direction == "left_to_right" && item.renamesToRight) ||
+           (item.direction == "right_to_left" && item.renamesToLeft);
+}
+
+// Where a side has the item. The path of a renamed item is usually the old one.
+std::string pathOn(const std::optional<ReplicaState>& side, const std::string& path) {
+    return side && side->status == "moved_out" && !side->movedPath.empty() ? side->movedPath : path;
+}
+
 // As the engine counts an action: the files, links and folders it covers
 int64_t entryCount(const ReconItem& item) {
     if (item.direction == "merge" || propertiesOnly(item)) return 1;
@@ -316,6 +327,7 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
             const auto action = actionIconFor(item);
             if (action == SyncActionIcon::Merge) operation = SyncOperation::Merging;
             else if (item.isDeletion) operation = SyncOperation::Deleting;
+            else if (isRename(item)) operation = SyncOperation::Renaming;
             else if (propertiesOnly(item)) operation = SyncOperation::UpdatingDetails;
             else if (action == SyncActionIcon::UpdateLeft || action == SyncActionIcon::UpdateRight)
                 operation = SyncOperation::Replacing;
@@ -832,6 +844,10 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
         prefs.push_back("openeachfile = true");
     }
     if (settings_.compareBy == CompareBy::TimeSize) prefs.push_back("matchbytime = true");
+    // Update modes never delete, and would refuse a rename instead of copying
+    if (settings_.detectMoves && settings_.syncMode != SyncMode::UpdateLeft &&
+        settings_.syncMode != SyncMode::UpdateRight)
+        prefs.push_back("moves-experimental = true");
     if (settings_.compareBy == CompareBy::Content) prefs.push_back("fastcheck = false");
     if (!settings_.timeShift.empty()) prefs.push_back("timeshift = " + settings_.timeShift);
     if (settings_.parallelReads != ParallelReads::Automatic)
@@ -1429,9 +1445,10 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
         const auto& source = right ? item.root1 : item.root2;
         const auto& target = right ? item.root2 : item.root1;
         const bool directed = right || item.direction == "right_to_left";
-        item.isDeletion = directed && source && source->type == "absent";
+        const bool rename = isRename(item);
+        item.isDeletion = directed && !rename && source && source->type == "absent";
         item.sizeBytes = 0;
-        if (directed && source && !propertiesOnly(item)) {
+        if (directed && source && !rename && !propertiesOnly(item)) {
             item.sizeBytes = source->sizeBytes;
             if (target && target->status == "moved_in") item.sizeBytes += target->sizeBytes;
         }
@@ -1580,7 +1597,8 @@ void SyncPresenter::computeStats() {
         st.totalBytes += item.sizeBytes;
         pairWork_[item.pairIndex] += item.sizeBytes;
         plan.bytes += item.sizeBytes;
-        if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
+        if (isRename(item)) ++dest.renamed;
+        else if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
         else if (propertiesOnly(item)) ++dest.properties;
         else ++dest.replaced;
     }
@@ -1729,6 +1747,8 @@ void SyncPresenter::rebuildVisibleRows() {
         // Text search filter (matches item path or any expanded child filename)
         if (!query.empty()) {
             bool match = containsInsensitive(item.path, query);
+            for (const auto* side : {&item.root1, &item.root2})
+                match = match || (*side && containsInsensitive((*side)->movedPath, query));
             if (!match && item.root1 && searchMatchesChildren(item.root1->children, query)) match = true;
             if (!match && item.root2 && searchMatchesChildren(item.root2->children, query)) match = true;
             if (!match) continue;
@@ -2033,6 +2053,11 @@ void SyncPresenter::splitRelPath(const std::string& fullPath, std::string& dirOu
 CompareReason SyncPresenter::compareReasonFor(const ReconItem& item) {
     if (item.kind == "problem") return CompareReason::Error;
     if (item.isConflict && !item.forced) return CompareReason::Conflict;
+    const auto moved = [](const std::optional<ReplicaState>& s) {
+        return s && (s->status == "moved_out" || s->status == "moved_in");
+    };
+    if (moved(item.root1)) return CompareReason::RenamedLeft;
+    if (moved(item.root2)) return CompareReason::RenamedRight;
     const bool hasL = item.root1 && item.root1->type != "absent";
     const bool hasR = item.root2 && item.root2->type != "absent";
     if (!hasL && hasR) {
@@ -2057,6 +2082,8 @@ const char* SyncPresenter::compareReasonText(CompareReason reason) {
     case CompareReason::RightOnly:     return "Only on Right (new)";
     case CompareReason::DeletedLeft:   return "Deleted on Left since last sync";
     case CompareReason::DeletedRight:  return "Deleted on Right since last sync";
+    case CompareReason::RenamedLeft:   return "Renamed or moved on Left";
+    case CompareReason::RenamedRight:  return "Renamed or moved on Right";
     case CompareReason::ModifiedLeft:  return "Modified on Left";
     case CompareReason::ModifiedRight: return "Modified on Right";
     case CompareReason::Conflict:      return "Modified on both sides (conflict)";
@@ -2107,6 +2134,7 @@ std::string SyncPresenter::statusTextFor(const ReconItem& item) {
     if (item.kind == "problem") return "Error";
     if (item.isConflict) return item.forced ? "Excluded" : "Conflict";
     if (item.isDeletion) return "Delete";
+    if (isRename(item)) return "Rename";
     return "Sync";
 }
 
@@ -2144,6 +2172,15 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         outDir  = dir;
         outType = rs->type;
         outName = displayName;
+        if (const std::string path = pathOn(rs, item.path); path != item.path) {
+            (isLeft ? row.leftPath : row.rightPath) = path;
+            splitRelPath(path, outDir, outName);
+            if (row.isFolderHeader) outName = path;
+            if (pairs_.size() > 1) {
+                const std::string prefix = "[#" + std::to_string(item.pairIndex + 1) + "]";
+                outDir                   = outDir.empty() ? prefix : (prefix + " " + outDir);
+            }
+        }
         if (rs->type == "file") {
             outSize = formatBytes(rs->sizeBytes);
         } else if (rs->type == "dir") {
@@ -2161,7 +2198,8 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         } else if (item.isDeletion && ((isLeft && item.direction == "right_to_left") ||
                                        (!isLeft && item.direction == "left_to_right"))) {
             tint = RowVisualKind::Delete;
-        } else if (rs->status == "created" || rs->status == "modified") {
+        } else if (rs->status == "created" || rs->status == "modified" || rs->status == "moved_out" ||
+                   rs->status == "moved_in") {
             tint = isLeft ? RowVisualKind::LeftToRight : RowVisualKind::RightToLeft;
         } else {
             tint = RowVisualKind::Normal;
@@ -2199,12 +2237,19 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         const auto text = explainError(ErrorStage::Item, "", message);
         tip << "\n" << label << ": " << text.title << "\n" << text.next << "\n" << text.detail;
     };
+    for (const auto* side : {&item.root1, &item.root2}) {
+        if (!*side || (*side)->movedPath.empty()) continue;
+        const bool out = (*side)->status == "moved_out";
+        tip << "\n" << (out ? item.path : (*side)->movedPath) << "  →  " << (out ? (*side)->movedPath : item.path);
+    }
+    if (isRename(item)) tip << "\nRenamed on the other side. Nothing is copied.";
     if (!item.problem.empty()) explain("Error", item.problem);
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
     if (!item.syncError.empty()) explain("Sync failed", item.syncError);
     auto describeSide = [&](const char* side, const std::optional<ReplicaState>& rs) {
         if (!rs) return;
-        tip << "\n" << side << ": " << rs->status;
+        const bool moved = rs->status == "moved_out" || rs->status == "moved_in";
+        tip << "\n" << side << ": " << (moved ? "renamed or moved" : rs->status);
         if (rs->type == "absent") return;
         tip << " — modified on " << formatTimestamp(rs->mtime) << ", " << formatBytes(rs->sizeBytes);
         if (!rs->attributes.empty()) tip << ", " << rs->attributes;
@@ -2225,6 +2270,11 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
     row.isFolderHeader = (child.type == "dir");
     row.isSubItem      = true;
     row.relPath        = fullRelPath;
+    if (fullRelPath.size() > parent.path.size()) {
+        const auto below = fullRelPath.substr(parent.path.size());
+        if (pathOn(parent.root1, parent.path) != parent.path) row.leftPath = pathOn(parent.root1, parent.path) + below;
+        if (pathOn(parent.root2, parent.path) != parent.path) row.rightPath = pathOn(parent.root2, parent.path) + below;
+    }
     row.reason         = compareReasonFor(parent);
     row.checkable      = true;
     row.checked        = !itemIsExcluded(parent);

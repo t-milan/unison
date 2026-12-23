@@ -422,12 +422,22 @@ int main(int argc, char** argv) {
     check("direct metadata checks still allow choosing independent drive reads",
           !parallel->isChecked() && parallel->isEnabled());
     sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
+    settingsDialog.getById<velo::TabControl>("settingsTabs")->setSelectedIndex(2);
+    fx.app.processEvents();
+    sdltest::clickCenter(settingsDialog, "chkDetectMoves");
+    fx.app.processEvents();
+    if (argc == 3 && std::string(argv[1]) == "--snapshots") {
+        SDL_Surface* s = SDL_RenderReadPixels(SDL_GetRenderer(settingsDialog.sdlWindow()), nullptr);
+        SDL_SavePNG(s, (std::string(argv[2]) + "/synchronization.png").c_str());
+        SDL_DestroySurface(s);
+    }
     sdltest::clickCenter(settingsDialog, "dlgSetOk");
     fx.app.processEvents();
     check("Apply disables parallel reads",
           presenter.settings().parallelReads == ParallelReads::Off && !win.hasDialog());
     check("Apply sets the comparison method and time shift",
           presenter.settings().compareBy == CompareBy::TimeSize && presenter.settings().timeShift == "1, 4:30" &&
+          presenter.settings().detectMoves &&
           win.getById<velo::Label>("lblModeBadge")->getText().find("Time and size  |  Time shift 1, 4:30") !=
               std::string::npos);
     sdltest::clickCenter(win, "btnFilter");

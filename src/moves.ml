@@ -44,6 +44,8 @@ let detectmoves =
      This feature is currently experimental and may change in incompatible \
      ways in future versions."
 
+let () = Update.detectMoves := fun () -> Prefs.read detectmoves
+
 let () = featMovesValid :=
   fun feats enabledThis ->
     if Prefs.read detectmoves
@@ -389,14 +391,12 @@ let addCandidate added path key differ mfind madd =
         | Some l -> l := add el !l
 
 let addFileCandidate added rep path fp differ =
-  if not (Os.isPseudoFingerprint fp) then begin
-    debug (fun () ->
-      Util.msg "addFileCandidate: %s %s path=%s, fp=%s\n"
-        (repToString rep) (if added then "NEW" else "DEL")
-        (Path.toString path) (Os.fullfingerprint_to_string fp));
-    let map = filesOfRep rep in
-    addCandidate added path fp differ (FPMap.find_opt map) (FPMap.add map)
-  end
+  debug (fun () ->
+    Util.msg "addFileCandidate: %s %s path=%s, fp=%s\n"
+      (repToString rep) (if added then "NEW" else "DEL")
+      (Path.toString path) (Os.fullfingerprint_to_string fp));
+  let map = filesOfRep rep in
+  addCandidate added path fp differ (FPMap.find_opt map) (FPMap.add map)
 
 let addDirCandidate added rep path len differ =
   debug (fun () ->
@@ -406,15 +406,20 @@ let addDirCandidate added rep path len differ =
   let map = dirsOfRep rep in
   addCandidate added path len differ (Hashtbl.find_opt map) (Hashtbl.add map)
 
-let rec hashArchive arch h =
+(* [gone] is the path of a deleted item, whose files the scan reports with
+   their [Update.movedFingerprint] if they are now elsewhere. *)
+let rec hashArchive ?gone arch h =
   match arch with
   | Update.ArchiveDir (_, children) ->
       Update.NameMap.fold
         (fun n a h ->
            Uutil.hash2 (Name.hash n)
-                       (hashArchive a h))
+                       (hashArchive ?gone:(Option.map (fun p -> Path.child p n) gone) a h))
         children h
-  | ArchiveFile (_, dig, _, _) ->
+  | ArchiveFile (desc, dig, _, _) ->
+      let dig = match gone with
+        | None -> dig
+        | Some path -> Update.movedFingerprint path desc dig in
       Uutil.hash2 (Uutil.hash dig) h
   | ArchiveSymlink content ->
       Uutil.hash2 (Uutil.hash content) h
@@ -438,9 +443,10 @@ let processHint rep path differ = function
       (* New file -- potential move target *)
       if snd size <> Uutil.Filesize.zero then
         addFileCandidate true rep path fp differ
-  | {status = `Deleted; ui = Updates (Absent, PrevFile (_, fp, _, _)); _} ->
+  | {status = `Deleted; ui = Updates (Absent, PrevFile (desc, fp, _, _)); _} ->
       (* Deleted file -- potential move source *)
-      addFileCandidate false rep path fp differ
+      addFileCandidate false rep path
+        (Update.movedFingerprint (Path.forceLocal path) desc fp) differ
   | {status = `Created; ui = Updates (Dir (_, chldrn, _, _), _) as ui; _} ->
       (* New directory -- potential move target *)
       if chldrn <> [] then
@@ -448,7 +454,8 @@ let processHint rep path differ = function
         addDirCandidate true rep path dirHash differ
   | {status = `Deleted; ui = Updates (Absent, PrevDir _); _} ->
       (* Deleted directory -- potential move source *)
-      let dirHash = hashArchive (Update.getSubArchiveLocal path) 0 in
+      let dirHash = hashArchive ~gone:(Path.forceLocal path)
+                      (Update.getSubArchiveLocal path) 0 in
       (* The archive hash algorithm results in the same value on both the
          client and server. That's why we don't need to transfer the PrevDir
          contents from the server and can use the local archive to get the
