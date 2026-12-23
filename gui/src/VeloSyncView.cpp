@@ -1,5 +1,7 @@
 #include "VeloSyncView.h"
 
+#include "ReportDialogs.h"
+
 #include <velo/Icon.h>
 
 #include <algorithm>
@@ -44,6 +46,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
         <MenuItem header="_View">
             <MenuItem id="mnuSearch" header="_Find path" shortcut="Ctrl+F" />
             <MenuItem id="mnuShowAll" header="Show all _changes" shortcut="Ctrl+Shift+F" />
+            <MenuItem id="mnuReport" header="_Last sync..." enabled="false" />
             <Separator />
             <MenuItem header="_Theme">
                 <MenuItem id="mnuThemeSys" header="_System" group="theme" checked="true" />
@@ -213,13 +216,15 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                     <TransferSummary id="summaryStrip" column="2" valign="center" />
                 </Grid>
                 <HDivider row="1" />
-                <Grid row="2" columns="auto,*,auto,auto" columnspacing="8">
+                <Grid row="2" columns="auto,*,auto,auto,auto" columnspacing="8">
                     <SyncElapsed id="syncElapsed" column="0" valign="center" visible="false" />
                     <Label id="lblStatus" column="1" text="Starting Unison engine..." style="caption"
                            color="secondary" valign="center" />
                     <ProgressBar id="progressBar" column="2" width="180" height="8" valign="center" visible="false" />
                     <Button id="btnDetails" column="3" text="Details" width="72" height="24" valign="center" visible="false"
                             tooltip="Open the sync progress window" />
+                    <Button id="btnReport" column="4" text="Last sync" width="84" height="24" valign="center"
+                            visible="false" tooltip="What the last sync completed and what it did not" />
                 </Grid>
             </Grid>
         </Border>
@@ -1199,6 +1204,7 @@ void VeloSyncView::bindWidgets() {
     lblStatus_         = window_.getById<velo::Label>("lblStatus");
     progressBar_       = window_.getById<velo::ProgressBar>("progressBar");
     btnDetails_        = window_.getById<velo::Button>("btnDetails");
+    btnReport_         = window_.getById<velo::Button>("btnReport");
 
     if (btnFilterLtoR_) {
         btnFilterLtoR_->iconRender = [](velo::RenderContext& ctx, const SDL_Rect& r, SDL_Color col) {
@@ -1268,6 +1274,7 @@ void VeloSyncView::bindWidgets() {
     mnuIgnorePath_ = window_.getById<velo::MenuItem>("mnuIgnorePath");
     mnuSettings_   = window_.getById<velo::MenuItem>("mnuSettings");
     mnuFilters_    = window_.getById<velo::MenuItem>("mnuFilters");
+    mnuReport_     = window_.getById<velo::MenuItem>("mnuReport");
     mnuThemeSys_   = window_.getById<velo::MenuItem>("mnuThemeSys");
     mnuThemeLight_ = window_.getById<velo::MenuItem>("mnuThemeLight");
     mnuThemeDark_  = window_.getById<velo::MenuItem>("mnuThemeDark");
@@ -1389,6 +1396,9 @@ void VeloSyncView::wireEvents() {
     if (mnuDiff_) mnuDiff_->onClick = fireDiff;
     if (mnuIgnorePath_) mnuIgnorePath_->onClick = [fireIgnore]() { fireIgnore("path"); };
 
+    btnReport_->onClick = [this]() { openReport(); };
+    mnuReport_->onClick = [this]() { openReport(); };
+
     // Theme menu
     if (mnuThemeSys_) mnuThemeSys_->onClick = [this]() { app_.followSystemTheme(); };
     if (mnuThemeLight_) mnuThemeLight_->onClick = [this]() { app_.setTheme(velo::Theme::light()); };
@@ -1402,7 +1412,7 @@ void VeloSyncView::wireEvents() {
         };
         lvConfigs_->rowToolTip = [this](size_t row) -> std::string_view {
             if (row >= configs_.size()) return {};
-            if (!configs_[row].guiCompatible) return "CLI-only profile. Use the command line to preserve its settings.";
+            if (!configs_[row].guiCompatible) return "Command line only. Select it to see why.";
             if (configs_[row].isBlankDefault()) return "Empty default configuration. Choose two folders to get started.";
             return configs_[row].label;
         };
@@ -2559,6 +2569,8 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
     btnSync_->setChecked(caps.canSync);
     caps_ = caps;
     updateReview();
+    btnReport_->setVisible(report_ && !caps.busy);
+    setEn(mnuReport_, report_ && !caps.busy);
     setEn(txtSearch_, !caps.busy);
     setEn(lvOverview_, !caps.busy);
     setEn(btnFilterLtoR_, !caps.busy);
@@ -2605,6 +2617,19 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
 
 void VeloSyncView::showError(const std::string& title, const std::string& message) {
     velo::showMessageBox(dialogParent(), title, message, {"OK"});
+}
+
+void VeloSyncView::showProblem(const ErrorText& problem) { showProblemDialog(dialogParent(), problem); }
+
+void VeloSyncView::setSyncReport(const SyncReport& report, bool show) {
+    report_ = report;
+    btnReport_->setVisible(!busy_);
+    mnuReport_->setEnabled(!busy_);
+    if (show) openReport();
+}
+
+void VeloSyncView::openReport() {
+    if (report_ && window_.isOpen()) showReportDialog(window_, *report_);
 }
 
 void VeloSyncView::showInfo(const std::string& title, const std::string& message) {

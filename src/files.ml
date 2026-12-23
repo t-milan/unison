@@ -689,6 +689,13 @@ let rec checkSourceTree fspath path = function
         raise (Util.Transient ("Source symbolic link changed: " ^ Path.toString path))
   | Update.NoArchive -> ()
 
+(* What a recursive copy produced holds no file or link, only folders *)
+let rec onlyFolders = function
+  | Update.ArchiveDir (_, children) ->
+      Update.NameMap.for_all (fun _ child -> onlyFolders child) children
+  | Update.NoArchive -> true
+  | Update.ArchiveFile _ | Update.ArchiveSymlink _ -> false
+
 let checkedSourcePath =
   Remote.registerRootCmd "checkedSourcePath"
     Umarshal.(prod2 Path.m Common.mupdateItem id id) Path.mlocal
@@ -867,9 +874,10 @@ let copy
   let install ~fresh tempPathTo =
     copyRec ~fresh localPathFrom tempPathTo realPathTo localArch
       >>= fun (archTo, errPaths) ->
-    if archTo = Update.NoArchive then
-      (* We were not able to transfer anything *)
-      Lwt.fail (List.hd !errors)
+    if archTo = Update.NoArchive || (!errors <> [] && onlyFolders archTo) then
+      (* We were not able to transfer anything. Installing the bare folders
+         would only leave empty ones behind, or replace a file with one. *)
+      Lwt.fail (List.hd (List.rev !errors))
     else begin
       (* Rename the files to their final location and then update the
          archive on the destination replica *)

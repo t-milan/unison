@@ -31,6 +31,15 @@ std::vector<std::string> parseStringArray(const json::Value* v) {
 ProfileInfo parseProfileInfo(const json::Value& v) {
     ProfileInfo info;
     if (auto* g = v.get("gui_compatible")) info.guiCompatible = g->asBool(false);
+    if (auto* problems = v.get("gui_problems"); problems && problems->isArray()) {
+        for (const auto& el : problems->asArray()) {
+            ProfileProblem p;
+            if (auto* r = el.get("reason")) p.reason = r->asString();
+            if (auto* l = el.get("line")) p.line = l->asInt();
+            if (auto* s = el.get("setting")) p.setting = s->asString();
+            info.problems.push_back(std::move(p));
+        }
+    }
     if (auto* n = v.get("name")) info.name = n->asString();
     if (auto* l = v.get("label")) info.label = l->asString();
     if (auto* k = v.get("key")) info.key = k->asString();

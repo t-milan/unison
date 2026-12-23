@@ -3,6 +3,7 @@
 // openRoots, scan, setDirection, sync, and clean shutdown against the real Unison binary.
 
 #include "EngineProcess.h"
+#include "ErrorText.h"
 
 #include <chrono>
 #include <cstdio>
@@ -131,7 +132,9 @@ int main(int argc, char* argv[]) {
     engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
         for (const auto& profile : profiles) {
             if (profile.name == "simple") simple = profile.guiCompatible;
-            if (profile.name == "restricted") restricted = !profile.guiCompatible;
+            if (profile.name == "restricted")
+                restricted = !profile.guiCompatible && profile.problems.size() == 1 && profile.problems[0].line == 3 &&
+                             unison::explainProfile(profile).detail.find("\"path\"") != std::string::npos;
             if (profile.name == "default") blankDefault = profile.isBlankDefault();
         }
         listed = true;
@@ -241,6 +244,20 @@ int main(int argc, char* argv[]) {
           pauses.size() == 2 && !pauses.back() && readFile(root2 / "folder" / "19.txt") == "small file");
     check("entries count the folder's contents", last.entriesTotal == 21 && last.entriesDone == 21 &&
           last.itemsTotal == 1 && last.entryPath.rfind("folder", 0) == 0);
+
+    // A real failure of one file, in plain words
+    writeFile(root1 / "hello.txt", "edited on the left\n");
+    scanned = false;
+    engine.scan([&](unison::ScanResult r) { scanned = r.items.size() == 1; }, nullptr);
+    check("edit found", ui.waitUntil([&] { return scanned; }));
+    writeFile(root2 / "hello.txt", "edited on the right after Compare\n");
+    unison::ItemDoneEvent itemDone;
+    engine.onItemDone = [&](const unison::ItemDoneEvent& e) { itemDone = e; };
+    synced = false;
+    engine.sync(false, [&](unison::SyncResult) { synced = true; }, nullptr);
+    check("changed destination is explained", ui.waitUntil([&] { return synced; }) && itemDone.status == "failed" &&
+          unison::explainError(unison::ErrorStage::Item, "", itemDone.error).title.find("other side") != std::string::npos &&
+          readFile(root2 / "hello.txt") == "edited on the right after Compare\n");
 
     engine.stop();
     check("engine stopped cleanly", !engine.isRunning());

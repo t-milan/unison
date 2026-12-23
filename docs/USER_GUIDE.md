@@ -59,7 +59,15 @@ Update can overwrite files even when it preserves destination-only files. Check 
 - Use the filter dialog (F7) for exclude patterns, exceptions, file size and date limits. Include rules override exclusions. A new configuration excludes common Windows system folders and OS metadata by default.
 - A text diff is available for a single folder pair. Resolve a conflict by choosing the version to propagate or skip it and reconcile manually.
 - After changing folders, mode or scan rules, compare again. Saving the current configuration keeps your review open. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
-- After Sync the list shows the previous comparison with read-only outcomes. **Not confirmed** means no outcome was received for that action. Check both folders and press **F5** before retrying. A partial or cancelled sync may already have changed files.
+- After Sync the list shows the previous comparison with read-only outcomes. **Not done** means the action never started or was cancelled halfway. **Not confirmed** means the sync stopped without reporting an outcome for it. Check both folders and press **F5** before retrying. A partial or cancelled sync may already have changed files.
+
+### After a sync
+
+**Last sync** at the bottom right, also in the **View** menu, shows how the last sync ended. For each folder pair it counts the actions that were completed, failed, skipped or not done. Problems are grouped by cause with advice on what to do. Point at a path to read the engine's own message. **Copy report** copies everything, including your folder and file names. Remove private names before you post it.
+
+The report opens by itself if something failed, but not after a clean or cancelled sync. It stays available while you compare again, until the next sync or until you close the app.
+
+If a folder is listed as failed, some of its files may already have been copied. Compare again to see what is left.
 
 ## Windows folders
 
@@ -109,7 +117,7 @@ In a CLI profile, `parallelhash = false` turns off both optimizations. The `true
 | Comparison or transfer interrupted | Wait for cancellation to finish, check both folders, then compare again. Completed operations may persist. |
 | Destination changed since Compare | Review the newer file and compare again before selecting a direction. |
 | Cannot rename a file | Close applications using it, check write permissions and compare again. A failed replacement can leave a temporary file that the next sync can reuse. |
-| CLI-only profile | Run the original named profile with the CLI. See [profile compatibility](MIGRATION.md#profiles). |
+| A job only works from the command line | Select it to see which settings and lines the desktop can't use. Run the original named profile with the CLI. See [profile compatibility](MIGRATION.md#profiles). |
 | Incompatible remote server | [Upgrade both ends](MIGRATION.md#upgrading-a-remote-pair) and check the SSH server command. Keep your archives. |
 | Archive mismatch, failed recovery or missing archive | Stop automatic runs, preserve both replicas and state directories, and check [archive recovery guidance](MIGRATION.md#when-an-archive-check-stops-comparison). |
 

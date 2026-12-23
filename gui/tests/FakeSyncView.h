@@ -60,6 +60,17 @@ public:
     }
     void setCapabilities(const UiCapabilities& c) override { caps = c; }
     void showError(const std::string&, const std::string& msg) override { lastError = msg; }
+    std::optional<ErrorText> problem;
+    std::optional<SyncReport> report;
+    int reportsShown = 0;
+    void showProblem(const ErrorText& p) override {
+        problem   = p;
+        lastError = p.title;
+    }
+    void setSyncReport(const SyncReport& r, bool show) override {
+        report = r;
+        reportsShown += show;
+    }
     void showInfo(const std::string&, const std::string&) override {}
     void showDiffDialog(const std::string& t, const std::string&) override { lastDiffTitle = t; }
     void showSaveConfigDialog(const std::string&, const std::string&) override { askedSaveAs = true; }

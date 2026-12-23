@@ -377,6 +377,32 @@ let test_drive_labels c tmp =
 
 (* Pipelining a request behind "sync" makes the first poll see it, before
    anything transfers, so these checks don't depend on timing. *)
+(* A folder none of whose files could be copied leaves nothing behind. *)
+let test_refused_folder c tmp =
+  let ok method_name args =
+    call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("refused folder " ^ method_name) in
+  let dir path = Unix.mkdir path 0o700; path in
+  let left = dir (Filename.concat tmp "refused_left") and right = dir (Filename.concat tmp "refused_right") in
+  ignore (dir (Filename.concat left "photos"));
+  ignore (dir (Filename.concat left "photos/raw"));
+  let file = "photos/raw/a.txt" in
+  let scan () =
+    ignore (ok "open_profile" ["root1", Json.string left; "root2", Json.string right]);
+    ok "scan" [] in
+  write_text (Filename.concat left file) "one";
+  ignore (scan ());
+  write_text (Filename.concat left file) "changed after Compare";
+  let result = ok "sync" [] in
+  check "folder with a changed file fails"
+    (match Json.member "failed" result with Some (Json.Array [_]) -> true | _ -> false);
+  check "no empty folder is left behind" (not (Sys.file_exists (Filename.concat right "photos")));
+  ignore (scan ());
+  let result = ok "sync" [] in
+  check "retry copies the folder"
+    (Json.member "failed" result = Some (Json.Array []) &&
+     read_text (Filename.concat right file) = "changed after Compare");
+  ignore (ok "close_profile" [])
+
 let test_pause c tmp =
   let request method_name args = call_with_prompt_handler c method_name (Json.Object args) in
   let ok method_name args = request method_name args |> expect_ok ("pause " ^ method_name) in
@@ -591,6 +617,13 @@ let () =
           |> List.find (fun p -> Json.member "name" p = Some (Json.String "restricted")) in
         check ("CLI-only directive: " ^ directive)
           (Json.member "gui_compatible" entry = Some (Json.Bool false));
+        check ("reason names line 3: " ^ directive)
+          (match Json.member "gui_problems" entry with
+           | Some (Json.Array [p]) ->
+               Json.member "line" p = Some (Json.int 3) &&
+               Json.member "reason" p = Some (Json.String
+                 (if String.contains directive '=' then "setting" else "line"))
+           | _ -> false);
         List.iter (fun meth ->
           expect_err ("protect restricted profile: " ^ meth) "invalid_params"
             (call_with_prompt_handler c meth restricted_params);
@@ -1195,6 +1228,7 @@ let () =
            (Json.Object [("name", Json.string "work")])
          |> expect_ok "delete_profile");
       if Sys.win32 then test_drive_labels c tmp;
+      test_refused_folder c tmp;
       test_pause c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");

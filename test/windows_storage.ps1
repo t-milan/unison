@@ -106,7 +106,7 @@ foreach ($kind in $kinds) {
                 else { [IO.File]::WriteAllText("$left/item", 'new contents') }
                 $plan = Invoke-Engine scan
                 Assert-Condition ($plan.items.Count -eq 1 -and $plan.items[0].direction -eq 'left_to_right' -and
-                    $plan.items[0].is_deletion -eq $delete) 'Unexpected storage plan'
+                    [bool] $plan.items[0].is_deletion -eq $delete) 'Unexpected storage plan'
                 @{id = $id; archives = Get-ArchiveSnapshot}
             }
             Assert-Condition ([FixtureDrive]::Free($letter)) 'Mapping still active'

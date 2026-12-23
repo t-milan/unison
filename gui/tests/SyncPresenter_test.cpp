@@ -50,6 +50,7 @@ public:
     std::function<void(DirectionResult)> pendingDirection;
     bool deferSync = false;
     std::function<void(SyncResult)> pendingSyncOk;
+    ErrorFn pendingSyncError;
     std::string lastIgnoredPath;
     std::string lastIgnoredMode;
     std::vector<std::string> lastOpenPrefs;
@@ -192,9 +193,10 @@ public:
         if (onOk) onOk(nextDiff);
     }
 
-    void sync(bool, std::function<void(SyncResult)> onOk, ErrorFn) override {
+    void sync(bool, std::function<void(SyncResult)> onOk, ErrorFn onErr) override {
         ++syncCalls;
         if (deferSync) {
+            pendingSyncError = std::move(onErr);
             pendingSyncOk = std::move(onOk);
             return;
         }
@@ -269,7 +271,7 @@ int main() {
     view.onSelectConfig("restricted", true);
     check("CLI-only profile cannot be run as unrestricted roots",
           !view.caps.canCompare && engine.scanCalls == 0 && view.activeConfig.empty() &&
-          view.lastError.find("CLI") != std::string::npos);
+          view.lastError.find("command line") != std::string::npos);
     view.lastError.clear();
 
     {
@@ -519,7 +521,19 @@ int main() {
     check("slow sync cancellation explains wait", view.status.find("safe stopping point") != std::string::npos);
     engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
     check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
-          view.status.find("1 not started") != std::string::npos);
+          view.status.find("Sync cancelled") == 0 && view.report && view.report->pairs[0].completed == 1);
+    const int shownForFailure = view.reportsShown;
+    check("a failed item opens the report", view.report->pairs[0].failed == 1 && shownForFailure == 1 &&
+          view.report->issues.size() == 1 && view.report->issues[0].entries[0].detail == "locked");
+    view.onCompare();
+    check("the report survives a comparison", view.report->pairs[0].failed == 1 && view.reportsShown == shownForFailure);
+    view.onSync();
+    engine.onItemDone(ItemDoneEvent{0, "subfolder", "ok", ""});
+    engine.pendingSyncError("fatal", "Error in x:\nDisk full. Free space on the affected drive, keep the archives.");
+    check("a stopped sync explains itself in the report only", view.report->failure &&
+          view.report->failure->title == "The disk is full" && view.reportsShown == shownForFailure + 1 &&
+          view.report->failure->effect.find("One change") == 0 && view.report->pairs[0].unknown == 1 &&
+          !presenter.isBusy() && !view.caps.reviewing && view.rows.size() > 0);
 
     // 9. New configuration prompts Save As when saving unnamed config, and initializes default OS exclusions
     view.onNewConfig();

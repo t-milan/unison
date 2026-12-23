@@ -10,6 +10,7 @@ The text interface loads a named profile through the full preference parser. The
 
 - Keep the normal named-profile loader available for CLI workflows. The desktop can edit only the [supported subset](../MIGRATION.md#profiles). Decline unsupported configurations as a whole.
 - Have the engine report `gui_compatible` in profile summaries. Require an explicit true in the desktop before selecting a configuration, including double-click to compare.
+- Report the [reasons](0005-ipc-json-rpc-protocol.md#protocol-version-2-surface) for a refusal, so that the desktop can name the settings and lines.
 - Allow the [automatically created default profile](../../src/uicommon.ml#L1031) to start a blank configuration if the regular file contains only whitespace and ordinary comments. Check the original lines because optional includes may expand to nothing and GUI comments can carry settings. Any directive or GUI metadata requires the normal two-root validation. Use new-configuration exclusions and suppress automatic saves until the user explicitly saves a pair.
 - Check the destination file again in both IPC write methods, including overwrite requests. Reject unsupported files. Flush a private staging file in the same directory, close it and rename it over the target. Report automatic save failures.
 - Treat desktop-only comments as part of the GUI format. The CLI does not apply additional pairs, mode or date and size filters stored in them.

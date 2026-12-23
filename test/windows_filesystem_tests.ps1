@@ -163,7 +163,7 @@ Test-ReplicaPair 'hardlink-other-name' {
 
 # Listings are for the scan before review only. The checks before a copy
 # must open each file and see a change made through another hard link.
-# A refused folder copy leaves an empty destination folder, as before.
+# A refused folder copy installs nothing.
 Test-ReplicaPair 'hardlink-after-compare' {
     [void][IO.Directory]::CreateDirectory("$left/folder")
     [IO.File]::WriteAllText("$left/folder/shared.txt", 'original')
@@ -174,7 +174,7 @@ Test-ReplicaPair 'hardlink-after-compare' {
     $sync = Invoke-Engine sync
     Assert-Condition ($sync.transferred -eq 0 -and $sync.failed.Count -eq 1 -and
         $sync.failed[0].error -match 'modified during synchronization' -and
-        -not [IO.File]::Exists("$right/folder/shared.txt")) 'Copied a folder whose file changed after Compare'
+        -not [IO.Directory]::Exists("$right/folder")) 'Copied a folder whose file changed after Compare'
 }
 
 function Assert-NameProblem($Scan, [string[]] $Fragments) {
@@ -550,7 +550,7 @@ foreach ($swap in 'missing', 'replaced') {
                 else { [IO.File]::WriteAllText("$left/new.txt", 'pending') }
                 $scan = Invoke-Engine scan
                 Assert-Condition ($scan.items.Count -eq 1 -and $scan.items[0].direction -eq 'left_to_right' -and
-                    $scan.items[0].is_deletion -eq $deleting) 'Unexpected review'
+                    [bool] $scan.items[0].is_deletion -eq $deleting) 'Unexpected review'
             }
             $before = Get-ArchiveSnapshot
             [IO.Directory]::Move($victim, $saved)

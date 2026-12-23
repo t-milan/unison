@@ -64,8 +64,10 @@ private:
     void forceCancelCompare();
 
     void runSync();
-    void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum);
-    void finishSync(const SyncResult& res);
+    void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, bool aborted = false);
+    void failSync(const std::string& code, const std::string& message);
+    void endSync(bool cancelled, std::optional<ErrorText> failure);
+    void failCompare(const std::string& code, const std::string& message);
     void abortSync();
     void pauseSync(bool pause);
     void setHeld(); // Stops the progress clock while paused or asking
@@ -139,6 +141,7 @@ private:
         bool toRight = false, toLeft = false;
     };
     std::vector<PairPlan> pairPlans_;
+    std::vector<SyncReport::PairState> pairStates_; // Of the current sync
     SyncProgressTracker progress_;
     bool pauseRequested_ = false;
     bool paused_         = false; // The engine has stopped working

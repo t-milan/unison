@@ -13,6 +13,10 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- After a sync, [**Last sync**](docs/USER_GUIDE.md#after-a-sync) shows what was completed, failed, skipped or not done for each folder pair. It opens by itself after a failure and stays available when you compare again. **Copy report** includes the technical details.
+- Common errors now say what happened, whether your files changed and what to do next. The engine's message is shown underneath.
+- Choosing a configuration that only works from the command line names the settings and lines the desktop can't use.
+- A folder copy in which no file could be copied no longer leaves an empty folder on the other side.
 - Synchronize opens a [progress window](docs/USER_GUIDE.md#the-progress-window) with the overall percentage, estimated time remaining, data and item counts, the current file, and live charts of transfer and processing speed. It says why a sync is slow when it can tell. **Pause** holds a sync and **Resume** continues it.
 - Windows jobs can [find a drive by volume label](docs/USER_GUIDE.md#use-a-drive-name) with `[Storage]:\test` or `[Storage]\:\test`. Labeled jobs keep their own history across drive-letter changes. A missing or ambiguous label stops the comparison.
 - [Comparing folders with few or no changes is faster](docs/BENCHMARKING.md#loading-the-fingerprint-cache-on-demand). With 10,000 files per side on an NVMe drive, an unchanged Compare took 174 ms instead of 226 ms.

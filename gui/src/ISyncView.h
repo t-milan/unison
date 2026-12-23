@@ -1,6 +1,8 @@
 #pragma once
 
+#include "ErrorText.h"
 #include "SyncProgress.h"
+#include "SyncReport.h"
 #include "SyncTypes.h"
 
 #include <functional>
@@ -212,6 +214,9 @@ public:
     virtual void setSyncProgress(const SyncProgressState* state)                                = 0;
     virtual void setCapabilities(const UiCapabilities& caps)                                    = 0;
     virtual void showError(const std::string& title, const std::string& message)                = 0;
+    virtual void showProblem(const ErrorText& problem)                                          = 0;
+    // The last sync's outcome stays available across comparisons. show opens it.
+    virtual void setSyncReport(const SyncReport& report, bool show)                             = 0;
     virtual void showInfo(const std::string& title, const std::string& message)                 = 0;
     virtual void showDiffDialog(const std::string& title, const std::string& diffText)          = 0;
     virtual void showSaveConfigDialog(const std::string& suggestedName,

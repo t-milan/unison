@@ -416,11 +416,14 @@ let parse_extra_profile_metadata name =
   let filename = Prefs.profilePathname name in
   (* The GUI reconstructs prefs from this subset. Reject the entire profile
      if doing so would silently change the scope or direction of a sync. *)
-  let compatible = ref true and roots = ref 0 in
+  let roots = ref 0 and line_number = ref 0 in
+  (* Why the GUI cannot open it, in file order after the final reversal. *)
+  let problems = ref [] in
+  let problem ?(line = !line_number) ?setting reason =
+    problems := (reason, line, setting) :: !problems in
   (* Unison creates default.prf with just a comment. A profile with no
      roots can still contain real preferences, including GUI comments. *)
   let blank_default = ref (name = "default") in
-  let unsupported () = compatible := false in
   let extra_pairs = ref [] in
   let ignores = ref [] in
   let ignore_nots = ref [] in
@@ -438,7 +441,8 @@ let parse_extra_profile_metadata name =
   let max_size_unit = ref "none" in
   let time_span_kind = ref "none" in
   let time_span_days = ref 7 in
-  let parse_size_spec rest val_ref unit_ref =
+  let parse_size_spec setting rest val_ref unit_ref =
+    let unsupported () = problem ~setting "value" in
     match String.split_on_char ' ' (String.trim rest) |> List.filter (fun s -> s <> "") with
     | [v; u] -> (
         match Int64.of_string_opt v, String.lowercase_ascii u with
@@ -449,7 +453,7 @@ let parse_extra_profile_metadata name =
     | _ -> unsupported ()
   in
   (try
-     if (System.lstat filename).Unix.LargeFile.st_kind <> Unix.S_REG then unsupported ();
+     if (System.lstat filename).Unix.LargeFile.st_kind <> Unix.S_REG then problem "file";
      let ic = System.open_in_bin filename in
      Fun.protect
        ~finally:(fun () -> close_in_noerr ic)
@@ -457,6 +461,7 @@ let parse_extra_profile_metadata name =
          try
            while true do
              let raw = input_line ic in
+             incr line_number;
              let line = String.trim raw in
              if !blank_default && line <> "" &&
                 (line.[0] <> '#' || Util.startswith line "# unison-gui-")
@@ -481,8 +486,8 @@ let parse_extra_profile_metadata name =
                    in
                    if l <> "" && r <> "" && not (String.contains r '|') then
                      extra_pairs := (l, r) :: !extra_pairs
-                   else unsupported ()
-               | None -> unsupported ()
+                   else problem "pair"
+               | None -> problem "pair"
              end else if Util.startswith line mode_prefix then begin
                let m =
                  String.lowercase_ascii
@@ -493,19 +498,19 @@ let parse_extra_profile_metadata name =
                match m with
                | "two_way" | "mirror_left" | "mirror_right" | "update_left" | "update_right" ->
                    sync_mode := m
-               | _ -> unsupported ()
+               | _ -> problem ~setting:"mode" "value"
              end else if Util.startswith line minsz_prefix then begin
                let rest =
                  String.sub line (String.length minsz_prefix)
                    (String.length line - String.length minsz_prefix)
                in
-               parse_size_spec rest min_size_val min_size_unit
+               parse_size_spec "minsize" rest min_size_val min_size_unit
              end else if Util.startswith line maxsz_prefix then begin
                let rest =
                  String.sub line (String.length maxsz_prefix)
                    (String.length line - String.length maxsz_prefix)
                in
-               parse_size_spec rest max_size_val max_size_unit
+               parse_size_spec "maxsize" rest max_size_val max_size_unit
              end else if Util.startswith line tspan_prefix then begin
                let rest =
                  String.trim
@@ -521,11 +526,11 @@ let parse_extra_profile_metadata name =
                         | d :: _ -> (
                             match int_of_string_opt d with
                             | Some n when n > 0 -> time_span_days := n
-                            | _ -> unsupported ())
+                            | _ -> problem ~setting:"timespan" "value")
                         | [] -> ())
-                   | _ -> unsupported ())
-               | [] -> unsupported ()
-             end else if Util.startswith line "# unison-gui-" then unsupported ()
+                   | _ -> problem ~setting:"timespan" "value")
+               | [] -> problem ~setting:"timespan" "value"
+             end else if Util.startswith line "# unison-gui-" then problem "line"
              else if line <> "" && not (Util.startswith line "#") then begin
                match String.index_opt line '=' with
                | Some eq ->
@@ -537,7 +542,7 @@ let parse_extra_profile_metadata name =
                    let boolean dest =
                      match bool_of_string_opt (String.lowercase_ascii v) with
                      | Some b -> dest := b
-                     | None -> unsupported ()
+                     | None -> problem ~setting:k "value"
                    in
                    (match k with
                     | "root" when v <> "" -> incr roots
@@ -553,17 +558,19 @@ let parse_extra_profile_metadata name =
                     | "parallelhash" -> (
                         match String.lowercase_ascii v with
                         | ("default" | "true" | "false") as m -> parallel_hash := m
-                        | _ -> unsupported ())
-                    | _ -> unsupported ())
-               | None -> unsupported ()
+                        | _ -> problem ~setting:k "value")
+                    | "root" | "ignore" | "ignorenot" -> problem ~setting:k "value"
+                    | _ -> problem ~setting:k "setting")
+               | None -> problem "line"
              end
            done
          with End_of_file -> ())
-   with Sys_error _ | Unix.Unix_error _ -> unsupported ());
-  let gui_compatible =
-    !compatible && (!blank_default || (!roots = 2 && List.length !extra_pairs < 8))
-  in
-  gui_compatible,
+   with Sys_error _ | Unix.Unix_error _ -> problem ~line:0 "file");
+  if not !blank_default then begin
+    if !roots <> 2 then problem ~line:0 "roots";
+    if List.length !extra_pairs >= 8 then problem ~line:0 "pairs"
+  end;
+  List.rev !problems,
   ( List.rev !extra_pairs,
     List.rev !ignores,
     List.rev !ignore_nots,
@@ -583,7 +590,7 @@ let parse_extra_profile_metadata name =
     !time_span_days )
 
 let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
-  let gui_compatible, ( extra_pairs,
+  let problems, ( extra_pairs,
         ignores,
         ignore_nots,
         confirm_big,
@@ -617,7 +624,14 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
   Json.Object
     [
       ("name", Json.string name);
-      ("gui_compatible", Json.bool gui_compatible);
+      ("gui_compatible", Json.bool (problems = []));
+      ("gui_problems", Json.Array (List.map (fun (reason, line, setting) ->
+        Json.Object
+          [
+            ("reason", Json.string reason);
+            ("line", if line > 0 then Json.int line else Json.Null);
+            ("setting", Json.opt Json.string setting);
+          ]) problems));
       ("label", Json.opt Json.string info.label);
       ("key", Json.opt Json.string info.key);
       ("roots", Json.Array (List.map Json.string info.roots));
@@ -983,7 +997,7 @@ let write_profile name overwrite write =
     | _ when not overwrite -> rpc_err "invalid_params" ("Profile already exists: " ^ name)
     | st ->
         if st.Unix.LargeFile.st_kind <> Unix.S_REG
-           || not (fst (parse_extra_profile_metadata name)) then
+           || fst (parse_extra_profile_metadata name) <> [] then
           rpc_err "invalid_params"
             ("Cannot replace CLI-only profile '" ^ name ^ "'. Save under a different name.")
   in

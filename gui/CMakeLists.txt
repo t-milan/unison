@@ -16,8 +16,10 @@ add_subdirectory(external/veloUI)
 add_library(unison_gui_core STATIC
     src/DesktopPreferences.cpp
     src/EngineProcess.cpp
+    src/ErrorText.cpp
     src/SyncPresenter.cpp
     src/SyncProgress.cpp
+    src/SyncReport.cpp
 )
 target_include_directories(unison_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(MINGW)
@@ -27,6 +29,7 @@ endif()
 
 # VeloUI view library (shared between unison-gui executable and offscreen UI tests)
 add_library(unison_gui_view STATIC
+    src/ReportDialogs.cpp
     src/SyncProgressWindow.cpp
     src/VeloSyncView.cpp
 )
@@ -104,6 +107,13 @@ if(UNISON_GUI_BUILD_TESTS)
         target_compile_options(unison_view_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME unison_view_tests COMMAND unison_view_tests)
+    add_executable(unison_report_tests tests/SyncReport_test.cpp)
+    target_link_libraries(unison_report_tests PRIVATE unison_gui_core)
+    if(MINGW)
+        target_compile_options(unison_report_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME unison_report_tests COMMAND unison_report_tests)
+
     add_executable(unison_progress_window_tests tests/SyncProgressWindow_test.cpp)
     target_link_libraries(unison_progress_window_tests PRIVATE unison_gui_view)
     target_include_directories(unison_progress_window_tests PRIVATE
@@ -113,6 +123,16 @@ if(UNISON_GUI_BUILD_TESTS)
         target_compile_options(unison_progress_window_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME unison_progress_window_tests COMMAND unison_progress_window_tests)
+
+    add_executable(unison_report_dialog_tests tests/ReportDialogs_test.cpp)
+    target_link_libraries(unison_report_dialog_tests PRIVATE unison_gui_view)
+    target_include_directories(unison_report_dialog_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/external/veloUI/tests/support)
+    add_dependencies(unison_report_dialog_tests unison_view_tests) # Copies the DLLs and icons
+    if(MINGW)
+        target_compile_options(unison_report_dialog_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME unison_report_dialog_tests COMMAND unison_report_dialog_tests)
 
     # 100,000 results through the real view. Prints timings without a threshold.
     add_test(NAME unison_view_large_review COMMAND unison_view_tests --large-review)

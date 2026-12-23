@@ -367,7 +367,8 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
         hasCompared_      = false;
         activeEnginePair_ = -1;
         endProgress();
-        view_.setStatusText("Disconnected: " + reason);
+        (void)reason; // Whatever was running has reported it already
+        view_.setStatusText("The sync engine stopped. Compare again (F5) to restart it.");
         updateCapabilities();
     };
 }
@@ -500,10 +501,7 @@ void SyncPresenter::selectConfig(const std::string& name, bool andCompare) {
         if (cfg.name == name) {
             if (!cfg.guiCompatible) {
                 view_.setConfigurations(configs_, activeConfig_);
-                view_.showError("CLI-only profile",
-                    "The desktop app cannot safely load '" + cfg.name +
-                    "'. Use the CLI to run this profile with all its settings. "
-                    "If the engine is older, update it together with the GUI.");
+                view_.showProblem(explainProfile(cfg));
                 return;
             }
             invalidateComparison();
@@ -803,36 +801,33 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                     comparePairStep(stepIdx + 1, std::move(validPairIndices));
                 }
             },
-            [this, gen](const std::string&, const std::string& msg) {
-                if (gen != compareGeneration_) return;
-                if (abortRequested_) {
-                    cancelCompare();
-                    return;
-                }
-                state_ = BusyState::Idle;
-                invalidateComparison();
-                updateCapabilities();
-                view_.setStatusText("Compare failed: " + msg);
-                view_.showError("Compare Failed", msg);
+            [this, gen](const std::string& code, const std::string& msg) {
+                if (gen == compareGeneration_) failCompare(code, msg);
             },
             settings_.toScanFilter());
     };
 
-    auto onOpenErr = [this, gen](const std::string&, const std::string& msg) {
-        if (gen != compareGeneration_) return;
-        if (abortRequested_) {
-            cancelCompare();
-            return;
-        }
-        state_ = BusyState::Idle;
-        invalidateComparison();
-        updateCapabilities();
-        view_.setStatusText("Failed to open folders: " + msg);
-        view_.showError("Open Folders Failed", msg);
+    auto onOpenErr = [this, gen](const std::string& code, const std::string& msg) {
+        if (gen == compareGeneration_) failCompare(code, msg);
     };
 
     engine_.openRoots(fp.left, fp.right, prefs, std::move(onOpened), std::move(onOpenErr),
                       singlePair ? -1 : static_cast<int>(pairIdx), stepIdx > 0);
+}
+
+void SyncPresenter::failCompare(const std::string& code, const std::string& message) {
+    if (abortRequested_) {
+        cancelCompare();
+        return;
+    }
+    state_ = BusyState::Idle;
+    invalidateComparison();
+    updateCapabilities();
+    auto problem = explainError(ErrorStage::Compare, code, message);
+    view_.setStatusText("Compare stopped   ·   " + problem.title + ".");
+    // With several pairs the message may not say which one
+    if (!pairLabel_.empty()) problem.title = pairLabel_ + problem.title;
+    view_.showProblem(problem);
 }
 
 void SyncPresenter::invalidateComparison() {
@@ -923,6 +918,7 @@ void SyncPresenter::runSync() {
     view_.setProgress(0.0, true);
     pauseRequested_ = paused_ = false;
     heldPair_ = nullptr;
+    pairStates_.assign(pairs_.size(), SyncReport::PairState::NotReached);
     progress_.start(toSeconds(lastProgressAt_));
     SyncProgressTracker::Counts counts;
     for (const auto& plan : pairPlans_) {
@@ -934,29 +930,25 @@ void SyncPresenter::runSync() {
 
     // Fast path: single pair is already scanned & locked in the engine!
     if (vp.size() == 1 && activeEnginePair_ == static_cast<int>(vp[0])) {
+        pairStates_[vp[0]] = SyncReport::PairState::Interrupted;
         engine_.sync(
             !settings_.confirmBigDeletes,
-            [this](SyncResult res) { finishSync(res); },
-            [this](const std::string&, const std::string& msg) {
-                state_            = BusyState::Idle;
-                hasCompared_      = false;
-                activeEnginePair_ = -1;
-                endProgress();
-                view_.setStatusText("Synchronization failed: " + msg);
-                updateCapabilities();
-                view_.showError("Synchronization Failed", msg);
-            });
+            [this, pair = vp[0]](SyncResult res) {
+                pairStates_[pair] = SyncReport::PairState::Finished;
+                endSync(res.aborted, std::nullopt);
+            },
+            [this](const std::string& code, const std::string& msg) { failSync(code, msg); });
         return;
     }
 
     // Select the original scans so item indices and direction choices stay paired.
-    syncPairStep(0, std::move(vp), SyncResult{});
+    syncPairStep(0, std::move(vp));
 }
 
-void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, SyncResult accum) {
-    if (abortRequested_ && stepIdx < validPairIndices.size()) accum.aborted = true;
-    if (stepIdx >= validPairIndices.size() || accum.aborted) {
-        finishSync(accum);
+void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, bool aborted) {
+    if (abortRequested_ && stepIdx < validPairIndices.size()) aborted = true;
+    if (stepIdx >= validPairIndices.size() || aborted) {
+        endSync(aborted, std::nullopt);
         return;
     }
     const size_t pairIdx = validPairIndices[stepIdx];
@@ -969,44 +961,34 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         if (it != multiPairOverrides_.end()) overrides[it->second].push_back(item.index);
     }
     if (!hasItems) {
-        syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
+        pairStates_[pairIdx] = SyncReport::PairState::Finished;
+        syncPairStep(stepIdx + 1, std::move(validPairIndices));
         return;
     }
     pairLabel_ = pairLabel(pairIdx, validPairIndices.size(), pairs_.size());
     lastProgressAt_ = std::chrono::steady_clock::now();
     lastActivity_ = "Starting synchronization";
     view_.setStatusText(pairLabel_ + "Starting synchronization...");
-    auto fail = [this](const std::string&, const std::string& msg) {
-        invalidateComparison();
-        state_ = BusyState::Idle;
-        endProgress();
-        view_.setStatusText("Synchronization failed: " + msg);
-        updateCapabilities();
-        view_.showError("Synchronization Failed", msg);
-    };
-    auto sync = [this, stepIdx, validPairIndices, accum, fail]() {
+    auto fail = [this](const std::string& code, const std::string& msg) { failSync(code, msg); };
+    auto sync = [this, stepIdx, validPairIndices, fail]() {
         if (abortRequested_) {
-            syncPairStep(stepIdx, validPairIndices, accum);
+            syncPairStep(stepIdx, validPairIndices);
             return;
         }
         if (pauseRequested_) {
             // The previous pair finished before the pause reached it
-            heldPair_ = [this, stepIdx, validPairIndices, accum]() { syncPairStep(stepIdx, validPairIndices, accum); };
+            heldPair_ = [this, stepIdx, validPairIndices]() { syncPairStep(stepIdx, validPairIndices); };
             paused_ = true;
             setHeld();
             publishProgress();
             return;
         }
+        const size_t pair = validPairIndices[stepIdx];
+        pairStates_[pair] = SyncReport::PairState::Interrupted;
         engine_.sync(!settings_.confirmBigDeletes,
-            [this, stepIdx, validPairIndices, accum](SyncResult r) mutable {
-                accum.transferred += r.transferred;
-                accum.skipped += r.skipped;
-                accum.notStarted += r.notStarted;
-                accum.aborted = r.aborted;
-                accum.exitCode = std::max(accum.exitCode, r.exitCode);
-                accum.failed.insert(accum.failed.end(), r.failed.begin(), r.failed.end());
-                accum.partial.insert(accum.partial.end(), r.partial.begin(), r.partial.end());
-                syncPairStep(stepIdx + 1, std::move(validPairIndices), std::move(accum));
+            [this, stepIdx, pair, validPairIndices](SyncResult res) mutable {
+                pairStates_[pair] = SyncReport::PairState::Finished;
+                syncPairStep(stepIdx + 1, std::move(validPairIndices), res.aborted);
             }, fail);
     };
     engine_.selectSession(static_cast<int>(pairIdx),
@@ -1032,23 +1014,31 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         }, fail);
 }
 
-void SyncPresenter::finishSync(const SyncResult& res) {
+void SyncPresenter::failSync(const std::string& code, const std::string& message) {
+    endSync(abortRequested_, explainError(ErrorStage::Sync, code, message));
+}
+
+void SyncPresenter::endSync(bool cancelled, std::optional<ErrorText> failure) {
     state_            = BusyState::Idle;
     engine_.closeProfile(nullptr, nullptr);
     hasCompared_      = false;
     activeEnginePair_ = -1;
     endProgress();
 
-    std::ostringstream oss;
-    const bool incomplete = !res.failed.empty() || !res.partial.empty() || res.notStarted > 0;
-    oss << (res.aborted ? "Sync cancelled" : incomplete ? "Sync incomplete" : "Sync complete")
-        << "   ·   " << res.transferred << " transferred   ·   " << res.skipped << " skipped";
-    if (!res.failed.empty()) oss << "   ·   " << res.failed.size() << " failed";
-    if (!res.partial.empty()) oss << "   ·   " << res.partial.size() << " partial";
-    if (res.notStarted) oss << "   ·   " << res.notStarted << " not started";
-    oss << "   ·   Compare again (F5) to check both sides.";
-    view_.setStatusText(oss.str());
+    auto report   = makeSyncReport(allItems_, pairs_, pairStates_, cancelled, std::move(failure));
+    report.config = activeConfig_;
+    if (report.failure) {
+        const int done = report.total(&SyncReport::Pair::completed) + report.total(&SyncReport::Pair::partial);
+        report.failure->effect = done == 0   ? "No change is known to have been completed."
+                                 : done == 1 ? "One change was completed before this and stays in place."
+                                             : std::to_string(done) +
+                                                 " changes were completed before this and stay in place.";
+    }
+    view_.setStatusText(report.title() + "   ·   " + report.summary() +
+                        "   ·   Compare again (F5) to check both sides.");
+    rebuildVisibleRows(); // Actions that were not done say so
     updateCapabilities();
+    view_.setSyncReport(report, report.needsAttention());
 }
 
 void SyncPresenter::pauseSync(bool pause) {
@@ -1958,6 +1948,7 @@ std::string SyncPresenter::statusTextFor(const ReconItem& item) {
     if (item.syncStatus == "ok") return "Done";
     if (item.syncStatus == "partial") return "Partial";
     if (item.syncStatus == "failed") return "Failed";
+    if (item.syncStatus == "not_done") return "Not done";
     if (item.kind == "problem") return "Error";
     if (item.isConflict) return item.forced ? "Excluded" : "Conflict";
     if (item.isDeletion) return "Delete";
@@ -2049,9 +2040,13 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
 
     std::ostringstream tip;
     tip << item.path << "\n" << compareReasonText(row.reason);
-    if (!item.problem.empty()) tip << "\nError: " << item.problem;
+    const auto explain = [&tip](const char* label, const std::string& message) {
+        const auto text = explainError(ErrorStage::Item, "", message);
+        tip << "\n" << label << ": " << text.title << "\n" << text.next << "\n" << text.detail;
+    };
+    if (!item.problem.empty()) explain("Error", item.problem);
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
-    if (!item.syncError.empty()) tip << "\nSync failed: " << item.syncError;
+    if (!item.syncError.empty()) explain("Sync failed", item.syncError);
     auto describeSide = [&](const char* side, const std::optional<ReplicaState>& rs) {
         if (!rs) return;
         tip << "\n" << side << ": " << rs->status;

@@ -24,6 +24,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,8 @@ public:
     void setCapabilities(const UiCapabilities& caps) override;
     velo::Window* progressWindow() const { return progressWindow_.window(); } // Null while closed
     void showError(const std::string& title, const std::string& message) override;
+    void showProblem(const ErrorText& problem) override;
+    void setSyncReport(const SyncReport& report, bool show) override;
     void showInfo(const std::string& title, const std::string& message) override;
     void showDiffDialog(const std::string& title, const std::string& diffText) override;
     void showSaveConfigDialog(const std::string& suggestedName, const std::string& suggestedLabel) override;
@@ -106,6 +109,7 @@ private:
     void updateReview();
     void showAllChanges();
     void requestSync();
+    void openReport();
     velo::Window& dialogParent(); // For messages: the progress window if open
 
     bool renderPathCell(const velo::ListView::CellDraw& draw, bool isLeft) const;
@@ -132,6 +136,7 @@ private:
     ViewFilterState filters_;
     ViewStats stats_;
     UiCapabilities caps_;
+    std::optional<SyncReport> report_; // Of the last sync
     ReviewRows rows_;
     std::vector<PairRowWidgets> pairWidgets_;
     std::vector<OverviewRow> overviewRows_;
@@ -188,6 +193,7 @@ private:
     velo::Label* lblStatus_        = nullptr;
     velo::ProgressBar* progressBar_ = nullptr;
     velo::Button* btnDetails_      = nullptr;
+    velo::Button* btnReport_       = nullptr;
 
     // Menu items
     velo::MenuItem* mnuNewCfg_     = nullptr;
@@ -207,6 +213,7 @@ private:
     velo::MenuItem* mnuIgnorePath_ = nullptr;
     velo::MenuItem* mnuSettings_   = nullptr;
     velo::MenuItem* mnuFilters_    = nullptr;
+    velo::MenuItem* mnuReport_     = nullptr;
     velo::MenuItem* mnuThemeSys_   = nullptr;
     velo::MenuItem* mnuThemeLight_ = nullptr;
     velo::MenuItem* mnuThemeDark_  = nullptr;

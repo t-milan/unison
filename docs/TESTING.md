@@ -39,7 +39,7 @@ Each pair of hashes should match. Check that the live engine test actually trans
 | Windows directory and drive queries | [win_read_tests.ml](../test/win_read_tests.ml) | Idle deadlines, cancellation, saturation, fallback and retry |
 | Remote compatibility | [resilience_tests.ml](../test/resilience_tests.ml) | Client and server greetings, rejection before RPC, production CLI over pipes |
 | Filesystem notifications | [fsmonitor_tests.ml](../test/fsmonitor_tests.ml) | Native watcher integration |
-| Desktop | [GUI tests](../gui/tests/) | JSON, presenter, progress tracker, headless SDL view and progress window, live engine client |
+| Desktop | [GUI tests](../gui/tests/) | JSON, presenter, progress tracker, error texts and sync report, headless SDL view, progress window and dialogs, live engine client |
 | Storage and performance | [Benchmarking](BENCHMARKING.md) | Workload setup, correctness checks, timing and raw measurements |
 
 ### Inherited self-tests
@@ -394,6 +394,19 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The [window tests](../gui/tests/SyncProgressWindow_test.cpp) run offscreen. Pass `--snapshots <existing folder>` to save pictures in light, dark, collapsed, paused and 150% layouts. They were checked by eye.
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
+
+### Completion report and errors
+
+Working tree based on `00dced4a`, engine SHA-256 prefix `30ad43c3`. All nine CTest targets passed, as did the forced Dune tests, including 507 unit checks and 372 IPC checks.
+
+- The [report tests](../gui/tests/SyncReport_test.cpp) use messages recorded from the engine on disposable folders: locks, missing and replaced folders, an unknown drive name, open files, edits after Compare on either side, a forbidden name and a damaged archive. The messages for a full disk, a lost drive and a collision were written from the source instead. The phrases are matched in the engine's English text. An unknown message gets a general explanation with its text below.
+- They also count outcomes over several pairs after a failure, a cancellation and an engine exit. The [presenter tests](../gui/tests/SyncPresenter_test.cpp) check that the report survives a comparison.
+- The [dialog tests](../gui/tests/ReportDialogs_test.cpp) run offscreen. Pass `--snapshots <existing folder>` to save pictures. They were checked by eye in light and dark.
+- The [IPC tests](../test/ipc_tests.ml) check the reasons given for unsupported profiles, and that a refused folder copy leaves no folder and succeeds on retry. A folder with other files copied before the failure is still installed, as before.
+- The real window, presenter and engine ran offscreen: a clean sync opened no dialog, an open file and an edited destination opened the report, and a missing folder was explained.
+- All 69 [Windows filesystem cases](../test/windows_filesystem_tests.ps1) passed without the optional switches, and the five local `-DriveTests` cases passed. Two comparisons in these scripts expected `is_deletion` even when false, which version 2 leaves out, and stopped the run early. They are fixed. To save time, run several `-Case` patterns at once, such as `'[a-m]*'`, `'n*'`, `'r*'`, `'se*'`, `'st*'` and `'sy*'`.
+- The bundled engine matches the Dune build, and the maintainer tried the bundled app on a real display.
+- Not checked: the dialogs at other scales or with a screen reader, a real full disk or unplugged drive in the window, and the loopback SMB cases.
 
 ### Blank default profile
 

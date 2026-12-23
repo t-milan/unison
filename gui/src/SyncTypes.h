@@ -282,6 +282,13 @@ struct SyncSettings {
     bool hasTimeFilter() const { return timeSpanKind != TimeSpanKind::None; }
 };
 
+// Why the desktop cannot open a profile, see ADR-0005
+struct ProfileProblem {
+    std::string reason;
+    int line = 0; // 0 for the whole file
+    std::string setting;
+};
+
 struct ProfileInfo {
     std::string name;
     std::string label;
@@ -290,6 +297,7 @@ struct ProfileInfo {
     std::vector<FolderPair> pairs;
     SyncSettings settings;
     bool guiCompatible = false;
+    std::vector<ProfileProblem> problems; // Empty from an older engine
 
     bool isBlankDefault() const {
         return guiCompatible && name == "default" && roots.empty() && pairs.empty();
@@ -346,7 +354,7 @@ struct ReconItem {
     std::optional<ReplicaState> root2;
 
     // Runtime sync outcome for display after/during sync
-    std::string syncStatus; // "", "ok", "partial", "failed"
+    std::string syncStatus; // "", "ok", "partial", "failed", or "not_done" once the sync is over
     std::string syncError;
 };
 
