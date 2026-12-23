@@ -328,6 +328,17 @@ let shouldIgnore p =
   let p = Path.toString p in
   (Pred.test ignorePred p) && not (Pred.test ignorenotPred p)
 
+(* A scan does not enter an ignored folder, so everything below is ignored
+   too, even a path that matches [ignorenot]. *)
+let inIgnoredFolder p =
+  let rec loop parent = function
+    | [] -> false
+    | nm :: rest ->
+        let p = Path.child parent nm in
+        shouldIgnore p || loop p rest
+  in
+  loop Path.empty (Path.toNames p)
+
 let addRegexpToIgnore re =
   let oldRE = Pred.extern ignorePred in
   let newRE = re::oldRE in

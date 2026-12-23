@@ -1701,6 +1701,24 @@ let openEachFile =
       shares, links and file systems without this listing always open each \
       file.")
 
+let matchByTime =
+  Prefs.createBool "matchbytime" false
+    ~category:(`Advanced `Syncprocess)
+    ~local:true
+    "compare new files by time and size where possible"
+    "Normally Unison reads every file it has no record of, so the first \
+     comparison of two large folders can take hours. When this preference is \
+     set to {\\tt true}, a file that is new in both replicas, with the same \
+     name, size and modification time, counts as equal without being read. \
+     A new file whose name does not exist in the other replica is not read \
+     either until it is copied, so {\\tt moves-experimental} cannot recognize \
+     it as a renamed file. All other new files are still read. \
+     If two files taken as equal do differ, Unison \
+     does not notice until one of them changes, and then replaces the other. \
+     Run once with {\\tt fastcheck = false} to read all files and find such \
+     differences. This applies to two local replicas and has no effect when \
+     {\\tt fastcheck} is {\\tt false}."
+
 let parallelHash =
   Prefs.createBoolWithDefault "parallelhash" ~local:true
     ~category:(`Advanced `Syncprocess)
@@ -1749,7 +1767,14 @@ type scanInfo =
       (* Take file details from directory listings where Windows offers
          them. Only for a scan before review: an entry can lag behind the
          file, so checks just before changing files must query it. *)
-      listingStats : bool }
+      listingStats : bool;
+      (* The other replica, if new files may be compared by time and size *)
+      peer : peer }
+
+and peer =
+  | NoPeer
+  | Peer of Fspath.t
+  | PeerLacksFolder (* It has nothing at or below the current folder *)
 
 (** Status display **)
 
@@ -2083,6 +2108,78 @@ let getChildrenWithStats useListing fspath path =
     (fun (name, st) -> Option.iter (Hashtbl.replace stats name) st) entries;
   (groupChildren (List.map fst entries), Hashtbl.find_opt stats)
 
+(* What the other replica has in the folder being scanned. That folder is
+   listed at most once, and only if needed. *)
+type peerFolder =
+  { (* A regular file with exactly this name, time and size *)
+    has : Name.t -> float -> Uutil.Filesize.t -> bool;
+    (* Certain that no entry has this name in any spelling *)
+    lacks : Name.t -> bool }
+
+let peerFolder scanInfo path =
+  match scanInfo.peer with
+  | NoPeer -> { has = (fun _ _ _ -> false); lacks = fun _ -> false }
+  | PeerLacksFolder -> { has = (fun _ _ _ -> false); lacks = fun _ -> true }
+  | Peer root ->
+      let folder = Fspath.concat root path in
+      let failed = function
+        | Unix.Unix_error _ | Util.Transient _ -> true
+        | _ -> false in
+      let listing = lazy (
+        try Fs.directory_stats folder with e when failed e -> None) in
+      let stats = lazy (
+        if not scanInfo.listingStats then None else
+        Option.map (fun l ->
+          let t = Hashtbl.create (List.length l) in
+          List.iter (fun (name, st) -> Option.iter (Hashtbl.replace t name) st) l;
+          t) (Lazy.force listing)) in
+      let stats nm =
+        match Lazy.force stats with
+        | Some t -> Hashtbl.find_opt t (Name.toString nm)
+        | None ->
+            try Some (Fs.lstat (Fspath.concat root (Path.child path nm)))
+            with e when failed e -> None
+      in
+      let readNames () =
+        let dir = Fs.opendir folder in
+        Fun.protect ~finally:dir.Fs.closedir (fun () ->
+          let rec loop l =
+            match dir.Fs.readdir () with
+            | name -> loop (name :: l)
+            | exception End_of_file -> l in
+          loop []) in
+      (* [None] if the folder could not be listed *)
+      let names = lazy (
+        try
+          let l = match Lazy.force listing with
+            | Some l -> List.map fst l
+            | None -> readNames () in
+          Some (List.fold_left (fun m name ->
+            NameMap.add (Name.fromString name) () m) NameMap.empty l)
+        with e when failed e -> None) in
+      { has = (fun nm time length ->
+          match stats nm with
+          | Some st ->
+              st.Unix.LargeFile.st_kind = Unix.S_REG &&
+              Uutil.Filesize.ofInt64 st.st_size = length &&
+              Props.sameOrShiftedTimes st.st_mtime time
+          | None -> false);
+        lacks = fun nm ->
+          match Lazy.force names with
+          | Some m -> not (NameMap.mem nm m)
+          | None -> false }
+
+(* The key for [Fpcache.fingerprint] if a new file need not be read. Equal
+   files share a key, without the path because its spelling can differ. The
+   key of a file that is missing from the other replica names its own replica,
+   so it never equals a file that appears there during the scan. *)
+let unreadKey peer scanInfo path nm time length =
+  if peer.has nm time length then
+    (if Fpcache.excelFile path then None else Some Path.empty)
+  else if peer.lacks nm then
+    Some (Path.fromString (scanInfo.archHash ^ "/" ^ Path.toString path))
+  else None
+
 let readSyncLink fspath path =
   let link = Os.readLink fspath path in
   if Prefs.read Globals.allHostsAreRunningWindows then link
@@ -2150,6 +2247,7 @@ let rec buildUpdateChildren
   end else
   let (children, childStats) =
     getChildrenWithStats scanInfo.listingStats fspath path in
+  let peer = peerFolder scanInfo path in
   let curChildren = ref children in
   let emptied = not (NameMap.is_empty archChi) && !curChildren = [] in
   let hasIgnoredChildren = ref false in
@@ -2182,9 +2280,16 @@ let rec buildUpdateChildren
             archive
           end else begin
             let stats = childStats nm in
+            let unread = unreadKey peer scanInfo path' nm in
+            let scanInfo' =
+              match scanInfo.peer, stats with
+              | Peer _, Some {Unix.LargeFile.st_kind = Unix.S_REG; _} -> scanInfo
+              | Peer _, _ when archive = NoArchive && peer.lacks nm ->
+                  {scanInfo with peer = PeerLacksFolder}
+              | _ -> scanInfo in
             let visit read =
               let (arch,uiChild) =
-                buildUpdateRecWithStats ?read stats archive fspath path' scanInfo in
+                buildUpdateRecWithStats ?read ~unread stats archive fspath path' scanInfo' in
               if uiChild <> NoUpdates then updates := (nm, uiChild) :: !updates;
               match arch with None -> archive | Some arch -> arch
             in
@@ -2193,7 +2298,8 @@ let rec buildUpdateChildren
               when st.Unix.LargeFile.st_kind = Unix.S_REG &&
                    st.st_size <= 1048576L &&
                    st.st_mtime < Unix.gettimeofday () -. 2. &&
-                   not (Path.followLink path') && Fpcache.canPrefetch path' ->
+                   not (Path.followLink path') && Fpcache.canPrefetch path' &&
+                   unread st.st_mtime (Uutil.Filesize.ofInt64 st.st_size) = None ->
                 if Queue.length pending >= 16 then finishOne ();
                 let read = Fingerprint.submit pool ~length:st.st_size fspath path' in
                 Queue.add (fun () -> let a = visit (Some read) in assert (a = NoArchive)) pending;
@@ -2248,7 +2354,7 @@ let rec buildUpdateChildren
 and buildUpdateRec archive currfspath path scanInfo =
   buildUpdateRecWithStats None archive currfspath path scanInfo
 
-and buildUpdateRecWithStats ?read stats archive currfspath path scanInfo =
+and buildUpdateRecWithStats ?read ?(unread = fun _ _ -> None) stats archive currfspath path scanInfo =
   try
     let data = Option.map (fun await -> await ()) read in
     debug (fun() ->
@@ -2284,8 +2390,12 @@ and buildUpdateRecWithStats ?read stats archive currfspath path scanInfo =
           let observed = Option.bind data snd in
           let fp = Option.map (fun (digest, _) ->
               Os.fullfingerprint_of_data digest currfspath path info.typ) data in
+          (* A digest already read means that the file had to be read. *)
+          let unread =
+            if archive <> NoArchive || data <> None then None else
+            unread (Props.time info.desc) (Props.length info.desc) in
           let (desc, fp, stamp, ress) =
-            Fpcache.fingerprint ~newfile:true ?observed
+            Fpcache.fingerprint ~newfile:true ?unread ?observed
               scanInfo.fastCheck currfspath path info fp in
           Xferhint.insertEntry currfspath path fp;
           Updates (File (desc, ContentsUpdated (fp, stamp, ress)),
@@ -2791,7 +2901,13 @@ let t1 = Unix.gettimeofday () in
       dirFastCheck = useFastChecking () && Sys.unix;
       dirStamp; rescanProps; archHash = archiveHash fspath;
       showStatus = not !Trace.runningasserver;
-      listingStats = not (Prefs.read openEachFile) }
+      listingStats = not (Prefs.read openEachFile);
+      peer =
+        if not (Prefs.read matchByTime && useFastChecking ()) ||
+           !Trace.runningasserver then NoPeer else
+        match Globals.rootsList () with
+        | [Local, a; Local, b] -> Peer (if a = fspath then b else a)
+        | _ -> NoPeer }
   in
   let (cacheFilename, _) = archiveName fspath FPCache in
   let cacheFile = Util.fileInUnisonDir cacheFilename in
@@ -3448,6 +3564,13 @@ let rec explainUpdate path ui =
         reportUpdate (fastCheckMiss path desc ress oldDesc oldRess)
           (Format.sprintf "The contents of file %s have been modified\n"
              (Path.toString path))
+      (* The reviewed contents were never read. What was seen must hold. *)
+      else if Props.length desc <> Props.length oldDesc ||
+              not (Props.closeTimes (Props.time desc) (Props.time oldDesc)) ||
+              not (Props.similar desc oldDesc) then
+        reportUpdate false
+          (Format.sprintf "The file %s has been modified\n"
+             (Path.toString path))
   | Updates (File (_, ContentsUpdated _), _) ->
       reportUpdate false
         (Format.sprintf "The file %s has been created\n"
@@ -3491,7 +3614,7 @@ let checkNoUpdates ?(fastCheck=false) fspath pathInArchive ui =
     { fastCheck; dirFastCheck = false; hashPool = None;
       dirStamp = Props.changedDirStamp; rescanProps = true;
       archHash = "" (* Not used *); showStatus = false;
-      listingStats = false } in
+      listingStats = false; peer = NoPeer } in
   let (_, uiNew) = buildUpdateRec archive fspath localPath scanInfo in
   markPossiblyUpdatedRec fspath pathInArchive uiNew;
   explainUpdate pathInArchive uiNew;

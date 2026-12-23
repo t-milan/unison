@@ -433,6 +433,9 @@ let parse_extra_profile_metadata name =
   let sync_times = ref true in
   let ignore_archives = ref false in
   let open_each_file = ref false in
+  let fast_check = ref true in
+  let match_by_time = ref false in
+  let time_shift = ref "" in
   let parallel_hash = ref "default" in
   let sync_mode = ref "two_way" in
   let min_size_val = ref 0L in
@@ -555,6 +558,12 @@ let parse_extra_profile_metadata name =
                     | "times" -> boolean sync_times
                     | "ignorearchives" -> boolean ignore_archives
                     | "openeachfile" -> boolean open_each_file
+                    | "fastcheck" when String.lowercase_ascii v = "default" -> fast_check := true
+                    | "fastcheck" -> boolean fast_check
+                    | "matchbytime" -> boolean match_by_time
+                    | "timeshift" ->
+                        if Props.parseTimeShifts v = None then problem ~setting:k "value"
+                        else time_shift := v
                     | "parallelhash" -> (
                         match String.lowercase_ascii v with
                         | ("default" | "true" | "false") as m -> parallel_hash := m
@@ -580,6 +589,9 @@ let parse_extra_profile_metadata name =
     !sync_times,
     !ignore_archives,
     !open_each_file,
+    (if not !fast_check then "content"
+     else if !match_by_time then "time_size" else "automatic"),
+    !time_shift,
     !parallel_hash,
     !sync_mode,
     !min_size_val,
@@ -599,6 +611,8 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
         sync_times,
         ignore_archives,
         open_each_file,
+        compare_by,
+        time_shift,
         parallel_hash,
         sync_mode,
         min_size_val,
@@ -644,6 +658,8 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("open_each_file", Json.bool open_each_file);
+      ("compare_by", Json.string compare_by);
+      ("time_shift", Json.string time_shift);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
@@ -1095,6 +1111,16 @@ let handle_save_profile params =
   let sync_times = opt_bool params "sync_times" true in
   let ignore_archives = opt_bool params "ignore_archives" false in
   let open_each_file = opt_bool params "open_each_file" false in
+  let compare_by =
+    match opt_string params "compare_by" with
+    | Some (("automatic" | "time_size" | "content") as m) -> m
+    | None -> "automatic"
+    | Some m -> rpc_err "invalid_params" ("Unknown comparison method: " ^ m)
+  in
+  let time_shift =
+    String.trim (Option.value ~default:"" (opt_string params "time_shift")) in
+  if contains_newline time_shift || Props.parseTimeShifts time_shift = None then
+    rpc_err "invalid_params" ("Invalid time shift: " ^ time_shift);
   let parallel_hash =
     match opt_string params "parallel_hash" with
     | Some (("default" | "true" | "false") as m) -> m
@@ -1164,6 +1190,9 @@ let handle_save_profile params =
       Printf.fprintf ch "times = %b\n" sync_times;
       if ignore_archives then output_string ch "ignorearchives = true\n";
       if open_each_file then output_string ch "openeachfile = true\n";
+      if compare_by = "content" then output_string ch "fastcheck = false\n";
+      if compare_by = "time_size" then output_string ch "matchbytime = true\n";
+      if time_shift <> "" then Printf.fprintf ch "timeshift = %s\n" time_shift;
       if parallel_hash <> "default" then Printf.fprintf ch "parallelhash = %s\n" parallel_hash);
   let pairs_json =
     List.map
@@ -1187,6 +1216,8 @@ let handle_save_profile params =
       ("sync_times", Json.bool sync_times);
       ("ignore_archives", Json.bool ignore_archives);
       ("open_each_file", Json.bool open_each_file);
+      ("compare_by", Json.string compare_by);
+      ("time_shift", Json.string time_shift);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
@@ -1638,7 +1669,7 @@ let handle_ignore params =
         let remaining =
           List.filter_map
             (fun ri ->
-              if Globals.shouldIgnore ri.path1 then None
+              if Globals.inIgnoredFolder ri.path1 then None
               else Some (prune_ignored_ri ri))
             (Array.to_list s.items)
         in

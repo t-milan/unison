@@ -88,6 +88,10 @@ val confirmBigDeletes : bool Prefs.t
 
 (* Predicates on paths *)
 val shouldIgnore : 'a Path.path -> bool
+
+(* Tells whether this path or any folder above it is ignored. Use this for
+   items found before a pattern was added. *)
+val inIgnoredFolder : Path.t -> bool
 val shouldMerge : 'a Path.path -> bool
 val ignorePred : Pred.t
 val ignorenotPred : Pred.t

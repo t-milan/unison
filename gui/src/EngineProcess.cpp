@@ -63,6 +63,8 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("sync_times")) info.settings.syncTimes = b->asBool(true);
     if (auto* b = v.get("ignore_archives")) info.settings.ignoreArchives = b->asBool(false);
     if (auto* b = v.get("open_each_file")) info.settings.openEachFile = b->asBool(false);
+    if (auto* c = v.get("compare_by")) info.settings.compareBy = compareByFromString(c->asString());
+    if (auto* t = v.get("time_shift")) info.settings.timeShift = t->asString();
     if (auto* p = v.get("parallel_hash")) info.settings.parallelReads = parallelReadsFromString(p->asString());
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
     if (auto* x = v.get("min_size_value")) info.settings.minSizeValue = x->asInt64(0);
@@ -821,6 +823,8 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(P
     params["sync_times"]          = profile.settings.syncTimes;
     params["ignore_archives"]     = profile.settings.ignoreArchives;
     params["open_each_file"]      = profile.settings.openEachFile;
+    params["compare_by"]          = compareByToString(profile.settings.compareBy);
+    params["time_shift"]          = profile.settings.timeShift;
     params["parallel_hash"]       = parallelReadsToString(profile.settings.parallelReads);
     params["sync_mode"]           = syncModeToString(profile.settings.syncMode);
     params["min_size_value"]      = profile.settings.minSizeValue;

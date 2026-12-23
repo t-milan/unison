@@ -13,6 +13,11 @@ namespace {
 constexpr double kMiB          = 1024.0 * 1024.0;
 constexpr double kSpeedWindow  = 1.5; // Seconds a speed is averaged over
 constexpr double kFirstEstimate = 3;
+// What an item costs besides its bytes: a usual value, how many squared items
+// per sample it counts for, and the least it can be
+constexpr double kItemSeconds    = 0.01;
+constexpr double kItemPrior      = 400;
+constexpr double kMinItemSeconds = 0.001;
 constexpr double kSmallFile    = 1 * kMiB;
 constexpr double kLargeFile    = 20 * kMiB;
 
@@ -118,27 +123,21 @@ std::optional<std::array<double, 2>> SyncProgressTracker::remaining(double now) 
     if (time < kFirstEstimate || (last.bytes == 0 && last.items == 0)) return std::nullopt;
     if (last.bytes == 0 && counts_.bytesTotal > 0) return std::nullopt; // Nothing copied yet
 
-    // Neither bytes nor items take negative time
-    double a = 0, b = 0; // Seconds per MiB and per item
-    const double det = sbb_ * sii_ - sbi_ * sbi_;
-    if (det > 1e-3 * sbb_ * sii_) {
-        a = (stb_ * sii_ - sti_ * sbi_) / det;
-        b = (sti_ * sbb_ - stb_ * sbi_) / det;
+    // A few large files say nothing about what an item costs by itself. Start
+    // from a typical figure, which many small files soon outweigh.
+    const double sii = sii_ + kItemPrior, sti = sti_ + kItemPrior * kItemSeconds;
+    double a = 0, b = sti / sii; // Seconds per MiB and per item
+    if (sbb_ > 0) {
+        const double det = sbb_ * sii - sbi_ * sbi_; // Positive because of the prior
+        a = (stb_ * sii - sti * sbi_) / det;
+        b = (sti * sbb_ - stb_ * sbi_) / det;
         if (a <= 0) {
             a = 0;
-            b = sti_ / sii_;
-        } else if (b <= 0) {
-            b = 0;
-            a = stb_ / sbb_;
+            b = sti / sii;
+        } else if (b < kMinItemSeconds) {
+            b = kMinItemSeconds;
+            a = std::max(stb_ - b * sbi_, 0.0) / sbb_;
         }
-    } else if (sbb_ > 0 && sii_ > 0) {
-        // Always the same mix, so there is no telling them apart: half each
-        a = time / 2 / (last.bytes / kMiB);
-        b = time / 2 / static_cast<double>(last.items);
-    } else if (sbb_ > 0) {
-        a = stb_ / sbb_; // No item finished yet
-    } else if (sii_ > 0) {
-        b = sti_ / sii_;
     }
     const auto cost = [&](double bytes, double items) { return a * bytes / kMiB + b * items; };
     // Squares favor the busy moments: scale to the time it really took
@@ -153,14 +152,17 @@ std::optional<std::array<double, 2>> SyncProgressTracker::remaining(double now) 
     const double span = time - from.time;
     const double worth = scale * cost(static_cast<double>(last.bytes - from.bytes),
                                       static_cast<double>(last.items - from.items));
-    const double pace  = std::clamp(span / std::max(worth, 1e-6), 0.25, 4.0);
+    // Checking a large file moves no counts, which doesn't make the rest slower
+    const double pace = operation_ == SyncOperation::Checking
+                            ? 1.0
+                            : std::clamp(span / std::max(worth, 1e-6), 0.25, 4.0);
     // Little to go by at first
     const double doubt = 0.05 + 0.35 * std::exp(-time / 30);
-    // Large files say nothing about the small ones still to come: allow 5 ms each
-    const double unseen =
-        b > 0 ? 0 : 0.005 * static_cast<double>(std::max<int64_t>(counts_.itemsTotal - last.items, 0));
-    return std::array<double, 2>{left * std::min(pace, 1.0) * (1 - doubt),
-                                 left * std::max(pace, 1.0) * (1 + doubt) + unseen};
+    // The less the items so far say about the rest, the wider the range
+    const double guessed = kItemPrior / sii * scale * b *
+                           static_cast<double>(std::max<int64_t>(counts_.itemsTotal - last.items, 0));
+    return std::array<double, 2>{(left - 0.5 * guessed) * std::min(pace, 1.0) * (1 - doubt),
+                                 (left + guessed) * std::max(pace, 1.0) * (1 + doubt)};
 }
 
 void SyncProgressTracker::fill(double now, SyncProgressState& state) {
@@ -214,6 +216,11 @@ void SyncProgressTracker::fill(double now, SyncProgressState& state) {
     if (isHeld() || done) return;
     const double quiet = time - lastProgress_;
     if (quiet >= kStalledAfter) {
+        // Checking a large file reads it again without any count going up
+        if (operation_ == SyncOperation::Checking) {
+            state.note = "Large files take longer";
+            return;
+        }
         state.slow = true;
         state.note = "Stalled for " + std::to_string(static_cast<int>(quiet)) + " s, drive may be busy";
     } else if (transfersFiles(operation_) && span >= 4) {

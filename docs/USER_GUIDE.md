@@ -49,6 +49,22 @@ The window covers all folder pairs together. You can keep scrolling through the 
 
 Update can overwrite files even when it preserves destination-only files. Check the direction after swapping sides. Avoid overlapping pairs that could modify each other's inputs.
 
+## Choose how files are compared
+
+Open **Comparison** with **F6**.
+
+| Method | What is read | Use it for |
+|---|---|---|
+| **Automatic** | New files, and files whose time or size changed since the last sync | Almost everything |
+| **Time and size** | As Automatic, except new files that have the same name, time and size on both sides, or that only one side has | A first comparison of large folders that are already copies |
+| **File content** | Every file, every time | An occasional full check, for example for damaged files |
+
+Automatic is slow only the first time, because nothing is known about the files yet. **Time and size** avoids that by trusting files that look the same. It also leaves files that only one side has unread until Sync copies them. Listing the folders of a large hard drive can still take minutes. If two of them do differ, Compare doesn't show it. When one of them changes later, Sync replaces the other. If you change only the time of a file that was never read, Sync copies it again. To check trusted files, run **File content** once. Files that differ then appear as conflicts, and the rest are remembered as checked. Excel `.xls` files are always read, because Excel can change them without changing the time. With every method, Sync refuses to replace a file edited after Compare. For an unread file it can only notice this if the time, size or attributes changed.
+
+There is no comparison by size alone, because edits often keep the size. If a copy has lost its original times, use Automatic and turn off **Synchronize file modification times** so that only the contents count.
+
+**Ignore time shift** helps if every file seems to differ by a whole number of hours, for example on a FAT32 USB drive after a daylight saving change. Enter hours, or hours and minutes, such as `1` or `1, 4:30`. Times that differ by exactly that much, in either direction, count as equal and are left alone. Files with different sizes still differ. A file whose size stayed the same and whose time moved by exactly that amount is not read again, except with **File content**.
+
 ## Review changes
 
 - Read the plan under each destination. **To right** means the right folder will change. Check new items, replacements, metadata changes and deletions before you start. Byte totals are estimates for directional transfers and exclude merges. One action can affect an entire folder, including every file listed beneath it. Pair numbers identify which folders a row belongs to.

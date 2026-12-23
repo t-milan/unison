@@ -472,7 +472,55 @@ module Time : sig
   val replace : t -> float -> t
   val utimesArgs : t -> (float * float) option
   val check : Fspath.t -> Path.local -> Unix.LargeFile.stats -> t -> unit
+  val shift : string Prefs.t
+  val parseShifts : string -> int64 list option
+  val close : float -> float -> bool
+  val sameOrShifted : float -> float -> bool
 end = struct
+
+let shift =
+  Prefs.createString "timeshift" ""
+    ~category:(`Advanced `Sync)
+    ~local:true
+    "ignore modification times that differ by exactly this much"
+    "A comma-separated list of hours or hours and minutes, for example \
+     {\\tt 1, 4:30}. Two modification times that differ by one of these \
+     amounts, in either direction, count as the same. This happens to whole \
+     folders after a daylight saving change on FAT drives, or when a camera \
+     or another program stored local time. Unison leaves such times as they \
+     are. The size and, where Unison reads it, the content must still match."
+
+(* Seconds, or [None] if any entry is not between 0:01 and 24:00. *)
+let parseShifts s =
+  let digits s = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s in
+  let entry e =
+    let seconds h m =
+      if String.length h > 2 || not (digits h && digits m) then None else
+      let h = int_of_string h and m = int_of_string m in
+      let total = h * 60 + m in
+      if m > 59 || total = 0 || total > 1440 then None
+      else Some (Int64.of_int (total * 60))
+    in
+    match String.split_on_char ':' (String.trim e) with
+    | [h] -> seconds h "0"
+    | [h; m] when String.length m = 2 -> seconds h m
+    | _ -> None
+  in
+  if String.trim s = "" then Some [] else
+  let entries = List.map entry (String.split_on_char ',' s) in
+  if List.mem None entries then None else Some (List.filter_map Fun.id entries)
+
+let shifts =
+  let last = ref ("", []) in
+  fun () ->
+    let s = Prefs.read shift in
+    if s != fst !last then
+      last := (s, match parseShifts s with
+                  | Some l -> l
+                  | None -> raise (Util.Fatal (Printf.sprintf
+                      "Invalid time shift '%s'. Use hours or hours and \
+                       minutes up to 24:00, such as '1' or '1, 4:30'." s)));
+    snd !last
 
 let sync =
   Prefs.createBool "times" false
@@ -515,13 +563,24 @@ let hash t h =
    Ignoring one-second changes also makes Unison more robust when
    dealing with systems with sub-second granularity (we have no control
    on how this is may be rounded). *)
+let secondsApart v v' = Int64.sub (Int64.of_float v) (Int64.of_float v')
+
+let close v v' = List.mem (secondsApart v v') possible_deltas
+
+let sameOrShifted v v' =
+  close v v' ||
+  match shifts () with
+  | [] -> false
+  | l ->
+      let d = Int64.abs (secondsApart v v') in
+      List.exists (fun s -> Int64.abs (Int64.sub d s) <= 1L) l
+
 let similar t t' =
   not (Prefs.read sync)
     ||
   match t, t' with
     Synced v, Synced v'      ->
-      List.mem (Int64.sub (Int64.of_float v)  (Int64.of_float v'))
-        possible_deltas
+      sameOrShifted v v'
   | NotSynced _, NotSynced _ ->
       true
   | _                        ->
@@ -609,7 +668,7 @@ let check fspath path stats t =
       ()
   | Synced v ->
       let t' = Synced (stats.Unix.LargeFile.st_mtime) in
-      if not (similar t t') then
+      if not (close v stats.Unix.LargeFile.st_mtime) then
         raise
           (Util.Transient
              (Format.sprintf
@@ -1537,7 +1596,14 @@ let syncModtimes = Time.sync
 let permMask = Perm.permMask
 let dontChmod = Perm.dontChmod
 
-let validatePrefs = Perm.validatePrefs
+let timeShift = Time.shift
+let parseTimeShifts = Time.parseShifts
+let closeTimes = Time.close
+let sameOrShiftedTimes = Time.sameOrShifted
+
+let validatePrefs () =
+  Perm.validatePrefs ();
+  ignore (Time.sameOrShifted 0. 10.)
 
 let loadExtData fspath path p =
   let abspath = Fspath.concat fspath path in

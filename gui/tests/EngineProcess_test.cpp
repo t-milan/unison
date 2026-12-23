@@ -147,6 +147,8 @@ int main(int argc, char* argv[]) {
     serial.name = "serial";
     serial.pairs = {{root1.string(), root2.string()}};
     serial.settings.parallelReads = unison::ParallelReads::Off;
+    serial.settings.compareBy     = unison::CompareBy::TimeSize;
+    serial.settings.timeShift     = "1, 4:30";
     bool saved = false;
     engine.saveProfile(serial, [&](unison::ProfileInfo info) {
         saved = info.settings.parallelReads == unison::ParallelReads::Off;
@@ -157,9 +159,10 @@ int main(int argc, char* argv[]) {
     engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
         for (const auto& p : profiles)
             if (p.name == "serial")
-                loaded = p.guiCompatible && p.settings.parallelReads == unison::ParallelReads::Off;
+                loaded = p.guiCompatible && p.settings.parallelReads == unison::ParallelReads::Off &&
+                         p.settings.compareBy == unison::CompareBy::TimeSize && p.settings.timeShift == "1, 4:30";
     }, nullptr);
-    check("disabled parallel reads reload", ui.waitUntil([&] { return loaded; }));
+    check("disabled parallel reads, comparison method and time shift reload", ui.waitUntil([&] { return loaded; }));
 
     // Open ad-hoc roots
     bool opened = false;

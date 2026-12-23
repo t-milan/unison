@@ -403,6 +403,147 @@ let test_refused_folder c tmp =
      read_text (Filename.concat right file) = "changed after Compare");
   ignore (ok "close_profile" [])
 
+let test_compare_methods c tmp =
+  let ok method_name args =
+    call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("compare method " ^ method_name) in
+  let count = ref 0 in
+  (* A fresh pair without history for each case *)
+  let pair () =
+    incr count;
+    let dir side =
+      let path = Filename.concat tmp (Printf.sprintf "method%d_%s" !count side) in
+      Unix.mkdir path 0o700; path in
+    let left = dir "left" in (left, dir "right") in
+  let put ?(time = 1_600_000_000.) root name text =
+    let path = Filename.concat root name in
+    write_text path text; Unix.utimes path time time in
+  let scan ?(prefs = []) (left, right) =
+    ignore (ok "open_profile"
+      ["root1", Json.string left; "root2", Json.string right;
+       "prefs", Json.Array (List.map Json.string ("times = true" :: prefs))]);
+    match Json.member "items" (ok "scan" []) with Some (Json.Array l) -> l | _ -> [] in
+  let failures result =
+    match Json.member "failed" result with Some (Json.Array l) -> List.length l | _ -> -1 in
+  let quick = ["matchbytime = true"] and full = ["fastcheck = false"] in
+
+  let (left, right) as roots = pair () in
+  List.iter (fun r -> Unix.mkdir (Filename.concat r "sub") 0o700) [left; right];
+  put left "same" "one"; put right "same" "one";
+  put left "sub/hidden" "abc"; put right "sub/hidden" "xyz";
+  put left "size" "1"; put right "size" "22";
+  put left "time" "p"; put right "time" "q" ~time:1_600_000_100.;
+  put left "sheet.xls" "abc"; put right "sheet.xls" "xyz";
+  put left "alone" "left only";
+  let paths items = List.sort compare (List.filter_map (fun i ->
+    match Json.member "path" i with Some (Json.String s) -> Some s | _ -> None) items) in
+  check "time and size reads only files that can differ"
+    (paths (scan ~prefs:quick roots) = ["alone"; "sheet.xls"; "size"; "time"]);
+  check "automatic keeps files matched by time and size"
+    (not (List.mem "sub/hidden" (paths (scan roots))));
+  check "file content finds a difference that time and size hid"
+    (List.mem "sub/hidden" (paths (scan ~prefs:(full @ quick) roots))
+     && not (List.mem "same" (paths (scan ~prefs:full roots))));
+
+  (* The contents of a matched file are unknown, but later edits are not. *)
+  let (left, right) as roots = pair () in
+  List.iter (fun name -> put left name "one"; put right name "one")
+    ["edit"; "stale"; "touched"; "remove"];
+  check "matched files need no action" (scan ~prefs:quick roots = []);
+  List.iter (fun name -> put left name "two" ~time:1_600_000_200.) ["edit"; "stale"];
+  put left "touched" "one" ~time:1_600_000_200.;
+  Sys.remove (Filename.concat left "remove");
+  check "changes after a match are found" (List.length (scan ~prefs:quick roots) = 4);
+  put right "stale" "new" ~time:1_600_000_300.;
+  put right "remove" "new" ~time:1_600_000_300.;
+  check "edits after Compare are kept" (failures (ok "sync" []) = 2);
+  check "only unedited files were replaced"
+    (read_text (Filename.concat right "edit") = "two"
+     && read_text (Filename.concat right "stale") = "new"
+     && read_text (Filename.concat right "remove") = "new");
+  check "edits on both sides become conflicts" (List.length (scan ~prefs:quick roots) = 2);
+
+  (* Compare does not read what only one side has. Changing the contents but
+     not the time or size afterwards shows that: Sync would refuse if Compare
+     had read the file, and otherwise copies what is there now. *)
+  let (left, right) as roots = pair () in
+  List.iter (fun d -> Unix.mkdir (Filename.concat left d) 0o700) ["new"; "new/deep"];
+  let alone = ["top"; "new/a"; "new/deep/b"] in
+  List.iter (fun name -> put left name "one") alone;
+  put left "late" "one"; put right "back" "one";
+  check "files on one side are found" (paths (scan ~prefs:quick roots) = ["back"; "late"; "new"; "top"]);
+  List.iter (fun name -> put left name "two") alone;
+  put left "late" "changed" ~time:1_600_000_200.;
+  check "a file edited after Compare is not copied" (failures (ok "sync" []) = 1);
+  check "files on one side are copied without reading them first"
+    (List.for_all (fun name -> read_text (Filename.concat right name) = "two") alone
+     && read_text (Filename.concat left "back") = "one"
+     && not (Sys.file_exists (Filename.concat right "late")));
+  check "copied files are up to date" (paths (scan ~prefs:quick roots) = ["late"]);
+  put right "new/deep/b" "edited" ~time:1_600_000_300.;
+  Sys.remove (Filename.concat left "top");
+  check "changes after such a copy are found"
+    (paths (scan ~prefs:quick roots) = ["late"; "new/deep/b"; "top"]);
+  check "and synchronized" (failures (ok "sync" []) = 0
+    && read_text (Filename.concat left "new/deep/b") = "edited"
+    && not (Sys.file_exists (Filename.concat right "top")));
+
+  (* A folder on both sides is reviewed as separate items below it. *)
+  let (left, right) as roots = pair () in
+  List.iter (fun d -> Unix.mkdir (Filename.concat left d) 0o700) ["both"; "both/new"; "both2"];
+  List.iter (fun d -> Unix.mkdir (Filename.concat right d) 0o700) ["both"; "both2"];
+  List.iter (fun name -> put left name "one") ["both/a"; "both/new/b"; "both2/c"];
+  put right "both/gone" "one";
+  check "a shared folder is reviewed by its contents"
+    (paths (scan roots) = ["both/a"; "both/gone"; "both/new"; "both2/c"]);
+  let excluded = ok "ignore" ["path", Json.string "both"; "mode", Json.string "path"] in
+  check "excluding a folder removes everything below it"
+    (match Json.member "items" excluded with
+     | Some (Json.Array l) -> paths l = ["both2/c"] | _ -> false);
+  check "an excluded folder is not synchronized"
+    (failures (ok "sync" []) = 0
+     && Sys.file_exists (Filename.concat right "both2/c")
+     && not (Sys.file_exists (Filename.concat right "both/a"))
+     && not (Sys.file_exists (Filename.concat right "both/new"))
+     && not (Sys.file_exists (Filename.concat left "both/gone")));
+
+  let (left, right) as roots = pair () in
+  put left "a" "one"; put right "a" "one" ~time:1_600_003_600.;
+  put left "b" "one"; put right "b" "one" ~time:(1_600_000_000. -. 16201.);
+  put left "c" "one"; put right "c" "one" ~time:1_600_007_200.;
+  check "shifted times are differences by default" (List.length (scan roots) = 3);
+  check "an ignored time shift matches both ways"
+    (paths (scan ~prefs:["timeshift = 1, 4:30"] roots) = ["c"]);
+  let (left, right) as roots = pair () in
+  put left "a" "one"; put right "a" "two" ~time:1_600_003_600.;
+  check "a shifted time does not hide different contents"
+    (List.length (scan ~prefs:["timeshift = 1"] roots) = 1);
+  check "time and size accepts the shift"
+    (scan ~prefs:("timeshift = 1" :: quick) roots = []);
+  ignore (ok "close_profile" []);
+
+  let save args =
+    call_with_prompt_handler c "save_profile" (Json.Object
+      (["name", Json.string "method"; "overwrite", Json.bool true;
+        "pairs", Json.Array [Json.Object ["left", Json.string left; "right", Json.string right]]] @ args)) in
+
+
+  List.iter (fun (name, line) ->
+    ignore (expect_ok "save method" (save ["compare_by", Json.string name; "time_shift", Json.string "1, 4:30"]));
+    let entry = match Json.member "profiles" (ok "list_profiles" []) with
+      | Some (Json.Array l) -> List.find (fun p -> Json.member "name" p = Some (Json.String "method")) l
+      | _ -> Json.Null in
+    check ("saved comparison method " ^ line)
+      (Json.member "compare_by" entry = Some (Json.String name)
+       && Json.member "time_shift" entry = Some (Json.String "1, 4:30")
+       && Json.member "gui_compatible" entry = Some (Json.Bool true)))
+    ["automatic", "default"; "time_size", "matchbytime"; "content", "fastcheck"];
+  List.iter (fun args ->
+    check "invalid comparison setting refused"
+      (Json.member "error" (save args) <> None))
+    [["time_shift", Json.string "1:99"]; ["time_shift", Json.string "25"];
+     ["time_shift", Json.string "1\nroot = x"]; ["compare_by", Json.string "size"]];
+  ignore (ok "delete_profile" ["name", Json.string "method"])
+
 let test_pause c tmp =
   let request method_name args = call_with_prompt_handler c method_name (Json.Object args) in
   let ok method_name args = request method_name args |> expect_ok ("pause " ^ method_name) in
@@ -1229,6 +1370,7 @@ let () =
          |> expect_ok "delete_profile");
       if Sys.win32 then test_drive_labels c tmp;
       test_refused_folder c tmp;
+      test_compare_methods c tmp;
       test_pause c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");

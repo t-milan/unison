@@ -512,7 +512,7 @@ let interact prilist rilist =
                        ^ Prefs.profilePathname n
                        ^ " and restart " ^ Uutil.myName ^ "\n") end;
           let nukeIgnoredRis =
-            List.filter (fun ri -> not (Globals.shouldIgnore ri.path1)) in
+            List.filter (fun ri -> not (Globals.inIgnoredFolder ri.path1)) in
           loop (nukeIgnoredRis (ri::prev)) (nukeIgnoredRis ril) in
         (* This should work on most terminals: *)
         let redisplayri() = overwrite (); displayri ri; display "\n" in

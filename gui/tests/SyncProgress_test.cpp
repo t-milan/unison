@@ -122,6 +122,43 @@ int main() {
         const auto later = run.tracker.remaining(run.now);
         check("and soon estimated well", later && (*later)[0] < 50 && (*later)[1] > 50 && (*later)[1] < 100);
     }
+    { // A few large files and a check without progress, then 200,000 small ones
+      // at 100/s. Taken from a real sync that was said to need 8 to 90 hours.
+        Run run(30200 * kMiB, 200000);
+        const auto real = [](double t) {
+            const double large = std::min(t, 40.0) + std::clamp(t - 70, 0.0, 330.0);
+            return std::pair{(large * 75 + std::max(t - 400, 0.0)) * kMiB,
+                             std::floor(large / 5) + std::floor(std::max(t - 400, 0.0) * 100)};
+        };
+        const auto truth = [&] { return 400 + 199926 / 100.0 - (run.now - run.begun); };
+        for (double at : {30.0, 69.0, 106.0, 300.0}) {
+            if (at == 69) {
+                run.until(40, real);
+                run.tracker.setOperation(run.now, SyncOperation::Checking, "a");
+            }
+            run.until(at, real);
+            const auto left = run.tracker.remaining(run.now);
+            check("large files don't set the time of small ones", left && (*left)[0] < truth() && (*left)[1] > 0.5 * truth() &&
+                  (*left)[1] < 5 * truth());
+            if (at == 69) {
+                check("checking a large file is not a stall", !run.state.slow && run.state.note == "Large files take longer");
+                run.tracker.setOperation(run.now, SyncOperation::Copying, "a");
+            }
+        }
+        run.until(430, real);
+        const auto left = run.tracker.remaining(run.now);
+        check("small files are soon estimated well", left && (*left)[0] < truth() && (*left)[1] > truth() && (*left)[1] < 2 * truth());
+    }
+    { // Small files that really are slow: 2 a second after a large one
+        Run run(1000 * kMiB + 2000 * 1024, 2001);
+        const auto slow = [](double t) {
+            const double small = std::floor(std::max(t - 10, 0.0) * 2);
+            return std::pair{std::min(t, 10.0) * 100 * kMiB + small * 1024, small + (t >= 10)};
+        };
+        run.until(200, slow); // 810 s left
+        const auto left = run.tracker.remaining(run.now);
+        check("slow small files are learned", left && (*left)[0] < 810 && (*left)[1] > 600 && (*left)[1] < 1600);
+    }
     { // The drive slows to a tenth, then stops
         Run run(10000 * kMiB, 10);
         const auto slowing = [](double t) {

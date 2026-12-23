@@ -92,6 +92,15 @@ let checkForChangesToSourceLocal
       assert (Os.isPseudoFingerprint archFp);
       (* ... so we can't compare the archive with the source; instead we
          need to compare the current source to the new fingerprint: *)
+      if sourceType <> `FILE
+         || Props.length sourceInfo.Fileinfo.desc <> Props.length archDesc
+         || not (Props.closeTimes (Props.time sourceInfo.Fileinfo.desc)
+                   (Props.time archDesc))
+      then
+        raise (Util.Transient (Printf.sprintf
+          "The source file %s\nhas been modified during synchronization.  \
+           Transfer aborted."
+          (Fspath.toPrintString (Fspath.concat fspathFrom pathFrom))));
       if newfp <> Os.fingerprint fspathFrom pathFrom sourceType then
         raise (Util.Transient (Printf.sprintf
           "Current source file %s\n not same as transferred file.  \

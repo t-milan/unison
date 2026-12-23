@@ -71,6 +71,7 @@ public:
 
     void openSettingsDialog();
     void openFilterDialog();
+    void openComparisonDialog();
     velo::Window& openUnifiedSettingsDialog(int initialTab);
 
 private:
@@ -213,6 +214,7 @@ private:
     velo::MenuItem* mnuIgnorePath_ = nullptr;
     velo::MenuItem* mnuSettings_   = nullptr;
     velo::MenuItem* mnuFilters_    = nullptr;
+    velo::MenuItem* mnuComparison_ = nullptr;
     velo::MenuItem* mnuReport_     = nullptr;
     velo::MenuItem* mnuThemeSys_   = nullptr;
     velo::MenuItem* mnuThemeLight_ = nullptr;

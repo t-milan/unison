@@ -177,6 +177,39 @@ Test-ReplicaPair 'hardlink-after-compare' {
         -not [IO.Directory]::Exists("$right/folder")) 'Copied a folder whose file changed after Compare'
 }
 
+# Both replicas must agree on which files are matched by time and size, also
+# if folder names differ in case and however the file details are read.
+foreach ($option in 'parallelhash = false', 'parallelhash = true', 'openeachfile = true') {
+    Test-ReplicaPair "match-by-time-$($option -replace ' = ', '-')" {
+        $time = [DateTime]::UtcNow.AddDays(-3)
+        foreach ($file in "$left/Docs/Sub/a.txt", "$right/docs/sub/a.txt") {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+            # Different contents show that the files were not read
+            [IO.File]::WriteAllText($file, ($file -clike '*Docs*' ? 'left ' : 'right'))
+            [IO.File]::SetLastWriteTimeUtc($file, $time)
+        }
+        $open = @{root1 = $left; root2 = $right; prefs = @('log = false', 'times = true', 'matchbytime = true', $option)}
+        $null = Invoke-Engine open_profile $open
+        Assert-Condition ((Invoke-Engine scan).items.Count -eq 0) 'Files with the same time and size were not matched'
+        [IO.File]::WriteAllText("$left/Docs/Sub/a.txt", 'edited')
+        Sync-Change left_to_right
+        Assert-Condition ([IO.File]::ReadAllText("$right/docs/sub/a.txt") -ceq 'edited') 'Edit after a match lost'
+    }
+}
+
+# Another spelling of a name is not a missing file. These have different times,
+# so Compare must read them to find that they are equal.
+Test-ReplicaPair 'match-by-time-spelling' {
+    $i = 0
+    foreach ($file in "$left/Case/Name.txt", "$left/caf$([char]0xe9)/x.txt", "$right/case/name.TXT", "$right/cafe$([char]0x301)/x.txt") {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::WriteAllText($file, 'same')
+        [IO.File]::SetLastWriteTimeUtc($file, [DateTime]::UtcNow.AddDays(-3 - $i++))
+    }
+    $null = Invoke-Engine open_profile @{root1 = $left; root2 = $right; prefs = @('log = false', 'times = false', 'matchbytime = true')}
+    Assert-Condition ((Invoke-Engine scan).items.Count -eq 0) 'Another spelling was taken for a missing file'
+}
+
 function Assert-NameProblem($Scan, [string[]] $Fragments) {
     $item = $Scan.items[0]
     Assert-Condition ($Scan.items.Count -eq 1 -and $item.direction -eq 'error' -and

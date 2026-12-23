@@ -394,14 +394,28 @@ int main(int argc, char** argv) {
     check("matching sample disclosed", lvLeft->itemCount() == 1 && notice->isVisible() &&
           notice->getText().find("1 of 2") != std::string::npos);
 
-    // 11. Unified Settings & Filter modal dialog opens cleanly on Filter (F7) and Synchronization (F8) tabs
-    auto& settingsDialog = view.openUnifiedSettingsDialog(1);
+    // 11. Unified Settings & Filter modal dialog opens on each of its tabs
+    auto& settingsDialog = view.openUnifiedSettingsDialog(0);
     fx.app.processEvents();
     auto* parallel = settingsDialog.getById<velo::CheckBox>("chkParallelHash");
-    auto* confirm = settingsDialog.getById<velo::CheckBox>("chkBigDel");
-    check("automatic parallel reads are on and fit above safety settings",
+    auto* apply = settingsDialog.getById<velo::Button>("dlgSetOk");
+    check("automatic parallel reads are on and the comparison tab fits",
           parallel && parallel->isVisible() && parallel->isChecked() && parallel->bounds.h > 0 &&
-          parallel->bounds.y + parallel->bounds.h <= confirm->bounds.y);
+          parallel->bounds.y + parallel->bounds.h <= apply->bounds.y);
+    if (argc == 3 && std::string(argv[1]) == "--snapshots") {
+        SDL_Surface* s = SDL_RenderReadPixels(SDL_GetRenderer(settingsDialog.sdlWindow()), nullptr);
+        SDL_SavePNG(s, (std::string(argv[2]) + "/comparison.png").c_str());
+        SDL_DestroySurface(s);
+    }
+    check("automatic comparison is the default",
+          settingsDialog.getById<velo::RadioButton>("optCompareAuto")->isChecked());
+    sdltest::clickCenter(settingsDialog, "optCompareTimeSize");
+    settingsDialog.getById<velo::TextBox>("txtTimeShift")->setText("90");
+    sdltest::clickCenter(settingsDialog, "dlgSetOk");
+    fx.app.processEvents();
+    check("an invalid time shift keeps the settings open",
+          win.hasDialog() && presenter.settings().compareBy == CompareBy::Automatic);
+    settingsDialog.getById<velo::TextBox>("txtTimeShift")->setText(" 1, 4:30 ");
     sdltest::clickCenter(settingsDialog, "chkParallelHash");
     sdltest::clickCenter(settingsDialog, "chkOpenEachFile");
     fx.app.processEvents();
@@ -412,6 +426,10 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     check("Apply disables parallel reads",
           presenter.settings().parallelReads == ParallelReads::Off && !win.hasDialog());
+    check("Apply sets the comparison method and time shift",
+          presenter.settings().compareBy == CompareBy::TimeSize && presenter.settings().timeShift == "1, 4:30" &&
+          win.getById<velo::Label>("lblModeBadge")->getText().find("Time and size  |  Time shift 1, 4:30") !=
+              std::string::npos);
     sdltest::clickCenter(win, "btnFilter");
     fx.app.processEvents();
     check("Filter button opened unified Settings modal dialog", win.hasDialog());

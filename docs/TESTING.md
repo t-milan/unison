@@ -395,6 +395,21 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
+### Comparison methods
+
+Working tree based on `f999ab71`, engine SHA-256 prefix `73eb7be6`. The forced Dune tests passed, including 443 IPC checks. The bundled engine matched the Dune build, and all nine CTest targets passed with it. All 73 Windows filesystem cases passed, four of them new, without the optional switches.
+
+- The [IPC tests](../test/ipc_tests.ml) give two files the same time and size but different contents. **Time and size** accepts them, and **File content** then reports them. Files that differ in time or size, `.xls` files and files on one side only are still found.
+- Files that only one side has are not read by Compare. Changing their contents but not their time or size before Sync shows this: the current contents are copied. If the time changed, Sync refuses. Later edits and deletions of the copies are found. Names that differ only in case or Unicode form are not taken for missing files.
+- After a match, edits and deletions on one side are found. If the other side is edited after Compare, Sync refuses to replace or delete it. The inherited `fastercheckUNSAFE` preference used the same kind of fingerprint without this check. It now has it too.
+- The first real sync with these methods, about 34 GB and 200,782 items to a USB hard drive, was said to need 8 to 90 hours, because the time of 5 to 27 large files was applied to 200,000 small ones. The [progress tests](../gui/tests/SyncProgress_test.cpp) now include a made-up sync like it and one with small files that really are slow. A rough replay of the real figures gives 20 minutes to 1 h 30 min after 156 seconds.
+- Excluding a folder that exists on both sides removes the items below it from the review, and Sync leaves them alone. A folder whose name starts the same way stays. Before the fix, the items stayed and were synchronized.
+- Time shifts are accepted in both directions. They don't hide different contents under **Automatic**. Settings survive saving and reloading, and invalid ones are refused.
+- The `match-by-time-*` cases of the [Windows filesystem tests](../test/windows_filesystem_tests.ps1) use folder names that differ in case, with serial and parallel reads and with `openeachfile`.
+- An informal run on this PC compared 125 files of 4 MiB per side for the first time. The last two of three rounds took 1,507 and 681 ms with Automatic and 61 and 57 ms with Time and size. The files were recently written, so this says little about a hard drive.
+- On a real pair, an internal and a USB hard drive, Compare first read at least 170 GB that only one side had. With such files left unread, comparing one folder there took 3 seconds and read no file contents. The engine before this change had not finished after 28 seconds. Another folder with many small subfolders took over 28 seconds although only 2.7 MB was read, so listing folders remains the limit. Another comparison was using the drives at the time.
+- Not checked: real FAT32 drives, drives with cold caches, network shares, and the new tab on a real display or at other scales. The methods apply to remote replicas as before, except that **Time and size** has no effect there.
+
 ### Completion report and errors
 
 Working tree based on `00dced4a`, engine SHA-256 prefix `30ad43c3`. All nine CTest targets passed, as did the forced Dune tests, including 507 unit checks and 372 IPC checks.

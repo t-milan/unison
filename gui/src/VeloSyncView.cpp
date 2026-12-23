@@ -40,8 +40,9 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
             <MenuItem id="mnuIgnorePath" header="_Ignore Path" shortcut="Ctrl+I" enabled="false" />
         </MenuItem>
         <MenuItem header="_Tools">
-            <MenuItem id="mnuSettings" header="_Synchronization Settings..." shortcut="F8" />
+            <MenuItem id="mnuComparison" header="_Comparison Settings..." shortcut="F6" />
             <MenuItem id="mnuFilters" header="_Filter Rules..." shortcut="F7" />
+            <MenuItem id="mnuSettings" header="_Synchronization Settings..." shortcut="F8" />
         </MenuItem>
         <MenuItem header="_View">
             <MenuItem id="mnuSearch" header="_Find path" shortcut="Ctrl+F" />
@@ -62,7 +63,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
                 <Button id="btnCompare" column="0" text="Compare" width="138" height="38" enabled="false"
                         valign="center" tooltip="Compare all configured folder pairs (F5)" />
                 <IconButton id="btnSettings" column="1" iconsize="18" monochrome="true" valign="center"
-                            tooltip="Synchronization settings and mode (F8)" />
+                            tooltip="Synchronization (F8) and comparison (F6) settings" />
                 <IconButton id="btnFilter" column="3" iconsize="18" monochrome="true" valign="center"
                             tooltip="Exclude and include filter rules (F7)" />
                 <Label id="lblModeBadge" column="2" text="Two-way" style="bodystrong"
@@ -251,7 +252,65 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
 <Window title="Synchronization Settings" width="800" height="680" resizable="true">
     <Grid rows="*,auto" padding="16" rowspacing="12">
         <TabControl id="settingsTabs" row="0" tabstyle="selector">
-            <!-- Tab 0: Modern FreeFileSync-inspired Filter (F7) -->
+            <!-- Comparison (F6) -->
+            <TabItem header="Comparison (F6)">
+                <ScrollViewer vscroll="auto" hscroll="disabled">
+                <Grid rows="auto,auto,auto,*" padding="10" rowspacing="10">
+                    <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto,auto,auto,auto,auto,auto">
+                            <Grid row="0" columns="*,auto" columnspacing="6">
+                                <Label column="0" text="How to compare files" style="bodystrong" valign="center" />
+                                <InfoBadge id="infoCompareBy" column="1" valign="center" />
+                            </Grid>
+                            <RadioButton id="optCompareAuto" row="1" text="Automatic (recommended)" group="compareBy" />
+                            <Label row="2" text="Reads a file only if it is new or its time or size changed since the last sync. The first comparison reads every file." style="caption" color="secondary" wrap="true"
+                                   margin="30,0,0,6" />
+                            <RadioButton id="optCompareTimeSize" row="3" text="Time and size" group="compareBy" />
+                            <Label row="4" text="Like Automatic, but new files with the same time and size on both sides count as equal without being read, and files on one side only are not read until they are copied. Much faster for a first comparison of large folders that are already copies." style="caption" color="secondary" wrap="true"
+                                   margin="30,0,0,6" />
+                            <RadioButton id="optCompareContent" row="5" text="File content" group="compareBy" />
+                            <Label row="6" text="Reads every file every time. Slow, but finds differences that time and size do not show, such as a damaged file." style="caption" color="secondary" wrap="true"
+                                   margin="30,0,0,6" />
+                        </Grid>
+                    </Border>
+                    <Border row="1" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto" rowspacing="6">
+                            <Grid row="0" columns="*,150,auto" columnspacing="8">
+                                <Label column="0" text="Ignore time shift (hours)" style="bodystrong" valign="center" />
+                                <TextBox id="txtTimeShift" column="1" placeholder="None" valign="center" />
+                                <InfoBadge id="infoTimeShift" column="2" valign="center" />
+                            </Grid>
+                            <Label id="lblTimeShift" row="1" text="" style="caption" color="secondary" wrap="true" />
+                        </Grid>
+                    </Border>
+                    <Border row="2" background="card" borderbrush="card" cornerradius="8" padding="14,12">
+                        <Grid rows="auto,auto,auto,auto" rowspacing="6">
+                            <Label row="0" text="History and reading" style="bodystrong" />
+                            <Grid row="1" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkIgnoreArchives" column="0"
+                                          text="Ignore saved Unison archive (treat as first-time sync)"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="2" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkOpenEachFile" column="0"
+                                          text="Check each file directly when comparing (slower)"
+                                          checked="false" valign="center" />
+                                <InfoBadge id="infoOpenEachFile" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="3" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkParallelHash" column="0"
+                                          text="Read separate drives and small SSD files in parallel"
+                                          checked="true" valign="center" />
+                                <InfoBadge id="infoParallelHash" column="1" valign="center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Filter (F7) -->
             <TabItem header="Filter (F7)">
                 <Grid rows="*,auto" padding="10" rowspacing="10">
                     <!-- Main 2-column filter workspace: Left rules cards | Right size & time cards -->
@@ -390,13 +449,13 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                 </Grid>
             </TabItem>
 
-            <!-- Tab 1: Synchronization & Comparison Settings (F8) -->
+            <!-- Synchronization (F8) -->
             <TabItem header="Synchronization (F8)">
                 <ScrollViewer vscroll="auto" hscroll="disabled">
                 <Grid rows="auto,auto,auto,auto,*" padding="10" rowspacing="10">
-                    <!-- Card 1: Mode & Archive -->
+                    <!-- Card 1: Mode -->
                     <Border row="0" background="card" borderbrush="card" cornerradius="8" padding="14,12">
-                        <Grid rows="auto,auto,auto,auto,auto,auto" rowspacing="6">
+                        <Grid rows="auto,auto,auto" rowspacing="6">
                             <Grid row="0" columns="*,auto" columnspacing="6">
                                 <Label column="0" text="Synchronization Mode" style="bodystrong" valign="center" />
                                 <InfoBadge id="infoSyncMode" column="1" valign="center" />
@@ -406,24 +465,6 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                                 <CheckBox id="chkSyncTimes" column="0" text="Synchronize file modification times"
                                           checked="true" valign="center" />
                                 <InfoBadge id="infoSyncTimes" column="1" valign="center" />
-                            </Grid>
-                            <Grid row="3" columns="*,auto" columnspacing="6">
-                                <CheckBox id="chkIgnoreArchives" column="0"
-                                          text="Ignore saved Unison archive (treat as first-time sync)"
-                                          checked="false" valign="center" />
-                                <InfoBadge id="infoIgnoreArchives" column="1" valign="center" />
-                            </Grid>
-                            <Grid row="4" columns="*,auto" columnspacing="6">
-                                <CheckBox id="chkOpenEachFile" column="0"
-                                          text="Check each file directly when comparing (slower)"
-                                          checked="false" valign="center" />
-                                <InfoBadge id="infoOpenEachFile" column="1" valign="center" />
-                            </Grid>
-                            <Grid row="5" columns="*,auto" columnspacing="6">
-                                <CheckBox id="chkParallelHash" column="0"
-                                          text="Read separate drives and small SSD files in parallel"
-                                          checked="true" valign="center" />
-                                <InfoBadge id="infoParallelHash" column="1" valign="center" />
                             </Grid>
                         </Grid>
                     </Border>
@@ -1274,6 +1315,7 @@ void VeloSyncView::bindWidgets() {
     mnuIgnorePath_ = window_.getById<velo::MenuItem>("mnuIgnorePath");
     mnuSettings_   = window_.getById<velo::MenuItem>("mnuSettings");
     mnuFilters_    = window_.getById<velo::MenuItem>("mnuFilters");
+    mnuComparison_ = window_.getById<velo::MenuItem>("mnuComparison");
     mnuReport_     = window_.getById<velo::MenuItem>("mnuReport");
     mnuThemeSys_   = window_.getById<velo::MenuItem>("mnuThemeSys");
     mnuThemeLight_ = window_.getById<velo::MenuItem>("mnuThemeLight");
@@ -1375,6 +1417,7 @@ void VeloSyncView::wireEvents() {
     if (mnuSettings_) mnuSettings_->onClick = [this]() { openSettingsDialog(); };
     if (btnFilter_) btnFilter_->onClick = [this]() { openFilterDialog(); };
     if (mnuFilters_) mnuFilters_->onClick = [this]() { openFilterDialog(); };
+    if (mnuComparison_) mnuComparison_->onClick = [this]() { openComparisonDialog(); };
 
     // Configuration panel & File menu
     if (btnCfgNew_) btnCfgNew_->onClick = [this]() { if (onNewConfig) onNewConfig(); };
@@ -1756,6 +1799,9 @@ void VeloSyncView::configureOverviewList() {
 void VeloSyncView::updateModeIndicators() {
     if (lblModeBadge_) {
         std::string txt = syncModeLabel(settings_.syncMode);
+        if (settings_.compareBy == CompareBy::TimeSize) txt += "  |  Time and size";
+        else if (settings_.compareBy == CompareBy::Content) txt += "  |  File content";
+        if (!settings_.timeShift.empty()) txt += "  |  Time shift " + settings_.timeShift;
         if (!settings_.syncTimes) txt += "  |  No timestamps";
         if (settings_.ignoreArchives) txt += "  |  No archive";
         if (settings_.openEachFile) txt += "  |  Each file checked";
@@ -2586,6 +2632,7 @@ void VeloSyncView::setCapabilities(const UiCapabilities& caps) {
     setEn(btnFilter_, !caps.busy);
     setEn(mnuSettings_, !caps.busy);
     setEn(mnuFilters_, !caps.busy);
+    setEn(mnuComparison_, !caps.busy);
 
     setEn(btnCfgNew_, !caps.busy);
     setEn(mnuNewCfg_, !caps.busy);
@@ -2670,9 +2717,12 @@ void VeloSyncView::showSaveConfigDialog(const std::string& suggestedName, const 
     }
 }
 
-void VeloSyncView::openSettingsDialog() { openUnifiedSettingsDialog(1); }
+// Tabs in the order of kSettingsDialogMarkup
+void VeloSyncView::openComparisonDialog() { openUnifiedSettingsDialog(0); }
 
-void VeloSyncView::openFilterDialog() { openUnifiedSettingsDialog(0); }
+void VeloSyncView::openFilterDialog() { openUnifiedSettingsDialog(1); }
+
+void VeloSyncView::openSettingsDialog() { openUnifiedSettingsDialog(2); }
 
 velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     velo::Window& dlg = window_.openDialog(kSettingsDialogMarkup);
@@ -2731,6 +2781,21 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "You would only uncheck this in specialized cases such as source trees built with 'make', where newly synced files should receive the current time to trigger rebuilds.");
 
     wireInfo(
+        "infoCompareBy",
+        "Unison remembers each file from the last sync, so Automatic is quick after the first comparison.\n\n"
+        "Time and size trusts new files that look the same on both sides ('matchbytime = true'). If two of them do differ, "
+        "Compare won't show it, and a later change to one replaces the other. Run File content once to check them.\n\n"
+        "File content is Unison's 'fastcheck = false' preference.\n\n"
+        "With every method, Sync checks a file again before replacing it. For an unread file it can only check the time, size and attributes.");
+
+    wireInfo(
+        "infoTimeShift",
+        "Treats modification times that differ by exactly this much as equal, in either direction ('timeshift' preference).\n\n"
+        "Useful if every file in a folder seems to differ by an hour, for example after a daylight saving change on a FAT32 "
+        "USB drive, or if a camera stored local time. The times themselves are left as they are. "
+        "Files of a different size are still differences.");
+
+    wireInfo(
         "infoIgnoreArchives",
         "Ignores Unison's stored sync history for this comparison (Unison's 'ignorearchives = true' preference).\n\n"
         "Implications: Treats both folders like a first-time sync — files present on only one side are copied instead of deleted, "
@@ -2782,7 +2847,7 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "2. Click Windows Security -> Virus & threat protection -> Manage settings -> Exclusions.\n"
         "3. Choose Add an exclusion -> Process, then paste the copied path.");
 
-    // ---- Tab 0: Filter widgets ----
+    // ---- Filter widgets ----
     auto* lblExclCount     = dlg.getById<velo::Label>("lblExcludeCount");
     auto* txtNewExcl       = dlg.getById<velo::TextBox>("txtNewExclude");
     auto* btnAddExcl       = dlg.getById<velo::Button>("btnAddExclude");
@@ -3121,7 +3186,7 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
 
     refreshFilterUI();
 
-    // ---- Tab 1: Synchronization widgets ----
+    // ---- Comparison and synchronization widgets ----
     auto* cmbSyncMode       = dlg.getById<velo::ComboBox>("cmbSyncMode");
     auto* chkSyncTimes      = dlg.getById<velo::CheckBox>("chkSyncTimes");
     auto* chkIgnoreArch     = dlg.getById<velo::CheckBox>("chkIgnoreArchives");
@@ -3160,6 +3225,26 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (chkSyncTimes) chkSyncTimes->setChecked(settings_.syncTimes);
     if (chkIgnoreArch) chkIgnoreArch->setChecked(settings_.ignoreArchives);
     if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
+    auto* optTimeSize  = dlg.getById<velo::RadioButton>("optCompareTimeSize");
+    auto* optContent   = dlg.getById<velo::RadioButton>("optCompareContent");
+    auto* txtTimeShift = dlg.getById<velo::TextBox>("txtTimeShift");
+    auto* lblTimeShift = dlg.getById<velo::Label>("lblTimeShift");
+    if (auto* chosen = settings_.compareBy == CompareBy::TimeSize  ? optTimeSize
+                       : settings_.compareBy == CompareBy::Content ? optContent
+                                                                   : dlg.getById<velo::RadioButton>("optCompareAuto"))
+        chosen->setChecked(true);
+    auto refreshTimeShift = [txtTimeShift, lblTimeShift]() {
+        if (!txtTimeShift || !lblTimeShift) return;
+        lblTimeShift->setText(isValidTimeShift(txtTimeShift->getText())
+                                  ? "Times that differ by exactly this much count as equal. Example: 1 or 1, 4:30"
+                                  : "Not a valid time shift. Enter hours, or hours and minutes, up to 24:00. "
+                                    "Separate several with commas. Example: 1, 4:30");
+    };
+    if (txtTimeShift) {
+        txtTimeShift->setText(settings_.timeShift);
+        txtTimeShift->onTextChanged = refreshTimeShift;
+    }
+    refreshTimeShift();
     if (chkParallelHash)
         chkParallelHash->setChecked(settings_.parallelReads != ParallelReads::Off);
     if (chkBigDel) chkBigDel->setChecked(settings_.confirmBigDeletes);
@@ -3198,7 +3283,14 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (btnCancel) btnCancel->onClick = [&dlg]() { dlg.close(); };
     if (btnOk) {
         btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkOpenEachFile, chkBigDel,
-                          chkParallelHash, chkMerge, chkAuto, txtNewExcl, txtNewIncl]() {
+                          chkParallelHash, chkMerge, chkAuto, txtNewExcl, txtNewIncl, optTimeSize, optContent,
+                          txtTimeShift]() {
+            const std::string timeShift = txtTimeShift ? trimSpaces(txtTimeShift->getText()) : std::string();
+            if (!isValidTimeShift(timeShift)) {
+                // The text under the box says what is wrong
+                if (auto* tabs = dlg.getById<velo::TabControl>("settingsTabs")) tabs->setSelectedIndex(0);
+                return;
+            }
             // If user typed a rule without clicking Add, capture it automatically so nothing is lost
             if (txtNewExcl && !txtNewExcl->getText().empty()) {
                 std::string pat = normalizeFilterRule(txtNewExcl->getText());
@@ -3225,6 +3317,10 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
                 default: next.syncMode = SyncMode::TwoWay; break;
                 }
             }
+            next.compareBy         = optTimeSize && optTimeSize->isChecked() ? CompareBy::TimeSize
+                                     : optContent && optContent->isChecked() ? CompareBy::Content
+                                                                             : CompareBy::Automatic;
+            next.timeShift         = timeShift;
             next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
             next.openEachFile      = chkOpenEachFile ? chkOpenEachFile->isChecked() : false;

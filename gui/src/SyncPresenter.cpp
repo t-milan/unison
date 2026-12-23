@@ -683,6 +683,9 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
     if (settings_.openEachFile) {
         prefs.push_back("openeachfile = true");
     }
+    if (settings_.compareBy == CompareBy::TimeSize) prefs.push_back("matchbytime = true");
+    if (settings_.compareBy == CompareBy::Content) prefs.push_back("fastcheck = false");
+    if (!settings_.timeShift.empty()) prefs.push_back("timeshift = " + settings_.timeShift);
     if (settings_.parallelReads != ParallelReads::Automatic)
         prefs.push_back("parallelhash = " + parallelReadsToString(settings_.parallelReads));
     switch (settings_.syncMode) {

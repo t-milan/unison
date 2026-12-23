@@ -52,6 +52,12 @@ val fileSafe : t
 val dirDefault : basic
 
 val syncModtimes : bool Prefs.t
+val timeShift : string Prefs.t
+val parseTimeShifts : string -> int64 list option
+(* Within the precision of any supported file system *)
+val closeTimes : float -> float -> bool
+(* The same, also allowing a difference listed in [timeShift] *)
+val sameOrShiftedTimes : float -> float -> bool
 val permMask : int Prefs.t
 val dontChmod : bool Prefs.t
 val syncXattrs : bool Prefs.t

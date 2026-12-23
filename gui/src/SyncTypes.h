@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -246,6 +247,50 @@ inline ParallelReads parallelReadsFromString(const std::string& s) {
     return ParallelReads::Automatic;
 }
 
+// How Compare decides that two files are equal, see the engine's matchbytime
+// and fastcheck preferences
+enum class CompareBy { Automatic, TimeSize, Content };
+
+inline std::string compareByToString(CompareBy c) {
+    switch (c) {
+    case CompareBy::TimeSize: return "time_size";
+    case CompareBy::Content:  return "content";
+    case CompareBy::Automatic:
+    default:                  return "automatic";
+    }
+}
+
+inline CompareBy compareByFromString(const std::string& s) {
+    if (s == "time_size") return CompareBy::TimeSize;
+    if (s == "content") return CompareBy::Content;
+    return CompareBy::Automatic;
+}
+
+inline std::string trimSpaces(const std::string& s) {
+    const auto first = s.find_first_not_of(" \t");
+    return first == std::string::npos ? std::string() : s.substr(first, s.find_last_not_of(" \t") - first + 1);
+}
+
+// The engine's rule for timeshift: hours or h:mm, comma-separated, 0:01 to 24:00
+inline bool isValidTimeShift(const std::string& text) {
+    if (trimSpaces(text).empty()) return true;
+    const auto digits = [](const std::string& s) {
+        return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
+    };
+    for (size_t at = 0; at <= text.size();) {
+        const size_t comma      = std::min(text.find(',', at), text.size());
+        const std::string entry = trimSpaces(text.substr(at, comma - at));
+        const size_t colon      = entry.find(':');
+        const std::string h     = entry.substr(0, colon);
+        const std::string m     = colon == std::string::npos ? "00" : entry.substr(colon + 1);
+        if (!digits(h) || !digits(m) || h.size() > 2 || m.size() != 2) return false;
+        const int minutes = std::stoi(h) * 60 + std::stoi(m);
+        if (std::stoi(m) > 59 || minutes == 0 || minutes > 24 * 60) return false;
+        at = comma + 1;
+    }
+    return true;
+}
+
 struct ScanFilterParams {
     std::optional<int64_t> minSizeBytes;
     std::optional<int64_t> maxSizeBytes;
@@ -260,6 +305,8 @@ struct SyncSettings {
     bool syncTimes         = true;
     bool ignoreArchives    = false;
     bool openEachFile      = false;
+    CompareBy compareBy    = CompareBy::Automatic;
+    std::string timeShift; // Such as "1, 4:30". Empty for none.
     ParallelReads parallelReads = ParallelReads::Automatic;
     std::vector<std::string> ignorePatterns;
     std::vector<std::string> includePatterns;

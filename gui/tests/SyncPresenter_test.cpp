@@ -652,6 +652,23 @@ int main() {
     view.onSettingsChanged(eachFile);
     view.onCompare();
     check("openEachFile forwarded as openeachfile pref", sentPref("openeachfile = true"));
+    check("automatic comparison sends no method", !sentPref("matchbytime = true") && !sentPref("fastcheck = false"));
+    eachFile.compareBy = CompareBy::TimeSize;
+    eachFile.timeShift = "1, 4:30";
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("time and size forwarded with the time shift",
+          sentPref("matchbytime = true") && !sentPref("fastcheck = false") && sentPref("timeshift = 1, 4:30"));
+    eachFile.compareBy = CompareBy::Content;
+    eachFile.timeShift.clear();
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("file content forwarded alone", sentPref("fastcheck = false") && !sentPref("matchbytime = true"));
+    bool shifts = true;
+    for (const char* good : {"", " ", "1", "24", "0:30", "1, 4:30", "24:00"}) shifts = shifts && isValidTimeShift(good);
+    for (const char* bad : {"0", "25", "24:01", "1:60", "1:5", "-1", "1,", ",", "1;2", "x", "1:", ":30", "123"})
+        shifts = shifts && !isValidTimeShift(bad);
+    check("time shift syntax", shifts);
 
     auto metadata = makeItem(1, "date", "right_to_left", false, false, 0, true, true);
     metadata.root1->status = "unchanged";

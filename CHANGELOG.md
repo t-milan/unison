@@ -13,6 +13,10 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 ### Desktop and engine
 
+- [**Comparison settings**](docs/USER_GUIDE.md#choose-how-files-are-compared) (F6) choose how Compare decides that files are equal. **Automatic** works as before. **Time and size** skips reading new files that have the same time and size on both sides or exist on one side only, which makes the first comparison of existing copies much faster. **File content** reads every file every time.
+- **Ignore time shift** treats modification times that differ by exactly one hour, or other amounts you list, as equal.
+- Excluding a folder from the comparison results now removes everything below it. If the folder existed on both sides, its contents stayed in the list and were still synchronized until the next Compare.
+- The time remaining is no longer hours too long when a sync starts with a few large files and many small ones follow. Checking a large file is no longer reported as a stall.
 - After a sync, [**Last sync**](docs/USER_GUIDE.md#after-a-sync) shows what was completed, failed, skipped or not done for each folder pair. It opens by itself after a failure and stays available when you compare again. **Copy report** includes the technical details.
 - Common errors now say what happened, whether your files changed and what to do next. The engine's message is shown underneath.
 - Choosing a configuration that only works from the command line names the settings and lines the desktop can't use.
