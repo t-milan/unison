@@ -37,6 +37,7 @@ The window covers all folder pairs together. You can keep scrolling through the 
 - **Performance** charts the transfer speed and the items processed per second over the last 60 seconds, 5 minutes or the entire sync. Point at either chart to read both at the same moment, or use the arrow keys. Paused time is left out. Click **Performance** to hide the charts. The app remembers this and the time span in `veloUnison-desktop.json` in the Unison directory.
 - **Pause** takes effect at the next safe point, within a large file or between files. Compare's results stay locked meanwhile, so other Unison programs can't sync these folders. Files changed during a pause are still checked before they are replaced.
 - **Stop** works as **Cancel** does.
+- If you close the main window during a sync, the app asks first. **Stop and close** waits for a safe stopping point, then closes. If something failed, the window stays open with the report. Closing it again while it waits offers **Close now**, which can interrupt a file or the saving of history.
 
 ## Choose a mode
 
@@ -70,7 +71,8 @@ There is no comparison by size alone, because edits often keep the size. If a co
 Changing the folders or settings of a job doesn't change the saved job. Until you save, **Unsaved changes** appears above Saved Jobs, and the job's name ends with `*` there and in the window title. Compare and Synchronize use what you see, saved or not.
 
 - **Save** (Ctrl+S) keeps the changes. A new job asks for a name first.
-- If you open another job, start a new one or close the window, the app asks whether to save. **Cancel** stays where you were. If a folder is missing or a comparison or sync is running, saving isn't possible, so you can only cancel or discard the changes.
+- If you open another job, start a new one or close the window, the app asks whether to save. **Cancel** stays where you were. If a folder is missing or a comparison is running, saving isn't possible, so you can only cancel or discard the changes.
+- If you save under the name of another job, the app asks before replacing it.
 - Excluding an item from the results saves that rule right away for a saved job, without saving your other changes.
 - Signing out of Windows closes the app without asking.
 

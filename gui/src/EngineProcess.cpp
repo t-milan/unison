@@ -793,10 +793,11 @@ void EngineProcess::createProfile(const std::string& name, const std::string& ro
         std::move(onErr));
 }
 
-void EngineProcess::saveProfile(const ProfileInfo& profile, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) {
+void EngineProcess::saveProfile(const ProfileInfo& profile, bool replace,
+                                std::function<void(ProfileInfo)> onOk, ErrorFn onErr) {
     json::Object params;
     params["name"]      = profile.name;
-    params["overwrite"] = true;
+    params["overwrite"] = replace;
     if (!profile.label.empty()) params["label"] = profile.label;
     json::Array pairsArr;
     for (const auto& fp : profile.pairs) {

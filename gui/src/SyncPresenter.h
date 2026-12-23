@@ -46,11 +46,15 @@ private:
     void refreshConfigs(const std::string& compareName = {}, std::function<void()> then = {});
     void leaveJob(std::function<void()> then); // Runs it unless the user cancels to keep unsaved changes
     void updateTitle();
+    bool mayClose(); // False after asking something. Closes later if the answer allows it.
+    void requestClose();
     void newConfig();
     void selectConfig(const std::string& name, bool andCompare);
     void loadConfig(const ProfileInfo& cfg, bool andCompare);
     void saveCurrentConfig(std::function<void()> then = {});
-    void saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then = {});
+    // An existing name other than the open job's is only replaced after asking
+    void saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then = {},
+                      bool replace = false);
     void saveExclusion(const std::string& pattern);
     void deleteCurrentConfig();
 
@@ -140,6 +144,7 @@ private:
 
     BusyState state_           = BusyState::Idle;
     bool abortRequested_       = false;
+    bool closeAfterSync_       = false;
     bool restartingEngine_     = false;
     uint64_t compareGeneration_ = 0;
     std::chrono::steady_clock::time_point lastProgressAt_{};

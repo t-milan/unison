@@ -395,6 +395,15 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
+### Replacing a job and closing during a sync
+
+Working tree based on `0e374f0e`, engine SHA-256 prefix `00bb302c`. The bundled engine matched the Dune build. The forced Dune tests passed, including 507 unit and 445 IPC checks, as did all nine CTest targets and all 73 Windows filesystem cases without the optional switches.
+
+- The [IPC tests](../test/ipc_tests.ml) and the [live client tests](../gui/tests/EngineProcess_test.cpp) check that a name in use is refused with `profile_exists` and the profile stays as it was.
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) cover both answers, a sync that ends while the question is open, one that fails while stopping, a second close, and unsaved changes.
+- An offscreen run with the real engine asked before replacing a job whose name differed only in capitals. It then closed the window during a sync of 4,000 small files on an SSD. The sync stopped after 314 files without leaving temporary files, and the next sync copied the other 3,686.
+- Not checked: stopping during a large file, or on a slow or disconnected drive.
+
 ### Unsaved changes
 
 Working tree based on `376208db`, engine unchanged (SHA-256 prefix `73eb7be6`). All nine CTest targets passed.

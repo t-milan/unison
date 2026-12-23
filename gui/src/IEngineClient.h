@@ -34,7 +34,9 @@ public:
     virtual void listProfiles(std::function<void(std::vector<ProfileInfo>)> onOk, ErrorFn onErr) = 0;
     virtual void createProfile(const std::string& name, const std::string& root1, const std::string& root2,
                                const std::string& label, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) = 0;
-    virtual void saveProfile(const ProfileInfo& profile, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) = 0;
+    // Without replace, a name already in use fails with the code "profile_exists"
+    virtual void saveProfile(const ProfileInfo& profile, bool replace, std::function<void(ProfileInfo)> onOk,
+                             ErrorFn onErr) = 0;
     virtual void deleteProfile(const std::string& name, std::function<void()> onOk, ErrorFn onErr) = 0;
     virtual void openProfile(const std::string& name, std::function<void(OpenProfileResult)> onOk, ErrorFn onErr) = 0;
     virtual void openRoots(const std::string& root1, const std::string& root2, const std::vector<std::string>& prefs,

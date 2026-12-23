@@ -233,6 +233,9 @@ public:
                                    const std::string& acceptLabel, const std::string& cancelLabel) = 0;
 
     virtual void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) = 0;
+    // Cancelling is the default and the answer if the question is dismissed
+    virtual void askConfirm(const std::string& title, const std::string& message, const std::string& acceptLabel,
+                            const std::string& cancelLabel, std::function<void(bool accepted)> onAnswer) = 0;
     virtual void closeWindow() = 0; // Without asking
 
     // User action callbacks wired by Presenter

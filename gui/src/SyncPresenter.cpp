@@ -389,11 +389,7 @@ void SyncPresenter::wireViewCallbacks() {
         saveConfigAs(name, label, std::exchange(afterSave_, nullptr));
     };
     view_.onSaveConfigCancelled = [this]() { afterSave_ = nullptr; };
-    view_.onCloseRequested      = [this]() {
-        if (!hasUnsavedChanges()) return true;
-        leaveJob([this]() { view_.closeWindow(); });
-        return false;
-    };
+    view_.onCloseRequested      = [this]() { return mayClose(); };
     view_.onDeleteConfig   = [this]() { deleteCurrentConfig(); };
     view_.onRefreshConfigs = [this]() { refreshConfigs(); };
 
@@ -488,13 +484,49 @@ void SyncPresenter::leaveJob(std::function<void()> then) {
             : "Save your changes to " + job + "?\nOtherwise it keeps its last saved folders and settings.";
     } else {
         prompt.message = "The changes to " + job + " haven't been saved.\n" +
-            (isBusy() ? "They can't be saved while a comparison or sync is running."
+            (isBusy() ? "They can't be saved while a comparison is running."
                       : "Saving needs both a left and a right folder.");
     }
     view_.askUnsaved(prompt, [this, then = std::move(then)](UnsavedChoice choice) {
         if (choice == UnsavedChoice::Save) saveCurrentConfig(then);
         else if (choice == UnsavedChoice::Discard) then();
     });
+}
+
+bool SyncPresenter::mayClose() {
+    if (state_ == BusyState::Syncing) {
+        if (closeAfterSync_) {
+            view_.askConfirm("Still stopping the sync",
+                             "Unison closes by itself once it is safe.\n"
+                             "Closing now can interrupt a file or the saving of sync history.",
+                             "Close now", "Wait", [this](bool now) {
+                                 if (now) view_.closeWindow();
+                             });
+            return false;
+        }
+        view_.askConfirm("A sync is running",
+                         "Stop the sync and close Unison?\n"
+                         "Completed changes stay in place. Compare again later to do the rest.",
+                         "Stop and close", "Keep syncing", [this](bool stop) {
+                             if (!stop) return;
+                             if (state_ != BusyState::Syncing) { // Finished meanwhile
+                                 requestClose();
+                                 return;
+                             }
+                             closeAfterSync_ = true;
+                             abortSync();
+                             if (state_ == BusyState::Syncing)
+                                 view_.setStatusText("Stopping the sync safely, then closing...");
+                         });
+        return false;
+    }
+    if (!hasUnsavedChanges()) return true;
+    leaveJob([this]() { view_.closeWindow(); });
+    return false;
+}
+
+void SyncPresenter::requestClose() {
+    if (mayClose()) view_.closeWindow();
 }
 
 void SyncPresenter::updateTitle() {
@@ -632,7 +664,8 @@ void SyncPresenter::saveCurrentConfig(std::function<void()> then) {
     saveConfigAs(activeConfig_, activeLabel_, std::move(then));
 }
 
-void SyncPresenter::saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then) {
+void SyncPresenter::saveConfigAs(const std::string& name, const std::string& label, std::function<void()> then,
+                                 bool replace) {
     if (state_ != BusyState::Idle || name.empty()) return;
     auto vp = validPairs();
     if (vp.empty()) {
@@ -648,8 +681,8 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
     prof.roots = {prof.pairs[0].left, prof.pairs[0].right};
 
     engine_.saveProfile(
-        prof,
-        [this, then = std::move(then), job = Job{pairs_, settings_}, generation = jobGeneration_](ProfileInfo saved) {
+        prof, replace || name == activeConfig_,
+        [this, then, job = Job{pairs_, settings_}, generation = jobGeneration_](ProfileInfo saved) {
             if (generation == jobGeneration_) {
                 activeConfig_ = saved.name;
                 activeLabel_  = saved.label;
@@ -660,7 +693,23 @@ void SyncPresenter::saveConfigAs(const std::string& name, const std::string& lab
             view_.setStatusText("Saved configuration '" + saved.name + "'.");
             refreshConfigs({}, then);
         },
-        [this](const std::string&, const std::string& msg) { view_.showError("Save Configuration Failed", msg); });
+        [this, name, label, then](const std::string& code, const std::string& msg) {
+            if (code != "profile_exists") {
+                view_.showError("Save Configuration Failed", msg);
+                return;
+            }
+            view_.askConfirm("Replace saved job?",
+                             "A job named '" + name + "' already exists.\n"
+                             "Replacing it discards its folders and settings.",
+                             "Replace", "Choose another name", [this, name, label, then](bool accepted) {
+                                 if (accepted) {
+                                     saveConfigAs(name, label, then, true);
+                                 } else {
+                                     afterSave_ = then;
+                                     view_.showSaveConfigDialog(name, label);
+                                 }
+                             });
+        });
 }
 
 // Adds only this rule to the saved job. Other unsaved changes stay unsaved.
@@ -678,7 +727,7 @@ void SyncPresenter::saveExclusion(const std::string& pattern) {
     if (prof.pairs.empty()) return;
     prof.roots = {prof.pairs[0].left, prof.pairs[0].right};
     engine_.saveProfile(
-        prof,
+        prof, true,
         [this](ProfileInfo saved) {
             for (auto& c : configs_) {
                 if (c.name == saved.name) {
@@ -1012,6 +1061,7 @@ void SyncPresenter::runSync() {
 
     state_ = BusyState::Syncing;
     abortRequested_ = false;
+    closeAfterSync_ = false;
     awaitingPrompt_ = false;
     lastProgressAt_ = std::chrono::steady_clock::now();
     lastActivity_ = "Starting synchronization";
@@ -1140,7 +1190,10 @@ void SyncPresenter::endSync(bool cancelled, std::optional<ErrorText> failure) {
                         "   ·   Compare again (F5) to check both sides.");
     rebuildVisibleRows(); // Actions that were not done say so
     updateCapabilities();
-    view_.setSyncReport(report, report.needsAttention());
+    const bool attention = report.needsAttention();
+    view_.setSyncReport(report, attention);
+    // A failure keeps the window open, or its report would never be seen
+    if (std::exchange(closeAfterSync_, false) && !attention) requestClose();
 }
 
 void SyncPresenter::pauseSync(bool pause) {

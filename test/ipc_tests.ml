@@ -741,6 +741,12 @@ let () =
       check "saved default reloads as a normal job"
         (Json.member "gui_compatible" saved_default = Some (Json.Bool true) &&
          Json.member "roots" saved_default = Some (Json.Array [Json.string root1; Json.string root2]));
+      let kept = read_text default in
+      expect_err "a name in use needs overwrite" "profile_exists"
+        (call_with_prompt_handler c "save_profile" (Json.Object [
+          "name", Json.string "default"; "root1", Json.string root2;
+          "root2", Json.string root1; "overwrite", Json.bool false]));
+      check "refused save leaves the profile alone" (read_text default = kept);
       Unix.unlink default;
 
       (* Saving via either IPC entry point must never discard a CLI restriction,

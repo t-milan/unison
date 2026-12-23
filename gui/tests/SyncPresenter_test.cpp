@@ -89,7 +89,13 @@ public:
     }
 
     bool failSave = false;
-    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn onErr) override {
+    void saveProfile(const ProfileInfo& prof, bool replace, std::function<void(ProfileInfo)> onOk,
+                     ErrorFn onErr) override {
+        if (!replace && std::any_of(profiles.begin(), profiles.end(),
+                                    [&](const ProfileInfo& p) { return p.name == prof.name; })) {
+            onErr("profile_exists", "Profile already exists: " + prof.name);
+            return;
+        }
         ++saveCalls;
         if (failSave) {
             onErr("io", "disk full");
@@ -973,6 +979,96 @@ int main() {
         std::exchange(e.pendingScanOk, nullptr)(ScanResult{});
         v.onDeleteConfig();
         check("a deleted job isn't offered for saving", !v.caps.unsaved && v.onCloseRequested());
+    }
+
+    // Replacing another job, and closing during a sync
+    {
+        FakeEngineClient e;
+        for (const char* name : {"A", "B"}) {
+            ProfileInfo job;
+            job.name = name;
+            job.guiCompatible = true;
+            job.pairs = {{std::string("C:/") + name, "D:/x"}};
+            e.profiles.push_back(job);
+        }
+        e.nextScan.items = {makeItem(0, "a", "left_to_right", false, false, 42, true, false)};
+        FakeSyncView v;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        v.onSelectConfig("A", false);
+        v.onSaveConfigAs("A", "");
+        v.onSaveConfigAs("new", "");
+        check("the open job and new names save without asking", v.question.empty() && e.saveCalls == 2);
+        v.onSaveConfigAs("B", "");
+        check("another job's name asks first", v.question == "Replace saved job?" && e.saveCalls == 2 &&
+              p.activeConfig() == "new" && e.profiles[1].pairs[0].left == "C:/B");
+        v.answer(false);
+        check("declining asks for another name", v.askedSaveAs && e.profiles[1].pairs[0].left == "C:/B");
+        v.onSaveConfigCancelled();
+        v.onSwapFolderPair(0);
+        v.onNewConfig();
+        v.answerUnsaved(UnsavedChoice::Discard);
+        v.onFolderPathChanged(0, false, "C:/n");
+        v.onFolderPathChanged(0, true, "D:/n");
+        v.onCloseRequested();
+        v.answerUnsaved(UnsavedChoice::Save);
+        v.onSaveConfigAs("B", "");
+        v.answer(false);
+        v.onSaveConfigAs("B", "");
+        check("the window waits for the answer", !v.closed);
+        v.answer(true);
+        check("replacing finishes the close that asked to save", v.closed && e.profiles[1].pairs[0].left == "C:/n");
+
+        v.closed = false;
+        e.deferSync = true;
+        v.onCompare();
+        v.onSync();
+        const int aborts = e.abortCalls;
+        check("closing during a sync asks", !v.onCloseRequested() && v.question == "A sync is running" && !v.closed);
+        v.answer(false);
+        check("Keep syncing changes nothing", p.isBusy() && e.abortCalls == aborts);
+        v.onCloseRequested();
+        v.answer(true);
+        check("the window stays until the sync has stopped", !v.closed && e.abortCalls == aborts + 1 && p.isBusy());
+        check("closing again offers not to wait", !v.onCloseRequested() && v.question == "Still stopping the sync");
+        v.answer(false);
+        SyncResult stopped;
+        stopped.aborted = true;
+        std::exchange(e.pendingSyncOk, nullptr)(stopped);
+        check("then it closes", v.closed && !p.isBusy());
+
+        v.closed = false;
+        v.onCompare();
+        v.onSync();
+        v.onCloseRequested();
+        std::exchange(e.pendingSyncOk, nullptr)(SyncResult{});
+        check("a sync that finishes doesn't close the window", !v.closed);
+        v.answer(true);
+        check("answering afterwards closes it", v.closed);
+
+        v.closed = false;
+        const int shown = v.reportsShown;
+        v.onCompare();
+        v.onSync();
+        v.onCloseRequested();
+        v.answer(true);
+        e.pendingSyncError("io", "disk full");
+        check("a failure keeps the window open for its report", !v.closed && v.reportsShown == shown + 1);
+        v.onCompare();
+        v.onSync();
+        std::exchange(e.pendingSyncOk, nullptr)(stopped);
+        check("a later stop doesn't close it", !v.closed);
+
+        auto s = p.settings();
+        s.syncTimes = !s.syncTimes;
+        v.onSettingsChanged(s);
+        v.onCompare();
+        v.onSync();
+        v.onCloseRequested();
+        v.answer(true);
+        v.unsavedPrompt.reset();
+        std::exchange(e.pendingSyncOk, nullptr)(stopped);
+        check("unsaved changes are asked about once stopped", !v.closed && v.unsavedPrompt && v.unsavedPrompt->canSave);
     }
 
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);

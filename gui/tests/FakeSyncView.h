@@ -85,6 +85,13 @@ public:
         unsavedPrompt = prompt;
         answerUnsaved = std::move(onChoice);
     }
+    std::string question;
+    std::function<void(bool)> answer;
+    void askConfirm(const std::string& t, const std::string&, const std::string&, const std::string&,
+                    std::function<void(bool)> onAnswer) override {
+        question = t;
+        answer   = std::move(onAnswer);
+    }
     void closeWindow() override { closed = true; }
 };
 

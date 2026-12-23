@@ -15,6 +15,7 @@ Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fo
 
 - [**Comparison settings**](docs/USER_GUIDE.md#choose-how-files-are-compared) (F6) choose how Compare decides that files are equal. **Automatic** works as before. **Time and size** skips reading new files that have the same time and size on both sides or exist on one side only, which makes the first comparison of existing copies much faster. **File content** reads every file every time.
 - A job with [unsaved changes](docs/USER_GUIDE.md#save-changes-to-a-job) is now marked, and the app asks whether to save before you open another job, start a new one or close the window. Double-clicking the open job compares it with your changes. Before, it went back to the saved settings without saying so.
+- **Save As** asks before replacing another saved job. Closing the window during a sync asks first, then waits for a safe stopping point. Before, the engine was ended after half a second.
 - Excluding an item saves only that rule. Other unsaved changes to the job are no longer saved along with it.
 - Fixed a use of freed memory while the app exits.
 - **Ignore time shift** treats modification times that differ by exactly one hour, or other amounts you list, as equal.

@@ -55,7 +55,7 @@ public:
         profiles.push_back(p);
         if (onOk) onOk(p);
     }
-    void saveProfile(const ProfileInfo& prof, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
+    void saveProfile(const ProfileInfo& prof, bool, std::function<void(ProfileInfo)> onOk, ErrorFn) override {
         profiles.push_back(prof);
         if (onOk) onOk(prof);
     }
@@ -498,7 +498,7 @@ int main(int argc, char** argv) {
         const auto selected = list->selectedRanges();
         check("choosing another job asks and keeps the open one selected", w.hasDialog() &&
               jobPresenter.activeConfig() == "first" && !selected.empty() && selected.front().first == 0);
-        if (jobs.unsavedBox()) sdltest::clickCenter(*jobs.unsavedBox(), "button2");
+        if (jobs.questionBox()) sdltest::clickCenter(*jobs.questionBox(), "button2");
         fx.app.processEvents();
         check("Cancel keeps the job and its changes", !w.hasDialog() && notice->isVisible());
         sdltest::clickCenter(w, "btnSaveChanges");
@@ -508,7 +508,7 @@ int main(int argc, char** argv) {
         w.getById<velo::MenuItem>("mnuExit")->onClick();
         fx.app.processEvents();
         check("Exit asks before closing", w.isOpen() && w.hasDialog());
-        if (jobs.unsavedBox()) sdltest::clickCenter(*jobs.unsavedBox(), "button1");
+        if (jobs.questionBox()) sdltest::clickCenter(*jobs.questionBox(), "button1");
         fx.app.processEvents();
         check("Don't save closes the window", jobs.isClosed());
     }

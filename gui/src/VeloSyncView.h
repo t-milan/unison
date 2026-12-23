@@ -69,9 +69,11 @@ public:
     void showConfirmPrompt(int promptId, const std::string& title, const std::string& message,
                            const std::string& acceptLabel, const std::string& cancelLabel) override;
     void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) override;
+    void askConfirm(const std::string& title, const std::string& message, const std::string& acceptLabel,
+                    const std::string& cancelLabel, std::function<void(bool)> onAnswer) override;
     void closeWindow() override { window_.close(); }
     bool isClosed() const { return closed_; }
-    velo::Window* unsavedBox() const { return unsavedBox_; } // Null while closed
+    velo::Window* questionBox() const { return questionBox_; } // Null while closed
 
     void openSettingsDialog();
     void openFilterDialog();
@@ -171,7 +173,7 @@ private:
     velo::IconButton* btnCfgDelete_ = nullptr;
     velo::ListView* lvConfigs_      = nullptr;
     velo::Grid* unsavedNotice_      = nullptr;
-    velo::Window* unsavedBox_       = nullptr;
+    velo::Window* questionBox_      = nullptr;
     velo::Button* btnSaveChanges_   = nullptr;
     mutable std::string markedConfig_; // The open job's text while unsaved
     velo::ListView* lvOverview_     = nullptr;

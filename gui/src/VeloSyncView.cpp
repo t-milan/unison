@@ -3384,15 +3384,24 @@ void VeloSyncView::showConfirmPrompt(int promptId, const std::string& title, con
     });
 }
 
+void VeloSyncView::askConfirm(const std::string& title, const std::string& message, const std::string& acceptLabel,
+                              const std::string& cancelLabel, std::function<void(bool)> onAnswer) {
+    questionBox_ = &velo::showMessageBox(window_, title, message, {cancelLabel, acceptLabel},
+                                         [this, onAnswer = std::move(onAnswer)](int button) {
+                                             questionBox_ = nullptr;
+                                             onAnswer(button == 1);
+                                         });
+}
+
 void VeloSyncView::askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) {
     using C = UnsavedChoice;
     const auto choices = prompt.canSave ? std::vector<C>{C::Save, C::Discard, C::Cancel}
                                         : std::vector<C>{C::Cancel, C::Discard};
     const auto labels  = prompt.canSave ? std::vector<std::string>{"Save", "Don't save", "Cancel"}
                                         : std::vector<std::string>{"Cancel", "Discard changes"};
-    unsavedBox_ = &velo::showMessageBox(window_, "Unsaved changes", prompt.message, labels,
+    questionBox_ = &velo::showMessageBox(window_, "Unsaved changes", prompt.message, labels,
                                         [this, choices, onChoice = std::move(onChoice)](int button) {
-                                            unsavedBox_ = nullptr;
+                                            questionBox_ = nullptr;
                                             onChoice(button < 0 ? C::Cancel : choices[static_cast<size_t>(button)]);
                                         });
 }

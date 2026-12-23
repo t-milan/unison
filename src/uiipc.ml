@@ -1010,12 +1010,13 @@ let write_profile name overwrite write =
   let check_existing () =
     match System.lstat filename with
     | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
-    | _ when not overwrite -> rpc_err "invalid_params" ("Profile already exists: " ^ name)
     | st ->
         if st.Unix.LargeFile.st_kind <> Unix.S_REG
            || fst (parse_extra_profile_metadata name) <> [] then
           rpc_err "invalid_params"
-            ("Cannot replace CLI-only profile '" ^ name ^ "'. Save under a different name.")
+            ("Cannot replace CLI-only profile '" ^ name ^ "'. Save under a different name.");
+        if not overwrite then
+          rpc_err "profile_exists" ("Profile already exists: " ^ name)
   in
   check_existing ();
   let temp, ch = Filename.open_temp_file ~temp_dir:Util.unisonDir

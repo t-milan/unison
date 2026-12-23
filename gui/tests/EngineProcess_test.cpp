@@ -150,7 +150,7 @@ int main(int argc, char* argv[]) {
     serial.settings.compareBy     = unison::CompareBy::TimeSize;
     serial.settings.timeShift     = "1, 4:30";
     bool saved = false;
-    engine.saveProfile(serial, [&](unison::ProfileInfo info) {
+    engine.saveProfile(serial, false, [&](unison::ProfileInfo info) {
         saved = info.settings.parallelReads == unison::ParallelReads::Off;
     }, nullptr);
     check("disabling parallel reads reaches the engine", ui.waitUntil([&] { return saved; }) &&
@@ -163,6 +163,11 @@ int main(int argc, char* argv[]) {
                          p.settings.compareBy == unison::CompareBy::TimeSize && p.settings.timeShift == "1, 4:30";
     }, nullptr);
     check("disabled parallel reads, comparison method and time shift reload", ui.waitUntil([&] { return loaded; }));
+
+    std::string refusal;
+    engine.saveProfile(serial, false, nullptr, [&](const std::string& code, const std::string&) { refusal = code; });
+    check("a saved name isn't replaced unasked", ui.waitUntil([&] { return !refusal.empty(); }) &&
+          refusal == "profile_exists");
 
     // Open ad-hoc roots
     bool opened = false;
