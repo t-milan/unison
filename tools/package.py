@@ -42,6 +42,7 @@ def licenses():
         return found[0]
 
     return {"veloUnison and Unison (GPL-3.0).txt": ROOT / "LICENSE",
+            "VeloUI.txt": velo / "LICENSE",
             "SDL3.txt": sdl("SDL3"), "SDL3_ttf.txt": sdl("SDL3_ttf"),
             "NanoSVG.txt": velo / "velo/third_party/nanosvg/LICENSE.txt",
             "BLAKE3.txt": ROOT / "src/vendor/blake3/LICENSE_CC0",

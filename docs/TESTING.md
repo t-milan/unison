@@ -234,7 +234,7 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - [portable_check.py](../test/portable_check.py) unpacked the zip on Windows Server 2025 with only Windows on PATH. The engine synchronized a file, the watcher answered, and the app opened its window, reached the engine and closed. The first zip failed there because the app needed `libwinpthread-1.dll`.
 - Server 2022 rejected every folder chosen for old versions, since `Sys.file_exists` finds no `\\?\` path there. It does on Windows 11 build 26300. `test_recycle_bin` covers it. Use the functions in `System` or `Fs` for such paths.
 - On Linux, `recyclebin` with a chosen folder crashed on a Windows-only call. The unit tests cover it.
-- Not checked: an ordinary PC, Windows 10, older versions of Windows 11, how the app looks there, and SmartScreen.
+- Tom tried the zip on another PC, and it worked well. The Windows version and any SmartScreen warning weren't noted, so Windows 10 and older versions of Windows 11 remain open.
 
 ## Direction changes return only the edited items · December 24, 2026
 
