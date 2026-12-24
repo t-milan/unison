@@ -5,7 +5,7 @@ Run commands from the repository root. Build the engine before the GUI so CMake 
 ## Prerequisites
 
 - Git. For an existing checkout, run `git submodule update --init --recursive` to fetch the pinned VeloUI dependency before configuring the GUI.
-- An initialized opam switch with OCaml **5.2 or later** and a C compiler. On Windows use a native MinGW switch. CI targets OCaml 5.3. See [unison.opam](unison.opam) for version constraints.
+- An initialized opam switch with OCaml **5.2 or later** and a C compiler. On Windows use a native MinGW switch. CI uses OCaml 5.5. See [unison.opam](unison.opam) for version constraints.
 - For the Windows desktop app, CMake 3.21 or later and a MinGW-w64 C++17 toolchain with `g++` and `mingw32-make` on PATH. The VeloUI submodule fetches hash-checked SDL3 and SDL3_ttf development packages on first MinGW configure. This requires network access unless the packages are already available.
 
 ## Engine on Windows or Linux

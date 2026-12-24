@@ -10,8 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         job:
-          - { os: windows-2022, ocaml-version: 5.3.x, win-comp: mingw }
-          - { os: ubuntu-24.04, ocaml-version: 5.3.x }
+          - { os: windows-2022, ocaml-version: 5.5.x, win-comp: mingw }
+          - { os: ubuntu-24.04, ocaml-version: 5.5.x }
 
     runs-on: ${{ matrix.job.os }}
 
@@ -87,7 +87,7 @@ jobs:
           ctest --test-dir gui/build --output-on-failure -V
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B test/bench_compare.py --pair _build _build --target CI `
-            --build $env:GITHUB_SHA gui/build/bin/unison_compare_bench.exe gui/build/bin/unison.exe `
+            --build $env:GITHUB_SHA gui/build/tests/unison_compare_bench.exe gui/build/bin/unison.exe `
             --files 201 --dense --reps 1 --out _build/compare-smoke.jsonl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./_build/default/test/bench.exe --suites engine --scale 0.01 --reps 1
