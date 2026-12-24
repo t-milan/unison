@@ -74,52 +74,6 @@ let event_kind (_, evl, _, _) =
   List.fold_left (fun k act -> if k = `OTHER then action_kind act else k)
     `OTHER evl
 
-let is_change ev =
-  Inotify.
-    (match ev with
-     | Access        -> false
-     | Attrib        -> true
-     | Close_write   -> false
-     | Close_nowrite -> false
-     | Create        -> true
-     | Delete        -> true
-     | Delete_self   -> true
-     | Modify        -> true
-     | Move_self     -> true
-     | Moved_from    -> true
-     | Moved_to      -> true
-     | Open          -> false
-     | Ignored       -> false
-     | Isdir         -> false
-     | Q_overflow    -> false
-     | Unmount       -> true)
-
-let is_creation ev = ev = Inotify.Create
-
-let is_deletion ev =
-  Inotify.
-    (match ev with
-     | Access        -> false
-     | Attrib        -> false
-     | Close_write   -> false
-     | Close_nowrite -> false
-     | Create        -> false
-     | Delete        -> true
-     | Delete_self   -> true
-     | Modify        -> false
-     | Move_self     -> true
-     | Moved_from    -> true
-     | Moved_to      -> false
-     | Open          -> false
-     | Ignored       -> false
-     | Isdir         -> false
-     | Q_overflow    -> false
-     | Unmount       -> true)
-
-let event_is_change (_, evl, _, _) = List.exists is_change evl
-let event_is_creation (_, evl, _, _) = List.exists is_creation evl
-let event_is_deletion (_, evl, _, _) = List.exists is_deletion evl
-
 let st =
   try Lwt_inotify.init () with
   | Unix.Unix_error ((EMFILE | EBADF), _, _) ->
@@ -175,8 +129,6 @@ let watch () =
        (fun e ->
           Watchercommon.error
             ("error while handling events: " ^ Watchercommon.format_exc e)))
-
-let i = ref 0
 
 let release_watch file =
   match get_watch file with

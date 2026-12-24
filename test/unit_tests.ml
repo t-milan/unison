@@ -1525,7 +1525,9 @@ let test_list_directory () =
     check "list_directory: Unicode names match Unix.readdir"
       (List.length (listed unicode) = 8 && listed unicode = oracle unicode);
     if Sys.win32 then begin
-      let component = String.make 100 'd' in
+      (* The parent has to stay under 258 characters, also in a long TEMP.
+         [canonize] makes it the current directory. *)
+      let component = String.make 80 'd' in
       let long = List.fold_left Filename.concat dir [component; component; component] in
       let rec mkdirs d =
         if d <> dir then begin
