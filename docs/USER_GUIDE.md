@@ -95,7 +95,7 @@ Changing the folders or settings of a job doesn't change the saved job. Until yo
 
 ## Review changes
 
-- Read the plan under each destination. **To right** means the right folder will change. Check new items, replacements, metadata changes and deletions before you start. Byte totals are estimates for directional transfers and exclude merges. One action can affect an entire folder, including every file listed beneath it and those counted in a last row such as **... 1,001 more items**. Deleting a folder also deletes files in it that your rules exclude, and the review doesn't mention them. Pair numbers identify which folders a row belongs to.
+- Read the plan under each destination. **To right** means the right folder will change. Check new items, replacements, metadata changes and deletions before you start. Byte totals are estimates for directional transfers and exclude merges. One action can affect an entire folder, including every file listed beneath it and those counted in a last row such as **... 1,001 more items**. Deleting a folder also deletes files in it that your rules exclude. The review doesn't show them, but the [question before large deletions](#large-deletions) counts them. Pair numbers identify which folders a row belongs to.
 - **Ctrl+F** searches paths. **Esc** clears the search while the search box has focus. Searching for a child of a folder being copied or deleted shows the whole folder action. **Matching** shows identical files. For large comparisons the app shows a sample and reports the full count.
 - Overview, search and the buttons under **Show** only change the view. If they hide planned work, the app reports how many actions are hidden, including any deletions. **Show all changes** (Ctrl+Shift+F) clears these view restrictions and keeps your decisions, scan rules and Matching preference.
 - If you choose **Synchronize** with actions hidden, the default choice is **Show all changes**. **Cancel** leaves the view alone. **Sync all** includes the hidden actions. Unresolved conflicts and skipped items stay out of the transfer.
@@ -132,7 +132,9 @@ In a folder that is to be deleted, **changed** and **new** mark files that were 
 
 ### Large deletions
 
-If a sync would delete 100 or more files and folders, or if one of the folders was emptied since the last sync, the app asks first. The number covers all folder pairs and everything inside deleted folders, but not replaced files or files that your rules exclude. **Changed there** means that something in the folder was edited on the side where it is about to be deleted.
+If a sync would delete 100 or more files and folders, or if one of the folders was emptied since the last sync, the app asks first. The number covers all folder pairs and everything inside deleted folders, but not replaced files. **Changed there** means that something in the folder was edited on the side where it is about to be deleted.
+
+Files that your rules exclude, such as `node_modules` or `*.tmp`, are deleted with their folder. They are included in the number, and the question says how many there are. The app looks for them for up to two seconds. If that isn't enough, for example on a slow drive, it says **at least**. For network connections through another Unison it can't count them. Fewer than 100 deletions in all are not announced, even if some of the files are excluded.
 
 - **Review deletions** shows only the deletions. Uncheck those you want to keep, then use **Show all changes** and sync.
 - **Cancel** changes nothing and keeps the comparison.

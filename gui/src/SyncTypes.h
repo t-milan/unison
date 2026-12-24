@@ -389,6 +389,13 @@ struct DirChild {
     bool closed   = false; // By the user, after listing them
 };
 
+// Files and folders in a folder that the job's rules exclude, so that the
+// review doesn't show them
+struct ExcludedCount {
+    int count     = 0;
+    bool complete = false; // Otherwise there can be more
+};
+
 // Part of one level of a folder, listed on request
 struct FolderPage {
     std::vector<DirChild> entries;

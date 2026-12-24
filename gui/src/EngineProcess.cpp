@@ -1059,6 +1059,35 @@ void EngineProcess::listFolder(int index, bool left, const std::string& path, in
         std::move(onErr));
 }
 
+void EngineProcess::countExcluded(const std::vector<FolderRef>& folders, int timeoutMs,
+                                  std::function<void(std::vector<ExcludedCount>)> onOk, ErrorFn onErr) {
+    json::Array list;
+    for (const auto& folder : folders) {
+        json::Object ref;
+        ref["index"] = folder.index;
+        ref["side"]  = folder.left ? "root1" : "root2";
+        list.emplace_back(std::move(ref));
+    }
+    json::Object params;
+    params["folders"]    = std::move(list);
+    params["timeout_ms"] = timeoutMs;
+    sendRequest(
+        "count_excluded", std::move(params),
+        [cb = std::move(onOk)](const json::Value& res) {
+            std::vector<ExcludedCount> out;
+            if (auto* l = res.get("folders"); l && l->isArray()) {
+                for (const auto& el : l->asArray()) {
+                    ExcludedCount count;
+                    if (auto* x = el.get("count")) count.count = x->asInt();
+                    if (auto* x = el.get("complete")) count.complete = x->asBool();
+                    out.push_back(count);
+                }
+            }
+            if (cb) cb(std::move(out));
+        },
+        std::move(onErr));
+}
+
 void EngineProcess::diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) {
     json::Object params;
     params["index"] = index;

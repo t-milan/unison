@@ -1939,6 +1939,72 @@ let handle_list_folder params =
           ("total", Json.int (List.length all)) ]
   | _ -> rpc_err "invalid_state" "No active scan; call scan first"
 
+exception Out_of_time
+
+(* Files and folders on disk in a folder to be deleted that the review doesn't
+   show, because the profile excludes them. Something excluded only after it
+   was synchronized is still in the archive, and so in the item's own count. *)
+let count_excluded ~expired fspath path ui =
+  let count = ref 0 in
+  let rec walk here local node excluded =
+    if expired () then raise Out_of_time;
+    let known = match Option.bind node folder_entries with
+      | Some l -> List.fold_left (fun m (nm, n) -> Update.NameMap.add nm n m)
+                    Update.NameMap.empty l
+      | None -> Update.NameMap.empty in
+    List.iter (fun (name, is_dir) ->
+        let path = Path.child here name in
+        let node = Update.NameMap.find_opt name known in
+        let excluded = excluded || Globals.shouldIgnore path
+                       || Os.isTempFile (Name.toString name) in
+        if excluded && node = None then incr count;
+        if is_dir then walk path (Path.child local name) node excluded)
+      (Os.listing fspath local)
+  in
+  let complete =
+    try
+      let local = Update.translatePathLocal fspath path in
+      walk path local (Some (Update.getSubArchiveLocal path, ui)) false;
+      true
+    with Out_of_time | Util.Transient _ -> false in
+  !count, complete
+
+(* One time limit for all of them. Requests that arrive meanwhile wait. *)
+let handle_count_excluded params =
+  match !current_state with
+  | Scanned s ->
+      let timeout = match opt_int64 params "timeout_ms" with
+        | None -> 2000L
+        | Some n when n >= 0L && n <= 30000L -> n
+        | Some _ -> rpc_err "invalid_params" "Out of range: timeout_ms" in
+      let folders = match Option.bind (Json.member "folders" params) Json.as_list with
+        | Some l -> List.map (fun f ->
+            let idx = req_int f "index" in
+            if idx < 0 || idx >= Array.length s.items then
+              rpc_err "invalid_params" "Item index out of range";
+            let left, right = Globals.roots () in
+            match s.items.(idx).replicas, req_string f "side" with
+            | Different d, "root1" -> left, s.items.(idx).path1, d.rc1
+            | Different d, "root2" -> right, s.items.(idx).path2, d.rc2
+            | _ -> rpc_err "invalid_params" "Expected root1 or root2 of a difference") l
+        | None -> rpc_err "invalid_params" "Missing or invalid list parameter: folders" in
+      let deadline = Unix.gettimeofday () +. Int64.to_float timeout /. 1000. in
+      let expired () = Unix.gettimeofday () >= deadline in
+      let count ((host, fspath), path, rc) =
+        match host with
+        | _ when rc.typ <> `DIRECTORY -> 0, true
+        | Common.Remote _ -> 0, false
+        | Common.Local ->
+            count_excluded ~expired fspath path rc.ui in
+      (* Also ends a listing that a slow drive holds up *)
+      let counts = System.with_read_poll
+        (fun () -> if expired () then raise Out_of_time)
+        (fun () -> List.map count folders) in
+      Json.Object
+        [ ("folders", Json.Array (List.map (fun (n, complete) ->
+            Json.Object ["count", Json.int n; "complete", Json.bool complete]) counts)) ]
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
 let handle_diff params =
   match !current_state with
   | Scanned s ->
@@ -2195,6 +2261,9 @@ let dispatch_request id method_name params =
       true
   | "list_folder" ->
       send_result id (with_active_context (fun () -> handle_list_folder params));
+      true
+  | "count_excluded" ->
+      send_result id (with_active_context (fun () -> handle_count_excluded params));
       true
   | "diff" ->
       send_result id (with_active_context (fun () -> handle_diff params));

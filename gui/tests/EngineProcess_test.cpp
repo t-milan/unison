@@ -262,6 +262,11 @@ int main(int argc, char* argv[]) {
     engine.listFolder(0, true, "", 5, 10, [&](unison::FolderPage p) { page = std::move(p); pageArrived = true; }, nullptr);
     check("folder listed in part", ui.waitUntil([&] { return pageArrived; }) && page.total == 20 && page.entries.size() == 10 &&
           page.entries[0].type == "file" && page.entries[0].sizeBytes == 10 && page.entries[0].status == "created");
+    std::vector<unison::ExcludedCount> excluded;
+    engine.countExcluded({{0, true}, {0, false}}, 2000,
+                         [&](std::vector<unison::ExcludedCount> counts) { excluded = std::move(counts); }, nullptr);
+    check("excluded files counted for each folder", ui.waitUntil([&] { return !excluded.empty(); }) && excluded.size() == 2 &&
+          excluded[0].complete && !excluded[0].count && excluded[1].complete);
     std::string refused;
     engine.listFolder(0, false, "", 0, 10, nullptr, [&](const std::string& code, const std::string&) { refused = code; });
     check("nothing to list on the other side", ui.waitUntil([&] { return !refused.empty(); }) && refused == "invalid_params");

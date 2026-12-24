@@ -1,6 +1,7 @@
 #include "SyncPresenter.h"
 
 #include <algorithm>
+#include <climits>
 #include <string_view>
 #include <map>
 #include <memory>
@@ -1169,7 +1170,7 @@ void SyncPresenter::clearResults() {
     expanded_.clear();
     ++reviewGeneration_;
     pendingEdits_ = 0;
-    loadingFolder_ = false;
+    loadingFolder_ = countingExcluded_ = false;
     hasCompared_ = false;
     hasScanResult_ = false;
     activeEnginePair_ = -1;
@@ -1233,16 +1234,98 @@ void SyncPresenter::finishCompare(bool anyEqualUpdates) {
 }
 
 void SyncPresenter::runSync() {
-    if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || stats_.activeItems == 0) return;
+    if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || countingExcluded_ || stats_.activeItems == 0) return;
     if (validPairs().empty()) return;
-    if (!settings_.confirmBigDeletes || !askAboutDeletions()) startSync(false);
+    if (!settings_.confirmBigDeletes) {
+        startSync(false);
+        return;
+    }
+    auto folders = std::make_shared<ExcludedCounts>(canCountExcluded_ ? foldersToDelete() : ExcludedCounts{});
+    if (folders->empty()) {
+        if (!askAboutDeletions(*folders)) startSync(false);
+        return;
+    }
+    // Excluded files go with their folder, and only the disk knows them
+    countingExcluded_ = true;
+    updateCapabilities();
+    view_.setStatusText("Looking for excluded files in the folders to be deleted...");
+    countExcluded(std::move(folders), std::chrono::steady_clock::now() + std::chrono::seconds(2));
+}
+
+SyncPresenter::ExcludedCounts SyncPresenter::foldersToDelete() const {
+    ExcludedCounts folders;
+    for (const auto& item : allItems_) {
+        if (!item.isDeletion || !deletedEntries(item)) continue;
+        const bool left  = item.direction == "right_to_left";
+        const auto& side = left ? item.root1 : item.root2;
+        if (side && side->type == "dir") folders[{item.pairIndex, item.index, left}] = {};
+    }
+    return folders;
+}
+
+// One pair after the other. An empty answer for a pair leaves its folders incomplete.
+void SyncPresenter::countExcluded(std::shared_ptr<ExcludedCounts> counts, std::chrono::steady_clock::time_point deadline) {
+    using std::chrono::milliseconds;
+    auto next = std::make_shared<std::function<void(int)>>();
+    // Kept alive by the request in progress alone
+    std::weak_ptr<std::function<void(int)>> self = next;
+    *next = [this, counts, deadline, self, generation = reviewGeneration_](int from) {
+        const auto keep  = self.lock();
+        const auto first = counts->lower_bound({from, INT_MIN, false});
+        const auto left  = std::chrono::duration_cast<milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (first == counts->end() || left <= 0 || !canCountExcluded_) {
+            finishCounting(*counts);
+            return;
+        }
+        const int pair = std::get<0>(first->first);
+        std::vector<IEngineClient::FolderRef> refs;
+        for (auto it = first; it != counts->end() && std::get<0>(it->first) == pair; ++it)
+            refs.push_back({std::get<1>(it->first), std::get<2>(it->first)});
+        auto failed = [this, keep, pair, generation](const std::string& code, const std::string&) {
+            if (generation != reviewGeneration_) return;
+            if (code == "unknown_method") canCountExcluded_ = false;
+            (*keep)(pair + 1);
+        };
+        auto count = [this, keep, pair, counts, refs, failed, generation, left]() {
+            if (generation != reviewGeneration_) return;
+            engine_.countExcluded(refs, static_cast<int>(left),
+                [this, keep, pair, counts, generation](std::vector<ExcludedCount> found) {
+                    if (generation != reviewGeneration_) return;
+                    auto it = counts->lower_bound({pair, INT_MIN, false});
+                    for (const auto& one : found) {
+                        if (it == counts->end()) break;
+                        (it++)->second = one;
+                    }
+                    (*keep)(pair + 1);
+                },
+                failed);
+        };
+        if (validPairs().size() == 1 && activeEnginePair_ == pair) count();
+        else engine_.selectSession(pair, count, failed);
+    };
+    (*next)(0);
+}
+
+void SyncPresenter::finishCounting(const ExcludedCounts& counts) {
+    countingExcluded_ = false;
+    updateCapabilities();
+    view_.setStatusText(formatSummaryBanner());
+    if (state_ != BusyState::Idle || !hasCompared_) return;
+    const auto now     = foldersToDelete();
+    const auto sameKey = [](const auto& a, const auto& b) { return a.first == b.first; };
+    if (pendingEdits_ || !std::equal(now.begin(), now.end(), counts.begin(), counts.end(), sameKey)) {
+        view_.setStatusText("The plan has changed. Synchronize again when it is ready.");
+        return;
+    }
+    if (!askAboutDeletions(canCountExcluded_ ? counts : ExcludedCounts{})) startSync(false);
 }
 
 // Before anything starts, so that cancelling keeps the review. The engine's own
 // question comes later, once per pair, and only about emptied folders.
-bool SyncPresenter::askAboutDeletions() {
+bool SyncPresenter::askAboutDeletions(const ExcludedCounts& excluded) {
     struct Deletion {
         int64_t count;
+        int excluded;
         const ReconItem* item;
     };
     std::vector<Deletion> deletions;
@@ -1250,11 +1333,20 @@ bool SyncPresenter::askAboutDeletions() {
     bool emptied  = false;
     Discards discards;
     bool untracked = false; // Deleted without a word from the engine on where to
+    int64_t allExcluded = 0;
+    bool uncounted      = false;
     for (const auto& item : allItems_) {
-        const int64_t count = deletedEntries(item);
+        int64_t count = deletedEntries(item);
         if (count == 0) continue;
+        int hidden = 0;
+        if (const auto it = excluded.find({item.pairIndex, item.index, item.direction == "right_to_left"}); it != excluded.end()) {
+            hidden    = it->second.count;
+            uncounted = uncounted || !it->second.complete;
+        }
+        count += hidden;
+        allExcluded += hidden;
         total += count;
-        deletions.push_back({count, &item});
+        deletions.push_back({count, hidden, &item});
         emptied = emptied || emptiedPairs_.count(item.pairIndex) > 0;
         const auto& to = item.direction == "right_to_left" ? item.discardsLeft : item.discardsRight;
         discards.bin += to.bin;
@@ -1273,7 +1365,7 @@ bool SyncPresenter::askAboutDeletions() {
     constexpr size_t kShown = 5;
     int64_t others = total;
     for (size_t i = 0; i < std::min(deletions.size(), kShown); ++i) {
-        const auto& [count, item] = deletions[i];
+        const auto& [count, hidden, item] = deletions[i];
         const bool left  = item->direction == "right_to_left";
         const auto& pair = pairs_[static_cast<size_t>(item->pairIndex)];
         const auto& side = left ? item->root1 : item->root2;
@@ -1287,6 +1379,7 @@ bool SyncPresenter::askAboutDeletions() {
         std::string note = count > 1 ? formatCount(count) : "";
         if (isRename(*item)) note += note.empty() ? "in the renamed folder" : " in the renamed folder";
         else if (side && side->status != "unchanged") note += note.empty() ? "changed there" : ", changed there";
+        if (hidden) note += ", " + formatCount(hidden) + " excluded";
         if (!note.empty()) message += "  (" + note + ")";
         message += "\n";
         others -= count;
@@ -1296,6 +1389,13 @@ bool SyncPresenter::askAboutDeletions() {
     const bool permanent = discards.permanent > 0 || untracked;
     const bool one       = total == 1;
     message += "\n";
+    if (allExcluded)
+        message += "This includes " + std::string(uncounted ? "at least " : "") + formatCount(allExcluded) +
+                   (allExcluded == 1 ? " file or folder" : " files and folders") +
+                   " that the job's rules exclude.\nThe review doesn't show them.\n\n";
+    else if (uncounted)
+        message += "Files that the job's rules exclude are deleted with their folder.\n"
+                   "They couldn't all be counted.\n\n";
     if (permanent)
         message += discards.bin || discards.folder ? "Some of them are deleted permanently."
                    : one                            ? "It is deleted permanently."
@@ -1306,7 +1406,7 @@ bool SyncPresenter::askAboutDeletions() {
         message += std::string(discards.bin ? (one ? "It goes" : "They go") : (one ? "It is moved" : "They are moved")) +
                    (discards.bin ? " to the Recycle Bin." : " to the folder chosen in the settings.");
 
-    const std::string title = total == 1 ? "Delete 1 file or folder?" : "Delete " + formatCount(total) + " files and folders?";
+    const std::string title = one && !uncounted ? "Delete 1 file or folder?" : "Delete " + std::string(uncounted ? "at least " : "") + formatCount(total) + " files and folders?";
     view_.askDeletions(title, message, [this, review = reviewGeneration_](DeletionChoice choice) {
         if (review != reviewGeneration_) return; // Another comparison
         if (choice == DeletionChoice::Review) showOnlyDeletions();
@@ -2909,7 +3009,7 @@ void SyncPresenter::updateCapabilities() {
     caps.reviewing       = hasCompared_;
     caps.busy            = !ready;
     caps.canCompare      = (ready && !validPairs().empty());
-    caps.canSync         = (ready && hasCompared_ && !pendingEdits_ && stats_.activeItems > 0);
+    caps.canSync         = (ready && hasCompared_ && !pendingEdits_ && !countingExcluded_ && stats_.activeItems > 0);
     caps.canAbort        = caps.busy;
     caps.canActOnItems   = (ready && hasCompared_ && !selectedVisibleRows_.empty());
     caps.canDiff         = (ready && hasCompared_ && selectedVisibleRows_.size() == 1);

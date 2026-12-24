@@ -910,6 +910,63 @@ let test_list_folder c tmp =
    | l -> check (Printf.sprintf "one rename, not %d items" (List.length l)) false);
   ignore (ok "close_profile" [])
 
+(* Files that a deletion removes although the review doesn't show them *)
+let test_count_excluded c tmp =
+  let request name args = call_with_prompt_handler c name (Json.Object args) in
+  let ok name args = request name args |> expect_ok ("excluded " ^ name) in
+  let (/) = Filename.concat in
+  let dir name = let p = tmp / name in Unix.mkdir p 0o700; p in
+  let left = dir "excluded_left" and right = dir "excluded_right" in
+  let mkdir p = Unix.mkdir p 0o700 in
+  let review ?(ignored = ["Name *.tmp"; "Name cache"; "Path d/only"]) () =
+    ignore (ok "open_profile" ["root1", Json.string left; "root2", Json.string right;
+      "prefs", Json.Array (List.map (fun i -> Json.string ("ignore = " ^ i)) ignored)]);
+    match Json.member "items" (ok "scan" []) with Some (Json.Array l) -> l | _ -> [] in
+  mkdir (left / "d"); mkdir (left / "d/sub"); mkdir (left / "e");
+  List.iter (fun f -> write_text (left / f) "x") ["d/a"; "d/sub/b"; "d/late.bak"; "e/f"; "file"; "keep"];
+  ignore (review ()); ignore (ok "sync" []);
+  List.iter (fun d -> mkdir (right / d)) ["d/cache"; "d/cache/deep"; "d/only"];
+  List.iter (fun f -> write_text (right / f) "mine")
+    ["d/note.tmp"; "d/cache/one"; "d/cache/deep/two"; "d/sub/x.tmp"];
+  (* An old temporary file of the engine. Counting must not remove it. *)
+  let temp = right / "d/cache/.unison.old.0123456789abcdef0123456789abcdef.unison.tmp" in
+  write_text temp "mine"; Unix.utimes temp 1_500_000_000. 1_500_000_000.;
+  rm_rf (left / "d"); rm_rf (left / "e"); Sys.remove (left / "file");
+  (* d/late.bak was synchronized before it was excluded *)
+  let items = review ~ignored:["Name *.tmp"; "Name cache"; "Path d/only"; "Name *.bak"] () in
+  let index name =
+    let rec at n = function
+      | [] -> -1
+      | i :: _ when Json.member "path" i = Some (Json.String name) -> n
+      | _ :: l -> at (n + 1) l in at 0 items in
+  let args ?(more = []) l = ("folders", Json.Array (List.map (fun (i, side) ->
+    Json.Object ["index", Json.int i; "side", Json.string side]) l)) :: more in
+  let counts ?more l = match Json.member "folders" (ok "count_excluded" (args ?more l)) with
+    | Some (Json.Array l) -> List.map (fun f -> Json.member "count" f, Json.member "complete" f) l
+    | _ -> [] in
+  let is n complete = Some (Json.int n), Some (Json.bool complete) in
+  let d = index "d", "root2" in
+  let before = Sys.readdir (right / "d/cache") in
+  let found = counts [d; index "e", "root2"; index "file", "root2"; index "d", "root1"] in
+  check "excluded files are counted with what is in excluded folders"
+    (found = [is 8 true; is 0 true; is 0 true; is 0 true]);
+  let entries = match List.nth items (index "d") |> Json.member "root2" with
+    | Some r -> Json.member "item_count" r | None -> None in
+  let rec on_disk p = if Sys.is_directory p
+    then Array.fold_left (fun n f -> n + on_disk (p / f)) 1 (Sys.readdir p) else 1 in
+  check "with the item's own count that is all there is"
+    (entries = Some (Json.int (on_disk (right / "d") - 8)));
+  check "counting removes nothing" (Sys.readdir (right / "d/cache") = before && Sys.file_exists temp);
+  check "no time left" (counts [d] ~more:["timeout_ms", Json.int 0] = [is 0 false]);
+  check "nothing to count" (counts [] = []);
+  List.iter (fun (what, args) -> expect_err what "invalid_params" (request "count_excluded" args))
+    [ "no folders", []; "unknown item", args [99, "root2"]; "unknown side", args [fst d, "right"];
+      "too much time", args [d] ~more:["timeout_ms", Json.int 30001] ];
+  ignore (ok "sync" []);
+  check "and all of it is deleted" (not (Sys.file_exists (right / "d")));
+  ignore (ok "close_profile" []);
+  expect_err "no comparison to count in" "invalid_state" (request "count_excluded" (args [d]))
+
 let test_moves c tmp =
   let ok method_name args =
     call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("move " ^ method_name) in
@@ -1305,7 +1362,7 @@ let () =
     (fun () ->
       if only <> None then begin
         let c = spawn_ipc unison_bin unison_dir in
-        if only = Some "folders" then test_list_folder c tmp
+        if only = Some "folders" then (test_list_folder c tmp; test_count_excluded c tmp)
         else test_recycle_bin c tmp unison_dir;
         ignore (call_with_prompt_handler c "quit" (Json.Object []));
         Printf.printf "Selected tests: %d passed, %d failed\n%!" !passed !failed;
@@ -2058,6 +2115,7 @@ let () =
       test_refused_folder c tmp;
       test_compare_methods c tmp;
       test_list_folder c tmp;
+      test_count_excluded c tmp;
       test_moves c tmp;
       test_recycle_bin c tmp unison_dir;
       test_pause c tmp;

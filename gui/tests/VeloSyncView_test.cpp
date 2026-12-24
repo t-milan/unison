@@ -116,6 +116,10 @@ public:
         ++listCalls;
         onOk(folderPage);
     }
+    void countExcluded(const std::vector<FolderRef>& folders, int, std::function<void(std::vector<ExcludedCount>)> onOk,
+                       ErrorFn) override {
+        onOk(std::vector<ExcludedCount>(folders.size(), ExcludedCount{0, true}));
+    }
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
         if (onOk) onOk(DiffResult{"Diff", "-a\n+b\n"});
     }

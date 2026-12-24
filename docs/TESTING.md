@@ -227,6 +227,13 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Excluded files in deleted folders · December 24, 2026
+
+- `test_count_excluded` in [ipc_tests.ml](../test/ipc_tests.ml) counts excluded files, excluded folders with contents and an old temporary file, and checks that counting removes none of them. Together with the item's own count this equals what is on disk. A file excluded only after it was synchronized isn't counted twice. Run it with `folders` after the engine's path. `dune runtest --force` passed, including 511 unit and 5,281 IPC checks.
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) cover a count that is cut short, fails, arrives late or finds the plan changed, two pairs and an earlier engine. All 279 checks and all nine CTest suites passed.
+- A throwaway program ran the real view, presenter and engine offscreen. Of 476 deletions, 403 were excluded files. The question appeared within 80 ms and accepting deleted all of them. 23 of 24 runs passed. One failed at its first copy, before any of this is used, while the engine suite was running. It had reached the program's own limit of 5 seconds. Its cause was not confirmed, and it didn't happen again with eight copies running at once.
+- Not run: a slow or disconnected drive, a remote replica and the window on screen.
+
 ## Listing the rest of a folder · December 24, 2026
 
 - `test_list_folder` in [ipc_tests.ml](../test/ipc_tests.ml) compares the listing with the files on disk for new, deleted, changed and renamed folders, a few entries at a time. It also covers name order, two sessions, a changed direction, a file added after Compare and refused requests. Run it alone by adding `folders` after the engine's path. `dune runtest --force` passed, including 511 unit and 5,260 IPC checks.

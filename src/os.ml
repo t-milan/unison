@@ -167,6 +167,19 @@ let rec keepChild fspath path =
 and childrenOf fspath path =
   List.filter (keepChild fspath path) (allChildrenOf fspath path)
 
+and listing fspath path =
+  let is_dir st = st.Unix.LargeFile.st_kind = Unix.S_DIR in
+  Util.convertUnixErrorsToTransient "scanning directory" (fun () ->
+    let dir = Fspath.concat fspath path in
+    let entries = match Fs.directory_stats dir with
+      | Some entries -> List.map (fun (n, st) -> (Name.fromString n, st)) entries
+      | None -> List.map (fun n -> (n, None)) (allChildrenOf fspath path) in
+    List.map (fun (name, st) ->
+      let st = match st with
+        | Some st -> st
+        | None -> Fs.lstat (Fspath.concat fspath (Path.child path name)) in
+      (name, is_dir st)) entries)
+
 (* Same children as [childrenOf], each with its [lstat] result where the
    directory listing provides one. *)
 and childrenWithStats fspath path =

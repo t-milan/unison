@@ -1,6 +1,6 @@
 # ADR-0016 · Reviewing large folder deletions
 
-**Accepted · December 24, 2026.** Steps 1 to 3 of the [order of work](#order-of-work) are implemented.
+**Accepted · December 24, 2026.** All steps of the [order of work](#order-of-work) are implemented.
 
 ## Context
 
@@ -64,7 +64,11 @@ The desktop asks before it sends the first `sync`, once for all pairs, if the pl
 
 ### 4. Mention excluded files
 
-`list_folder` also gets `excluded: true`, which walks the folder on disk and returns `{excluded_count, excluded_bytes, complete}`. The desktop requests it for the folders named in the prompt and adds "and 12 excluded files". The walk polls for `abort` and stops after two seconds per prompt. `complete: false` then reads "at least 12".
+When the user starts Sync, the desktop asks `count_excluded` how many excluded files and folders there are in the folders to be deleted. This walks them on disk, for at most two seconds in all. They count towards the 100, and the question says how many there are. If the time runs out it says "at least". Being cut short is no reason to ask by itself.
+
+Below 100 the user isn't told. A question or a mark for every folder with a `Thumbs.db` in it would be ignored before long.
+
+A method of its own takes many folders with one time limit. A flag on `list_folder`, as first proposed, would have needed a request for each. The walk doesn't use the engine's usual listing, because that removes old temporary files.
 
 Sync still deletes such a folder. Refusing would let temporary files block routine deletions.
 
@@ -82,11 +86,12 @@ Sync still deletes such a folder. Refusing would let temporary files block routi
 | 1. Correct remainder (done) | Presenter | The first three cases above in the [presenter tests](../../gui/tests/SyncPresenter_test.cpp), a renamed folder. Size and date filters are still to be checked |
 | 2. Prompt (done) | Presenter, view, settings text | Several pairs, reversed directions, hidden deletions, both exits keep the review, `dangerous_paths` asks only once |
 | 3. `list_folder` (done) | Engine, C++ client, presenter, [ADR-0005](0005-ipc-json-rpc-protocol.md) | [Live IPC tests](../../test/ipc_tests.ml): all pages together equal the files on disk for the first three cases, name order across pages, parked sessions, errors, an earlier engine |
-| 4. Excluded files | Engine, client | Case `d`, an excluded folder with contents, cancellation, a slow drive |
+| 4. Excluded files (done) | Engine, client | Case `d`, an excluded folder with contents, the time limit. A slow drive is still to be tried |
 
 Steps 1 and 2 need no engine change and remove the misleading counts. They can ship first.
 
 ## Open questions
 
+- Excluded files in a folder that is replaced by a file, or deleted inside a renamed folder, aren't counted. Should they be?
 - Should replacing a folder with a file count as a deletion in the prompt? It removes as much, but the plan calls it an update.
 - Search knows only the listed entries. **Overview** counts the others, but shows only listed subfolders. Should search ask the engine, or say that some folders aren't fully listed?

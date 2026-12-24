@@ -53,6 +53,14 @@ public:
     // One level of a folder in the item at index. Fails with "unknown_method" on earlier engines.
     virtual void listFolder(int index, bool left, const std::string& path, int offset, int limit,
                             std::function<void(FolderPage)> onOk, ErrorFn onErr) = 0;
+    // For folders given by the index of their item and the side. One answer for each. Reads
+    // the disk, for at most timeoutMs in all. Fails with "unknown_method" on earlier engines.
+    struct FolderRef {
+        int index;
+        bool left;
+    };
+    virtual void countExcluded(const std::vector<FolderRef>& folders, int timeoutMs,
+                               std::function<void(std::vector<ExcludedCount>)> onOk, ErrorFn onErr) = 0;
     virtual void diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) = 0;
     virtual void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) = 0;
     virtual void replyPrompt(int promptId, bool accept) = 0;

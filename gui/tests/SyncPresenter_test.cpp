@@ -242,6 +242,27 @@ public:
         if (deferList) pendingList = reply;
         else reply();
     }
+    std::map<int, ExcludedCount> excluded; // By index. Without an entry, none
+    std::string excludedError;
+    std::vector<size_t> excludedCalled;
+    bool deferExcluded = false;
+    std::function<void()> pendingExcluded;
+    void countExcluded(const std::vector<FolderRef>& refs, int, std::function<void(std::vector<ExcludedCount>)> onOk,
+                       ErrorFn onErr) override {
+        excludedCalled.push_back(refs.size());
+        auto reply = [this, refs, onOk, onErr]() {
+            if (!excludedError.empty()) {
+                onErr(excludedError, "refused");
+                return;
+            }
+            std::vector<ExcludedCount> counts;
+            for (const auto& ref : refs)
+                counts.push_back(excluded.count(ref.index) ? excluded[ref.index] : ExcludedCount{0, true});
+            onOk(std::move(counts));
+        };
+        if (deferExcluded) pendingExcluded = reply;
+        else reply();
+    }
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
         if (onOk) onOk(nextDiff);
     }
@@ -830,16 +851,85 @@ int main() {
         v.onSync();
         check("the next comparison forgets it", v.deletionTitle.empty());
 
+        // Files that the rules exclude count, although the review doesn't show them
+        e.excluded[0] = {12, true};
+        compare({deletion(0, "a", 90), deletion(1, "b", 5)});
+        v.onSync();
+        check("excluded files count", v.deletionTitle == "Delete 107 files and folders?" &&
+              says("E:\\Photos\\a  (102, 12 excluded)\n") && says("E:\\Photos\\b  (5)\n") &&
+              says("This includes 12 files and folders that the job's rules exclude."));
+        e.excluded[0] = {12, false};
+        compare({deletion(0, "a", 90)});
+        v.onSync();
+        check("a count cut short says so", v.deletionTitle == "Delete at least 102 files and folders?" && says("at least 12 files"));
+        e.excluded[0] = {0, false};
+        compare({deletion(0, "a", 200)});
+        v.onSync();
+        check("even with nothing found yet", v.deletionTitle == "Delete at least 200 files and folders?" &&
+              says("couldn't all be counted"));
+        compare({deletion(0, "a", 50)});
+        v.onSync();
+        check("but that alone doesn't ask", v.deletionTitle.empty() && e.syncConfirmed.size() == 1);
+        e.excluded.clear();
+        e.excludedCalled.clear();
+        compare({deletion(0, "f", 1), deletion(1, "x", 5, false), makeItem(2, "n", "left_to_right", false, false, 1, true, false)});
+        v.onSync();
+        check("only folders are looked into", e.excludedCalled == std::vector<size_t>{1} && e.syncConfirmed.size() == 1);
+
+        // While the engine is still looking
+        e.deferExcluded = true;
+        e.excluded[0]   = {300, true};
+        compare({deletion(0, "a", 5)});
+        v.onSync();
+        const size_t looking = e.excludedCalled.size();
+        v.onSync();
+        check("Sync waits for the count", e.excludedCalled.size() == looking && !v.caps.canSync && e.syncConfirmed.empty() &&
+              v.status.find("excluded files") != std::string::npos);
+        e.pendingExcluded();
+        check("then asks", v.deletionTitle == "Delete 305 files and folders?" && v.caps.canSync);
+        compare({deletion(0, "a", 5)});
+        v.onSync();
+        v.onSetDirection({0}, "skip");
+        e.pendingExcluded();
+        check("a changed plan has to be confirmed again", v.deletionTitle.empty() && e.syncConfirmed.empty() &&
+              v.status.find("plan has changed") != std::string::npos);
+        compare({deletion(0, "a", 5)});
+        v.onSync();
+        const auto lateCount = e.pendingExcluded;
+        v.onCompare();
+        lateCount();
+        check("a late count is dropped", v.deletionTitle.empty() && e.syncConfirmed.empty() && v.caps.canSync);
+        e.deferExcluded = false;
+        e.excluded.clear();
+
+        e.excludedError = "transient";
+        compare({deletion(0, "a", 200)});
+        v.onSync();
+        check("a failed count is not taken for none", says("couldn't all be counted"));
+
         // Two pairs, 60 each
+        e.excludedError.clear();
+        e.excluded[0] = {1, true};
         v.onAddFolderPair();
         v.onFolderPathChanged(1, false, "C:/L2");
         v.onFolderPathChanged(1, true, "//nas/share");
         compare({deletion(0, "a", 60)});
         v.onSync();
-        check("pairs count together", v.deletionTitle == "Delete 120 files and folders?" &&
-                                          says("E:\\Photos\\a  (60)") && says("\\\\nas\\share\\a  (60)"));
+        check("pairs count together", v.deletionTitle == "Delete 122 files and folders?" &&
+                                          says("E:\\Photos\\a  (61, 1 excluded)") &&
+                                          says("\\\\nas\\share\\a  (61, 1 excluded)"));
         v.answerDeletions(DeletionChoice::Delete);
         check("one answer covers both", e.syncConfirmed == std::vector<bool>({true, true}));
+
+        e.excludedError = "unknown_method";
+        e.excludedCalled.clear();
+        compare({deletion(0, "a", 60)});
+        v.onSync();
+        check("an earlier engine asks as before", v.deletionTitle == "Delete 120 files and folders?" && !says("exclude"));
+        v.answerDeletions(DeletionChoice::Cancel);
+        v.onSync();
+        check("and isn't asked again", e.excludedCalled.size() == 1);
+        e.excludedCalled.clear();
 
         auto settings = v.settings;
         settings.confirmBigDeletes = false;

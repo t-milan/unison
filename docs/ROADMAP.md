@@ -39,7 +39,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [x] [Count everything](TESTING.md#remaining-items-of-a-folder--december-24-2026) that the review doesn't list in a folder.
 - [x] [Ask once](USER_GUIDE.md#large-deletions) before a Sync that deletes at least 100 files and folders. See the [checks](TESTING.md#question-before-large-deletions--december-24-2026).
 - [x] [List everything in a folder](USER_GUIDE.md#list-the-rest-of-a-folder) on request. See the [checks](TESTING.md#listing-the-rest-of-a-folder--december-24-2026).
-- [ ] Continue the [review of large folder deletions](adr/0016-large-deletion-review.md). Next, mention excluded files, which are deleted with their folder. Then decide whether search should cover files that aren't listed.
+- [x] [Count excluded files](USER_GUIDE.md#large-deletions) that are deleted with their folder. See the [checks](TESTING.md#excluded-files-in-deleted-folders--december-24-2026).
+- [ ] Try the question before large deletions on real folders, including a USB hard drive, where two seconds may be too short to count excluded files. Then settle the [open questions](adr/0016-large-deletion-review.md#open-questions), such as whether search should cover files that aren't listed.
 - [ ] Warn about overlapping pairs. Estimate space for staging and state files per volume. Space estimates must never replace error handling during writes.
 - [x] Show [comparison and transfer progress](USER_GUIDE.md#follow-progress), including elapsed time, phase, path, entries checked, active pair and overall transfer progress. [Cancellation and lock checks](TESTING.md#comparison-and-transfer-progress) cover live scan and transfer interruptions.
 - [x] Show a [sync progress window](USER_GUIDE.md#the-progress-window) with a time estimate, item counts, speed charts and **Pause**. The charts are VeloUI's `TimeChart`. [Checks](TESTING.md#sync-progress-window) cover the tracker, the window and a live sync.

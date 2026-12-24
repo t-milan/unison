@@ -16,6 +16,9 @@ val createUnisonDir : unit -> unit
 val childrenOf : Fspath.t -> Path.local -> Name.t list
 val childrenWithStats :
   Fspath.t -> Path.local -> (Name.t * Unix.LargeFile.stats option) list
+(* Everything in the directory, and whether each is a directory itself and not
+   a link to one. Unlike the above, this never removes old temporary files. *)
+val listing : Fspath.t -> Path.local -> (Name.t * bool) list
 type link = { target : string; directory : bool option }
 val mlink : link Umarshal.t
 val readLink : Fspath.t -> Path.local -> link

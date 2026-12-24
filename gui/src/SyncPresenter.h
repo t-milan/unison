@@ -7,7 +7,9 @@
 #include <functional>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
+#include <tuple>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -74,7 +76,12 @@ private:
 
     void runSync();
     void startSync(bool deletionsConfirmed);
-    bool askAboutDeletions();
+    // The folders to be deleted, as pair, index and side, and what is excluded in them
+    using ExcludedCounts = std::map<std::tuple<int, int, bool>, ExcludedCount>;
+    ExcludedCounts foldersToDelete() const;
+    void countExcluded(std::shared_ptr<ExcludedCounts> counts, std::chrono::steady_clock::time_point deadline);
+    void finishCounting(const ExcludedCounts& counts);
+    bool askAboutDeletions(const ExcludedCounts& excluded);
     void showOnlyDeletions();
     void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, bool aborted = false);
     void failSync(const std::string& code, const std::string& message);
@@ -181,6 +188,8 @@ private:
     uint64_t reviewGeneration_ = 0;
     int pendingEdits_ = 0;
     bool loadingFolder_    = false;
+    bool countingExcluded_ = false; // Before the question about deletions
+    bool canCountExcluded_ = true;
     bool canListFolders_   = true; // Until an earlier engine says otherwise
     bool foundArchives_    = false;
     std::set<int> emptiedPairs_; // Pairs in which the engine found one side emptied
