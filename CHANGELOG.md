@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Development since the upstream Unison 2.54.0 fork. The version string `2.54.0-fork` covers multiple development revisions. Record the Git revision when comparing builds.
+No changes yet.
+
+## 0.1.0-preview.1 · December 24, 2026
+
+The [first public preview](https://github.com/t-milan/unison/releases/tag/v0.1.0-preview.1), with all changes since the fork from upstream Unison 2.54.0. The engine's version string `2.54.0-fork` covers multiple development revisions. Record the Git revision when comparing builds.
 
 ### Compatibility
 

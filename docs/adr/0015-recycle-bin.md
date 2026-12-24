@@ -52,4 +52,4 @@ So the engine has to compare sizes with the drive's bin limit itself. Windows ke
 
 - Replacing thousands of files adds about 30 ms each. Skipping the shell's copy hooks didn't help, and one operation for many files took 10 ms each. Can that be used without delaying each replacement's result?
 - What does Windows remove when a new item fits the limit but not beside the existing ones? Test this on a disposable volume.
-- Hard drives, FAT32, exFAT and USB sticks are untested.
+- It worked on a hard drive and a USB stick when tried by hand. FAT32 and exFAT haven't been tested specifically.

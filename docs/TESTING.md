@@ -437,7 +437,9 @@ Working tree based on `71e90ad5`, December 24, 2026, on NVMe with NTFS. The engi
 - A 53 GB sparse file was moved to the chosen folder. Before, Sync read all of it to check that it hadn't changed, as it does for any deletion.
 - The real window and engine ran offscreen at 100% scale with a renamed folder, changes and deletions. The settings, plan and report were checked by eye.
 
-Not checked: hard drives, FAT32, exFAT, USB sticks, real network shares, a full bin, and other display scales. The button that opens the Recycle Bin wasn't clicked.
+The Recycle Bin was also tried by hand on a hard drive and on a USB stick in December 2026, and worked on both. The stick's file system and the number of files weren't noted.
+
+Not checked: FAT32 and exFAT specifically, real network shares, a full bin, and other display scales. The button that opens the Recycle Bin wasn't clicked.
 
 ### Renames and moves
 
