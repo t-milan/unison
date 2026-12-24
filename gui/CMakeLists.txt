@@ -31,7 +31,8 @@ target_compile_definitions(unison_gui_core PUBLIC
     VELOUNISON_VERSION="${VELOUNISON_VERSION}" VELOUNISON_REVISION="${VELOUNISON_REVISION}")
 if(MINGW)
     target_compile_options(unison_gui_core PRIVATE -Wall -Wextra)
-    target_link_options(unison_gui_core PUBLIC -static-libgcc -static-libstdc++)
+    # Every compiler runtime, or some toolchains need their libwinpthread-1.dll
+    target_link_options(unison_gui_core PUBLIC -static)
 endif()
 
 # VeloUI view library (shared between unison-gui executable and offscreen UI tests)
