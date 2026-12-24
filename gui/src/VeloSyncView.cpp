@@ -500,7 +500,7 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
                             </Grid>
                             <Grid row="1" columns="*,auto" columnspacing="6">
                                 <CheckBox id="chkBigDel" column="0"
-                                          text="Confirm before large deletions (root emptied)"
+                                          text="Confirm before large deletions"
                                           checked="true" valign="center" />
                                 <InfoBadge id="infoBigDel" column="1" valign="center" />
                             </Grid>
@@ -3002,7 +3002,8 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
 
     wireInfo(
         "infoBigDel",
-        "Asks for explicit confirmation before syncing if an entire folder root would be emptied (Unison's 'confirmbigdel' safety guard).\n\n"
+        "Asks once before a sync that would delete 100 or more files and folders, or if one of the folders was emptied since the last sync "
+        "(Unison's 'confirmbigdel' preference).\n\n"
         "Why it exists: Protects against accidentally wiping a replica if an external drive, network share, or mount point is temporarily disconnected.");
 
     wireInfo(
@@ -3567,6 +3568,17 @@ void VeloSyncView::askConfirm(const std::string& title, const std::string& messa
                                          [this, onAnswer = std::move(onAnswer)](int button) {
                                              questionBox_ = nullptr;
                                              onAnswer(button == 1);
+                                         });
+}
+
+void VeloSyncView::askDeletions(const std::string& title, const std::string& message,
+                                std::function<void(DeletionChoice)> onChoice) {
+    questionBox_ = &velo::showMessageBox(window_, title, message, {"Review deletions", "Cancel", "Delete and sync"},
+                                         [this, onChoice = std::move(onChoice)](int button) {
+                                             questionBox_ = nullptr;
+                                             onChoice(button == 0   ? DeletionChoice::Review
+                                                      : button == 2 ? DeletionChoice::Delete
+                                                                    : DeletionChoice::Cancel);
                                          });
 }
 

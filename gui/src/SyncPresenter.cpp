@@ -102,6 +102,35 @@ int64_t entryCount(const ReconItem& item) {
     return std::max(side ? side->itemCount : 1, 1);
 }
 
+// Deleting this many files and folders in one sync needs a confirmation
+constexpr int64_t kManyDeletions = 100;
+
+// How many files and folders the action deletes. Not those it replaces.
+int64_t deletedEntries(const ReconItem& item) {
+    if (item.kind == "problem" || item.isConflict ||
+        (item.direction != "left_to_right" && item.direction != "right_to_left")) return 0;
+    if (item.isDeletion) return entryCount(item);
+    int64_t count = 0;
+    if (isRename(item)) {
+        for (const auto& change : item.changes) {
+            const auto inside = changeActionFor(item, change);
+            if (inside == SyncActionIcon::DeleteLeft || inside == SyncActionIcon::DeleteRight)
+                count += std::max(change.itemCount, 1);
+        }
+    }
+    return count;
+}
+
+// Message boxes don't wrap. Keep both ends of a long path, and whole UTF-8 characters.
+std::string shortenPath(const std::string& path, size_t limit = 80) {
+    if (path.size() <= limit) return path;
+    auto continues = [&](size_t at) { return at < path.size() && (static_cast<unsigned char>(path[at]) & 0xC0) == 0x80; };
+    size_t head = limit / 3, tail = path.size() - (limit - head);
+    while (head > 0 && continues(head)) --head;
+    while (continues(tail)) ++tail;
+    return path.substr(0, head) + "..." + path.substr(tail);
+}
+
 double toSeconds(std::chrono::steady_clock::time_point time) {
     return std::chrono::duration<double>(time.time_since_epoch()).count();
 }
@@ -1013,6 +1042,7 @@ void SyncPresenter::comparePairStep(size_t stepIdx, std::vector<size_t> validPai
                     return;
                 }
                 if (res.foundArchives) foundArchives_ = true;
+                if (!res.dangerousPaths.empty()) emptiedPairs_.insert(static_cast<int>(pairIdx));
                 equalCount_ += res.equalCount;
                 equalBytes_ += res.equalBytes;
                 for (auto& eq : res.equalItems) eq.pairIndex = static_cast<int>(pairIdx);
@@ -1077,6 +1107,7 @@ void SyncPresenter::clearResults() {
     hasScanResult_ = false;
     activeEnginePair_ = -1;
     foundArchives_ = false;
+    emptiedPairs_.clear();
     allItems_.clear();
     equalItems_.clear();
     equalCount_ = 0;
@@ -1136,9 +1167,100 @@ void SyncPresenter::finishCompare(bool anyEqualUpdates) {
 
 void SyncPresenter::runSync() {
     if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || stats_.activeItems == 0) return;
+    if (validPairs().empty()) return;
+    if (!settings_.confirmBigDeletes || !askAboutDeletions()) startSync(false);
+}
+
+// Before anything starts, so that cancelling keeps the review. The engine's own
+// question comes later, once per pair, and only about emptied folders.
+bool SyncPresenter::askAboutDeletions() {
+    struct Deletion {
+        int64_t count;
+        const ReconItem* item;
+    };
+    std::vector<Deletion> deletions;
+    int64_t total = 0;
+    bool emptied  = false;
+    Discards discards;
+    bool untracked = false; // Deleted without a word from the engine on where to
+    for (const auto& item : allItems_) {
+        const int64_t count = deletedEntries(item);
+        if (count == 0) continue;
+        total += count;
+        deletions.push_back({count, &item});
+        emptied = emptied || emptiedPairs_.count(item.pairIndex) > 0;
+        const auto& to = item.direction == "right_to_left" ? item.discardsLeft : item.discardsRight;
+        discards.bin += to.bin;
+        discards.folder += to.folder;
+        discards.permanent += to.permanent;
+        if (!to.bin && !to.folder && !to.permanent) untracked = true;
+    }
+    if (total < kManyDeletions && !emptied) return false;
+
+    std::stable_sort(deletions.begin(), deletions.end(),
+                     [](const Deletion& a, const Deletion& b) { return a.count > b.count; });
+    std::string message;
+    if (emptied)
+        message = "One of the folders was emptied since the last sync. If you didn't expect that,\n"
+                  "cancel and check that the right drive is connected.\n\n";
+    constexpr size_t kShown = 5;
+    int64_t others = total;
+    for (size_t i = 0; i < std::min(deletions.size(), kShown); ++i) {
+        const auto& [count, item] = deletions[i];
+        const bool left  = item->direction == "right_to_left";
+        const auto& pair = pairs_[static_cast<size_t>(item->pairIndex)];
+        const auto& side = left ? item->root1 : item->root2;
+        std::string path = left ? pair.left : pair.right;
+        if (!item->path.empty()) {
+            if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
+            path += pathOn(side, item->path);
+        }
+        if (path.find("://") == std::string::npos) std::replace(path.begin(), path.end(), '/', '\\');
+        message += shortenPath(path);
+        std::string note = count > 1 ? formatCount(count) : "";
+        if (isRename(*item)) note += note.empty() ? "in the renamed folder" : " in the renamed folder";
+        else if (side && side->status != "unchanged") note += note.empty() ? "changed there" : ", changed there";
+        if (!note.empty()) message += "  (" + note + ")";
+        message += "\n";
+        others -= count;
+    }
+    if (others > 0) message += "and " + formatCount(others) + " more\n";
+
+    const bool permanent = discards.permanent > 0 || untracked;
+    const bool one       = total == 1;
+    message += "\n";
+    if (permanent)
+        message += discards.bin || discards.folder ? "Some of them are deleted permanently."
+                   : one                            ? "It is deleted permanently."
+                                                    : "They are deleted permanently.";
+    else if (discards.bin && discards.folder)
+        message += "They go to the Recycle Bin, or to the folder chosen in the settings.";
+    else
+        message += std::string(discards.bin ? (one ? "It goes" : "They go") : (one ? "It is moved" : "They are moved")) +
+                   (discards.bin ? " to the Recycle Bin." : " to the folder chosen in the settings.");
+
+    const std::string title = total == 1 ? "Delete 1 file or folder?" : "Delete " + formatCount(total) + " files and folders?";
+    view_.askDeletions(title, message, [this, review = reviewGeneration_](DeletionChoice choice) {
+        if (review != reviewGeneration_) return; // Another comparison
+        if (choice == DeletionChoice::Review) showOnlyDeletions();
+        else if (choice == DeletionChoice::Delete) startSync(true);
+    });
+    return true;
+}
+
+void SyncPresenter::showOnlyDeletions() {
+    ViewFilterState deletions;
+    deletions.showLeftToRight = deletions.showRightToLeft = false;
+    deletions.showConflicts = deletions.showExcluded = false;
+    view_.onFiltersChanged(deletions);
+}
+
+void SyncPresenter::startSync(bool deletionsConfirmed) {
+    if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || stats_.activeItems == 0) return;
     auto vp = validPairs();
     if (vp.empty()) return;
 
+    deletionsConfirmed_ = deletionsConfirmed;
     state_ = BusyState::Syncing;
     abortRequested_ = false;
     closeAfterSync_ = false;
@@ -1165,7 +1287,7 @@ void SyncPresenter::runSync() {
     if (vp.size() == 1 && activeEnginePair_ == static_cast<int>(vp[0])) {
         pairStates_[vp[0]] = SyncReport::PairState::Interrupted;
         engine_.sync(
-            !settings_.confirmBigDeletes,
+            deletionsConfirmed_ || !settings_.confirmBigDeletes,
             [this, pair = vp[0]](SyncResult res) {
                 pairStates_[pair] = SyncReport::PairState::Finished;
                 recycled_ += res.recycled;
@@ -1220,7 +1342,7 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         }
         const size_t pair = validPairIndices[stepIdx];
         pairStates_[pair] = SyncReport::PairState::Interrupted;
-        engine_.sync(!settings_.confirmBigDeletes,
+        engine_.sync(deletionsConfirmed_ || !settings_.confirmBigDeletes,
             [this, stepIdx, pair, validPairIndices](SyncResult res) mutable {
                 pairStates_[pair] = SyncReport::PairState::Finished;
                 recycled_ += res.recycled;

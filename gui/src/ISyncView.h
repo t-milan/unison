@@ -209,6 +209,9 @@ struct UnsavedPrompt {
 };
 enum class UnsavedChoice { Save, Discard, Cancel };
 
+// Asked before a sync that deletes a lot
+enum class DeletionChoice { Review, Cancel, Delete };
+
 // Pure View interface (no VeloUI / SDL types) so SyncPresenter can be unit-tested standalone.
 class ISyncView {
 public:
@@ -248,6 +251,9 @@ public:
     // Cancelling is the default and the answer if the question is dismissed
     virtual void askConfirm(const std::string& title, const std::string& message, const std::string& acceptLabel,
                             const std::string& cancelLabel, std::function<void(bool accepted)> onAnswer) = 0;
+    // Reviewing is the default. Dismissing the question cancels.
+    virtual void askDeletions(const std::string& title, const std::string& message,
+                              std::function<void(DeletionChoice)> onChoice) = 0;
     virtual void closeWindow() = 0; // Without asking
 
     // User action callbacks wired by Presenter

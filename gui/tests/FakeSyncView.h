@@ -92,6 +92,13 @@ public:
         question = t;
         answer   = std::move(onAnswer);
     }
+    std::string deletionTitle, deletionMessage;
+    std::function<void(DeletionChoice)> answerDeletions;
+    void askDeletions(const std::string& t, const std::string& m, std::function<void(DeletionChoice)> onChoice) override {
+        deletionTitle   = t;
+        deletionMessage = m;
+        answerDeletions = std::move(onChoice);
+    }
     void closeWindow() override { closed = true; }
 };
 

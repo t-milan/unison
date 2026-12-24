@@ -7,6 +7,7 @@
 #include <functional>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -72,6 +73,9 @@ private:
     void forceCancelCompare();
 
     void runSync();
+    void startSync(bool deletionsConfirmed);
+    bool askAboutDeletions();
+    void showOnlyDeletions();
     void syncPairStep(size_t stepIdx, std::vector<size_t> validPairIndices, bool aborted = false);
     void failSync(const std::string& code, const std::string& message);
     void endSync(bool cancelled, std::optional<ErrorText> failure);
@@ -175,6 +179,8 @@ private:
     uint64_t reviewGeneration_ = 0;
     int pendingEdits_ = 0;
     bool foundArchives_    = false;
+    std::set<int> emptiedPairs_; // Pairs in which the engine found one side emptied
+    bool deletionsConfirmed_ = false; // For the current sync, so the engine needn't ask
     int activeEnginePair_  = -1; // Which pairIndex is currently scanned & open in the engine
 
     std::vector<ReconItem> allItems_;

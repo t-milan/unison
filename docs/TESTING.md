@@ -227,6 +227,12 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Question before large deletions · December 24, 2026
+
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) cover 99 and more deletions, each answer, a late answer, two pairs, skipped and reversed actions, single files, renamed folders, long paths, an emptied folder and the setting turned off. The [view tests](../gui/tests/VeloSyncView_test.cpp) click each button. All 240 and 84 checks and all nine CTest suites passed.
+- A throwaway program ran the real view, presenter and engine offscreen on disposable folders. Reviewing deleted nothing, accepting deleted 355 files and folders, and after emptying a folder the engine didn't ask a second time. The Recycle Bin was off for the deletions. Pictures of the question were checked in the light theme at 100% scale.
+- Not run: the window on screen, the dark theme, other scales, and network drives. The engine did not change and its suite was not repeated.
+
 ## Remaining items of a folder · December 24, 2026
 
 - A probe ran the bundled engine (SHA-256 prefix `f27d5942`) on disposable folders. The [proposal](adr/0016-large-deletion-review.md#context) lists what the review got and what Sync deleted.

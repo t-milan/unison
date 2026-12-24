@@ -124,6 +124,14 @@ Files and folders that Sync deletes, and the old versions of files that it repla
 - If a file can't be moved to the Recycle Bin, for example because it is open, it stays in place and the action fails.
 - Moving a file to the bin takes about 0.03 seconds. That adds up if a sync replaces thousands of files. A deleted folder counts as one.
 
+### Large deletions
+
+If a sync would delete 100 or more files and folders, or if one of the folders was emptied since the last sync, the app asks first. The number covers all folder pairs and everything inside deleted folders, but not replaced files or files that your rules exclude. **Changed there** means that something in the folder was edited on the side where it is about to be deleted.
+
+- **Review deletions** shows only the deletions. Uncheck those you want to keep, then use **Show all changes** and sync.
+- **Cancel** changes nothing and keeps the comparison.
+- To turn the question off for a job, clear **Confirm before large deletions** under **Synchronization** (F8).
+
 ### After a sync
 
 **Last sync** at the bottom right, also in the **View** menu, shows how the last sync ended. For each folder pair it counts the actions that were completed, failed, skipped or not done. Problems are grouped by cause with advice on what to do. Point at a path to read the engine's own message. **Copy report** copies everything, including your folder and file names. Remove private names before you post it.

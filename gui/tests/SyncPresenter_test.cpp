@@ -173,6 +173,8 @@ public:
                     item.direction  = direction;
                     item.isConflict = false;
                     item.forced     = (direction != item.defaultDirection);
+                    const auto& source = direction == "left_to_right" ? item.root1 : item.root2;
+                    item.isDeletion    = source && source->type == "absent";
                 }
                 edited.push_back(item);
             }
@@ -209,8 +211,10 @@ public:
         if (onOk) onOk(nextDiff);
     }
 
-    void sync(bool, std::function<void(SyncResult)> onOk, ErrorFn onErr) override {
+    std::vector<bool> syncConfirmed;
+    void sync(bool confirmed, std::function<void(SyncResult)> onOk, ErrorFn onErr) override {
         ++syncCalls;
+        syncConfirmed.push_back(confirmed);
         if (deferSync) {
             pendingSyncError = std::move(onErr);
             pendingSyncOk = std::move(onOk);
@@ -504,6 +508,159 @@ int main() {
         check("a renamed folder's note counts everything", v.rows.size() == 1 && v.rows[0].folderNote == "303 items");
         v.onToggleExpanded(0);
         check("and so does its last row", v.rows.size() == 3 && last() == "... 302 more items");
+    }
+
+    // A sync that deletes a lot asks once before it starts
+    {
+        FakeSyncView v;
+        FakeEngineClient e;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "E:/Photos/");
+        auto deletion = [&](int index, const std::string& path, int entries, bool right = true) {
+            auto item = makeItem(index, path, right ? "left_to_right" : "right_to_left", false, true, 0, !right, right);
+            auto& side = right ? item.root2 : item.root1;
+            side->type      = entries > 1 ? "dir" : "file";
+            side->status    = "unchanged";
+            side->itemCount = entries;
+            (right ? item.root1 : item.root2)->status = "deleted";
+            (right ? item.discardsRight : item.discardsLeft).bin = 1;
+            return item;
+        };
+        auto compare = [&](std::vector<ReconItem> items) {
+            e.nextScan.items = std::move(items);
+            v.onCompare();
+            v.deletionTitle.clear();
+            v.deletionMessage.clear();
+            e.syncConfirmed.clear();
+        };
+        auto says = [&](const char* text) { return v.deletionMessage.find(text) != std::string::npos; };
+
+        compare({deletion(0, "a", 99)});
+        v.onSync();
+        check("99 deletions don't ask", v.deletionTitle.empty() && e.syncConfirmed == std::vector<bool>{false});
+
+        auto edited = deletion(1, "c/d", 51);
+        edited.root2->status = "modified";
+        auto copy = makeItem(2, "new.txt", "left_to_right", false, false, 10, true, false);
+        compare({deletion(0, "a", 6001), edited, copy});
+        v.onSync();
+        check("many deletions ask before anything starts",
+              v.deletionTitle == "Delete 6,052 files and folders?" && e.syncConfirmed.empty() && !p.isBusy());
+        check("the question names folders and what becomes of them",
+              says("E:\\Photos\\a  (6,001)\n") && says("E:\\Photos\\c\\d  (51, changed there)\n") && !says("new.txt") &&
+                  !says("more") && says("They go to the Recycle Bin."));
+        v.answerDeletions(DeletionChoice::Cancel);
+        check("Cancel keeps the review", e.syncConfirmed.empty() && v.caps.canSync && v.stats.activeItems == 3);
+        v.onSync();
+        v.answerDeletions(DeletionChoice::Review);
+        check("Review shows only the deletions", e.syncConfirmed.empty() && v.stats.hiddenActions == 1 &&
+                                                     v.stats.hiddenDeletes == 0 && v.caps.canSync);
+        v.onSync();
+        v.answerDeletions(DeletionChoice::Delete);
+        check("accepting syncs, and the engine needn't ask again", e.syncConfirmed == std::vector<bool>{true});
+        v.onFiltersChanged({});
+
+        // The answer to a question about an earlier comparison
+        compare({deletion(0, "a", 200)});
+        v.onSync();
+        const auto late = v.answerDeletions;
+        v.onCompare();
+        late(DeletionChoice::Delete);
+        check("a late answer doesn't sync another comparison", e.syncConfirmed.empty());
+
+        // A skipped deletion doesn't count, a reversed copy does
+        compare({deletion(0, "a", 200)});
+        v.onSetDirection({0}, "skip");
+        check("nothing left to sync", !v.caps.canSync && v.deletionTitle.empty());
+        auto created = deletion(0, "b", 150);
+        created.isDeletion = false;
+        created.direction = created.defaultDirection = "right_to_left";
+        created.root2->status = "created";
+        compare({created});
+        v.onSync();
+        check("copying a folder doesn't ask", v.deletionTitle.empty() && e.syncConfirmed.size() == 1);
+        compare({created});
+        v.onSetDirection({0}, "left_to_right");
+        v.onSync();
+        check("turning the copy into a deletion does", v.deletionTitle == "Delete 150 files and folders?");
+
+        // Many single files, on the left
+        std::vector<ReconItem> files;
+        for (int i = 0; i < 100; ++i) {
+            files.push_back(deletion(i, "f" + std::to_string(i), 1, false));
+            files.back().discardsLeft = {0, 0, i == 0 ? 0 : 1};
+        }
+        compare(files);
+        v.onSync();
+        check("files are counted beyond the first five", says("C:\\L\\f0\n") && says("C:\\L\\f4\n") && !says("f5") &&
+                                                             says("and 95 more\n") && says("They are deleted permanently."));
+        files[1].discardsLeft = {1, 0, 0};
+        compare(files);
+        v.onSync();
+        check("mixed destinations are said to be so", says("Some of them are deleted permanently."));
+
+        // Deletions inside a renamed folder
+        auto renamed = makeItem(0, "Old", "left_to_right", false, false, 0, true, true);
+        renamed.root1->type = renamed.root2->type = "dir";
+        renamed.root1->status    = "moved_out";
+        renamed.root1->movedPath = "New";
+        renamed.root2->status    = "unchanged";
+        renamed.renamesToRight   = true;
+        FolderChange gone;
+        gone.path      = "sub";
+        gone.status    = "deleted";
+        gone.type      = "dir";
+        gone.itemCount = 120;
+        renamed.changes            = {gone};
+        renamed.discardsRight.bin = 1;
+        compare({renamed});
+        v.onSync();
+        check("deletions in a renamed folder count", v.deletionTitle == "Delete 120 files and folders?" &&
+                                                         says("(120 in the renamed folder)"));
+
+        // Long paths keep whole characters
+        std::string deep;
+        for (int i = 0; i < 40; ++i) deep += "\xC3\xA9\xE6\x97\xA5";
+        compare({deletion(0, deep + "/end", 200)});
+        v.onSync();
+        const auto line = v.deletionMessage.substr(0, v.deletionMessage.find("  ("));
+        const auto cut  = line.find("...");
+        check("a long path is shortened between characters",
+              line.size() <= 90 && line.compare(line.size() - 4, 4, "\\end") == 0 && cut != std::string::npos &&
+                  (static_cast<unsigned char>(line[cut + 3]) & 0xC0) != 0x80 && line.compare(0, 9, "E:\\Photos") == 0);
+
+        // An emptied folder asks whatever the number
+        e.nextScan.dangerousPaths = {""};
+        compare({deletion(0, "a", 1)});
+        v.onSync();
+        check("an emptied folder asks", v.deletionTitle == "Delete 1 file or folder?" && says("was emptied since the last sync") &&
+                                             says("It goes to the Recycle Bin."));
+        v.answerDeletions(DeletionChoice::Delete);
+        check("once", e.syncConfirmed == std::vector<bool>{true});
+        e.nextScan.dangerousPaths.clear();
+        compare({deletion(0, "a", 1)});
+        v.onSync();
+        check("the next comparison forgets it", v.deletionTitle.empty());
+
+        // Two pairs, 60 each
+        v.onAddFolderPair();
+        v.onFolderPathChanged(1, false, "C:/L2");
+        v.onFolderPathChanged(1, true, "//nas/share");
+        compare({deletion(0, "a", 60)});
+        v.onSync();
+        check("pairs count together", v.deletionTitle == "Delete 120 files and folders?" &&
+                                          says("E:\\Photos\\a  (60)") && says("\\\\nas\\share\\a  (60)"));
+        v.answerDeletions(DeletionChoice::Delete);
+        check("one answer covers both", e.syncConfirmed == std::vector<bool>({true, true}));
+
+        auto settings = v.settings;
+        settings.confirmBigDeletes = false;
+        v.onSettingsChanged(settings);
+        compare({deletion(0, "a", 6001)});
+        v.onSync();
+        check("turned off, nothing asks", v.deletionTitle.empty() && e.syncConfirmed == std::vector<bool>({true, true}));
     }
 
     // 6c. Equal items hidden by default, shown when showEqual toggled on; Swap pair swaps Left & Right

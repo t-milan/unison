@@ -1,6 +1,6 @@
 # ADR-0016 · Reviewing large folder deletions
 
-**Accepted · December 24, 2026.** Step 1 of the [order of work](#order-of-work) is implemented.
+**Accepted · December 24, 2026.** Steps 1 and 2 of the [order of work](#order-of-work) are implemented.
 
 ## Context
 
@@ -49,12 +49,15 @@ In the review, the remainder row gets a **Show more** action, and unlisted subfo
 The desktop asks before it sends the first `sync`, once for all pairs, if the planned deletions cover at least 100 files and folders or the engine reported `dangerous_paths`.
 
 > **Delete 6,356 files and folders?**
-> On the right (E:\Photos): `a` (6,001), `b` (304), `0c` (51, including 1 changed there)
+> E:\Photos\a (6,001)
+> E:\Photos\b (304)
+> E:\Photos\0c (51, changed there)
+>
 > They go to the Recycle Bin.
 >
 > **Review deletions** · **Cancel** · **Delete and sync**
 
-- The largest folders come first, up to five, followed by the number of others. The last line follows the plan's `discards` and says so if anything is deleted permanently.
+- The largest folders come first, up to five, followed by the number of others. The last line follows the `discards` of the deletions and says so if anything is deleted permanently. If a folder was emptied, the message begins with that.
 - **Review deletions** filters the list to deletions. Neither it nor **Cancel** discards the comparison.
 - The setting is the existing **confirm big deletes**, with a new description. If it is off, nothing is asked.
 - After the user accepts, the desktop sends `confirm_big_deletes: true`, so the engine doesn't ask again. The engine's own check stays for the command line and other clients.
@@ -77,7 +80,7 @@ Sync still deletes such a folder. Refusing would let temporary files block routi
 | Step | Changes | Checks |
 |---|---|---|
 | 1. Correct remainder (done) | Presenter | The first three cases above in the [presenter tests](../../gui/tests/SyncPresenter_test.cpp), a renamed folder. Size and date filters are still to be checked |
-| 2. Prompt | Presenter, view, settings text | Several pairs, reversed directions, hidden deletions, both exits keep the review, `dangerous_paths` asks only once |
+| 2. Prompt (done) | Presenter, view, settings text | Several pairs, reversed directions, hidden deletions, both exits keep the review, `dangerous_paths` asks only once |
 | 3. `list_folder` | Engine, C++ client, presenter, [ADR-0005](0005-ipc-json-rpc-protocol.md) | [Live IPC tests](../../test/ipc_tests.ml): all pages together equal the files on disk for the first three cases, name order across pages, parked sessions, errors, an earlier engine |
 | 4. Excluded files | Engine, client | Case `d`, an excluded folder with contents, cancellation, a slow drive |
 

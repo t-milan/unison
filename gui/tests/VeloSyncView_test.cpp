@@ -578,6 +578,46 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     check("toolbar requires review of hidden deletion", guarded.window().hasDialog() && !guardedEngine.syncCalls);
 
+    // Each way out of the question about many deletions
+    {
+        HeadlessFakeEngine deleteEngine;
+        VeloSyncView deletes(fx.app);
+        SyncPresenter deletePresenter(deleteEngine, deletes);
+        velo::Window& w = deletes.window();
+        deletes.onFolderPathChanged(0, false, "C:/Left");
+        deletes.onFolderPathChanged(0, true, "C:/Right");
+        ReconItem many = deletion;
+        many.root1.emplace();
+        many.root1->type = "absent";
+        many.root1->status = "deleted";
+        many.root2.emplace();
+        many.root2->type = "dir";
+        many.root2->status = "unchanged";
+        many.root2->itemCount = 304;
+        deleteEngine.scanRes.items = {many};
+        auto ask = [&]() {
+            deletes.onCompare();
+            fx.app.processEvents();
+            sdltest::clickCenter(w, "btnSync");
+            fx.app.processEvents();
+            return w.hasDialog() && deletes.questionBox() && !deleteEngine.syncCalls;
+        };
+        auto choose = [&](const char* button) {
+            if (deletes.questionBox()) sdltest::clickCenter(*deletes.questionBox(), button);
+            fx.app.processEvents();
+        };
+        check("many deletions ask", ask());
+        choose("button1");
+        check("Cancel doesn't sync", !w.hasDialog() && !deleteEngine.syncCalls);
+        check("and asks again", ask());
+        choose("button0");
+        check("Review filters the list", !w.hasDialog() && !deleteEngine.syncCalls &&
+              !deletePresenter.filters().showLeftToRight && deletePresenter.filters().showDeletes);
+        check("Sync asks after the review", ask());
+        choose("button2");
+        check("Delete and sync starts it", !w.hasDialog() && deleteEngine.syncCalls == 1);
+    }
+
     // A renamed folder opens with its arrow, a double-click or Enter
     {
         HeadlessFakeEngine renameEngine;

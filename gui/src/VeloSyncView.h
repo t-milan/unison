@@ -72,6 +72,8 @@ public:
     void askUnsaved(const UnsavedPrompt& prompt, std::function<void(UnsavedChoice)> onChoice) override;
     void askConfirm(const std::string& title, const std::string& message, const std::string& acceptLabel,
                     const std::string& cancelLabel, std::function<void(bool)> onAnswer) override;
+    void askDeletions(const std::string& title, const std::string& message,
+                      std::function<void(DeletionChoice)> onChoice) override;
     void closeWindow() override { window_.close(); }
     bool isClosed() const { return closed_; }
     velo::Window* questionBox() const { return questionBox_; } // Null while closed
