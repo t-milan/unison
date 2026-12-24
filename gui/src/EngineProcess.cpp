@@ -989,6 +989,7 @@ void EngineProcess::setDirection(const std::vector<int>& indices, const std::str
     json::Object params;
     params["indices"]   = std::move(arr);
     params["direction"] = direction;
+    params["changed_only"] = true;
     sendRequestWorker(
         "set_direction", std::move(params),
         [this, cb = std::move(onOk)](json::Value&& res) {

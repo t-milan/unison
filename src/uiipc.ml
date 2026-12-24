@@ -1087,13 +1087,15 @@ let wait_for_prompt_reply prompt_id =
 
 (* ---------------- Command Handlers ---------------- *)
 
-let items_and_summary_json items_arr =
-  let items_list = Array.to_list items_arr in
-  let budget = ref 5000 in
-  let edits_budget = ref 5000 in
-  let items_json =
-    Json.encoded_array (recon_item_to_json ~budget ~edits_budget) items_arr in
-  let summary = Uicommon.Session.summarize items_list in
+(* With [only], ascending indices, just those items. The budgets then go at
+   least as far for each of them as in the whole list. *)
+let items_and_summary_json ?only items_arr =
+  let item = recon_item_to_json ~budget:(ref 5000) ~edits_budget:(ref 5000) in
+  let items_json = match only with
+    | None -> Json.encoded_array item items_arr
+    | Some indices ->
+        Json.encoded_array (fun _ i -> item i items_arr.(i)) (Array.of_list indices) in
+  let summary = Uicommon.Session.summarize (Array.to_list items_arr) in
   (items_json, summary_to_json summary)
 
 let handle_ping () =
@@ -1711,17 +1713,23 @@ let handle_set_direction params =
   | Scanned s ->
       let indices = req_int_list params "indices" in
       let dir = parse_direction (req_string params "direction") in
+      let only =
+        if opt_bool params "changed_only" false
+        then Some (List.sort_uniq Int.compare indices) else None in
       let len = Array.length s.items in
       let changed = ref 0 in
       List.iter
         (fun idx ->
           if idx < 0 || idx >= len then
             rpc_err "invalid_params"
-              (Printf.sprintf "Item index out of range: %d (count=%d)" idx len);
+              (Printf.sprintf "Item index out of range: %d (count=%d)" idx len))
+        indices;
+      List.iter
+        (fun idx ->
           if Uicommon.Session.apply_direction dir s.items.(idx) then
             incr changed)
         indices;
-      let items_json, summary_json = items_and_summary_json s.items in
+      let items_json, summary_json = items_and_summary_json ?only s.items in
       Json.Object
         [
           ("changed", Json.int !changed);

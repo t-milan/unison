@@ -340,7 +340,8 @@ the 100,000 entries. Use `--compare` on two result files.
 | `reconcile-changed` | Every file changed on one side. |
 | `json-build`, `json-encode` | Building the differences and turning them into text. Engines since protocol version 2 do nearly all of it in `json-build`, so compare the sum. |
 
-`--client-only` times the C++ client. `bench.exe` takes the engine's place
+`--client-only` times the C++ client. It doesn't change a direction, so `edit_ms`
+is zero. `bench.exe` takes the engine's place
 and answers Compare at once with the same generated changes, encoded by the
 production code. The time covers the pipe, parsing and the presenter. Use one
 `bench.exe` for every client.
@@ -501,6 +502,26 @@ What the baseline shows:
   enumeration is worth doing.
 
 ## Results log
+
+### Changing one direction
+
+December 24, 2026, on the [reference machine](#reference-machine), not elevated.
+The engine answered each change of direction with the whole list, which the client
+parsed again. It now returns [only the items asked for](adr/0005-ipc-json-rpc-protocol.md#protocol-version-2-surface).
+
+`bench_compare.py --files 20000 --reps 6 --dense` on NVMe leaves one item out
+after each comparison. The time runs from the click to the first page of rows,
+without painting. Medians of six
+([records](bench/2026-12-24-changed-only.jsonl), `751dcd53` before, `changed-only`
+after). Both clients were built with the same benchmark code:
+
+| Differences | Before | After | Of which the presenter |
+|---|---:|---:|---:|
+| 200 | 4.6 ms | 1.2 ms | 1.0 ms |
+| 20,000 | 281 ms | 28 ms | 26 ms |
+
+Comparison times stayed within noise. Changing many items at once still returns
+all of them.
 
 ### Decoding archives in place
 

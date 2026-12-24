@@ -151,6 +151,8 @@ def read_stages(path):
 SUMMARY_FIELDS = [
     ("compare_ms", "Compare ms", 1),
     ("present_ms", "Present ms", 1),
+    ("edit_ms", "Edit ms", 1),
+    ("edit_present_ms", "Edit present ms", 1),
     ("engine_cpu_ms", "Engine CPU ms", 1),
     ("engine_peak_mib", "Engine MiB", 2**20),
     ("client_peak_mib", "Client MiB", 2**20),
@@ -198,10 +200,14 @@ def compare_builds(rows):
     compared = 0
     for (phase, cache), samples in groups.items():
         calls = {label: [n for n in map(io_calls, runs) if n is not None] for label, runs in samples.items()}
+        # The time to change one direction afterwards, if there was one to change
+        edits = {label: [r.get("edit_ms") or 0 for r in runs] for label, runs in samples.items()}
         samples = {label: [r["compare_ms"] for r in runs] for label, runs in samples.items()}
-        base = samples[labels[0]]
-        for label in labels[1:]:
-            new = samples[label]
+        tests = [(phase, samples, label) for label in labels[1:]]
+        if all(min(runs) > 0 for runs in edits.values()):
+            tests += [(phase + ", edit", edits, label) for label in labels[1:]]
+        for name, samples, label in tests:
+            base, new = samples[labels[0]], samples[label]
             old_ms, new_ms = statistics.median(base), statistics.median(new)
             p = rank_sum_p(base, new)
             if rank_sum_p([0] * len(base), [1] * len(new)) > SIGNIFICANCE:
@@ -211,8 +217,8 @@ def compare_builds(rows):
             else:
                 verdict = "faster" if new_ms < old_ms else "SLOWER"
             compared += 1
-            counts = " → ".join(f"{statistics.median(calls[x]):,.0f}" if calls[x] else "—" for x in (labels[0], label))
-            print(f"| {phase} | {cache} | {label} | {len(new)} | {old_ms:,.1f} | {new_ms:,.1f} | "
+            counts = "" if samples is edits else " → ".join(f"{statistics.median(calls[x]):,.0f}" if calls[x] else "—" for x in (labels[0], label))
+            print(f"| {name} | {cache} | {label} | {len(new)} | {old_ms:,.1f} | {new_ms:,.1f} | "
                   f"{100 * (new_ms / old_ms - 1):+.1f}% | {p:.4f} | {verdict} | {counts} |")
     print(f"\n{compared} comparisons at p <= {SIGNIFICANCE}. Identical builds would give up to "
           f"{compared * SIGNIFICANCE:.2f} false verdicts on average.")

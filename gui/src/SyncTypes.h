@@ -482,7 +482,7 @@ struct ScanResult {
 
 struct DirectionResult {
     int changed = 0;
-    std::vector<ReconItem> items;
+    std::vector<ReconItem> items; // The items asked for. All of them from earlier engines
     SyncSummary summary;
 };
 

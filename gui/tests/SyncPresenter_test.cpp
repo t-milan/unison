@@ -47,6 +47,7 @@ public:
     bool deferScan = false;
     std::function<void(ScanResult)> pendingScanOk;
     bool deferDirection = false;
+    bool returnAllItems = false;
     std::function<void(DirectionResult)> pendingDirection;
     bool deferSync = false;
     std::function<void(SyncResult)> pendingSyncOk;
@@ -156,6 +157,7 @@ public:
             pendingDirection = std::move(onOk);
             return;
         }
+        std::vector<ReconItem> edited;
         for (int idx : indices) {
             if (idx >= 0 && static_cast<size_t>(idx) < nextScan.items.size()) {
                 auto& item = nextScan.items[idx];
@@ -172,9 +174,12 @@ public:
                     item.isConflict = false;
                     item.forced     = (direction != item.defaultDirection);
                 }
+                edited.push_back(item);
             }
         }
-        if (onOk) onOk(DirectionResult{static_cast<int>(indices.size()), nextScan.items, nextScan.summary});
+        // Earlier engines return every item
+        if (onOk) onOk(DirectionResult{static_cast<int>(indices.size()),
+                                       returnAllItems ? nextScan.items : edited, nextScan.summary});
     }
 
     void ignoreItem(int index, const std::string&, std::function<void(IgnoreResult)> onOk, ErrorFn) override {
@@ -379,6 +384,13 @@ int main() {
           view.stats.totalBytes == 4096);
     view.onToggleItemCheck(2); // restore previous L->R
     check("re-checking guide.md restored left_to_right", engine.lastDirRequested == "left_to_right" && view.rows[2].checked);
+
+    engine.returnAllItems = true;
+    view.onToggleItemCheck(2);
+    check("an earlier engine's whole list is merged too", !view.rows[2].checked && view.rows.size() == 5 &&
+          view.stats.countExcluded == 1);
+    view.onToggleItemCheck(2);
+    engine.returnAllItems = false;
 
     view.onCycleItemDirection(1); // conflict.txt -> left_to_right
     check("cycling conflict arrow set left_to_right", engine.lastDirRequested == "left_to_right");

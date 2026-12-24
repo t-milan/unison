@@ -1472,8 +1472,11 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
             [this, generation = reviewGeneration_](DirectionResult res) {
                 if (generation != reviewGeneration_) return;
                 --pendingEdits_;
-                for (auto& item : res.items) item.pairIndex = activeEnginePair_;
-                allItems_ = std::move(res.items);
+                for (auto& item : res.items) {
+                    item.pairIndex = activeEnginePair_;
+                    const auto it = itemIndexMap_.find(itemLookupKey(item.pairIndex, item.index));
+                    if (it != itemIndexMap_.end()) allItems_[it->second] = std::move(item);
+                }
                 rebuildAll();
                 view_.setStatusText(formatSummaryBanner());
                 updateCapabilities();

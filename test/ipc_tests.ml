@@ -1499,6 +1499,28 @@ let () =
         Json.member "items" set_res
         |> Option.map Json.as_list |> Option.join |> Option.value ~default:[]
       in
+      let edit indices fields =
+        call_with_prompt_handler c "set_direction" (Json.Object
+          (["indices", Json.Array (List.map Json.int indices);
+            "direction", Json.string "left_to_right"] @ fields)) in
+      let changed_only = ["changed_only", Json.Bool true] in
+      let some = edit [conflict_idx; 0; conflict_idx] changed_only
+        |> expect_ok "set_direction, changed only" in
+      let whole = edit [0] [] |> expect_ok "set_direction, whole list" in
+      let listed = Option.get (Option.bind (Json.member "items" whole) Json.as_list) in
+      check "changed_only returns those items in order, as in the whole list"
+        (Json.member "items" some = Some (Json.Array
+           (List.map (List.nth listed) (List.sort_uniq compare [0; conflict_idx]))));
+      check "changed_only still summarizes everything"
+        (Json.member "summary" some = Json.member "summary" whole
+         && List.length listed = List.length items2);
+      expect_err "changed_only checks indices" "invalid_params" (edit [0; 9999] changed_only);
+      expect_err "changed_only must be a boolean" "invalid_params"
+        (edit [0] ["changed_only", Json.int 1]);
+      ignore (call_with_prompt_handler c "set_direction" (Json.Object
+        ["indices", Json.Array [Json.int 0]; "direction", Json.string "revert"])
+        |> expect_ok "revert");
+      ignore (edit [conflict_idx] [] |> expect_ok "set_direction again");
       let updated_conflict = List.nth items2 conflict_idx in
       check "conflict.txt direction updated to left_to_right"
         (Json.member "direction" updated_conflict

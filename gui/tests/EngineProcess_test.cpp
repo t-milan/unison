@@ -209,6 +209,19 @@ int main(int argc, char* argv[]) {
           progress[1].phase == "scanning" && !progress[1].root.empty() &&
           progress.back().phase == "preparing" && progress.back().examined == 2);
 
+    unison::DirectionResult edited;
+    auto setDirection = [&](const std::string& direction) {
+        edited = {};
+        bool done = false;
+        engine.setDirection({1}, direction, [&](unison::DirectionResult r) { edited = std::move(r); done = true; }, nullptr);
+        return ui.waitUntil([&] { return done; }) && edited.items.size() == 1 && edited.items[0].index == 1 &&
+               edited.items[0].path == scanRes.items[1].path;
+    };
+    check("changing a direction returns only that item", setDirection("skip") && edited.items[0].isConflict &&
+          edited.items[0].forced && edited.summary.updatesToDo == 1);
+    check("and so does reverting it", setDirection("revert") && !edited.items[0].forced &&
+          edited.items[0].direction == scanRes.items[1].direction && edited.summary.updatesToDo == 2);
+
     // Sync
     unison::TransferProgress last;
     engine.onTransferProgress = [&](const unison::TransferProgress& p) { last = p; };

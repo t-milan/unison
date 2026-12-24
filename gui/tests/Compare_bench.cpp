@@ -156,6 +156,29 @@ int main(int argc, char** argv) try {
         peak = memory.PeakWorkingSetSize;
 #endif
     const EngineUsage usage = engineUsage(argv[1]);
+    // Leave one item out and take it back. The stand-in engine of --client-only
+    // has no directions to change. Not part of the counters above.
+    double edit = 0, editPresent = 0;
+    if (changed && std::string(argv[6]) != "client") {
+        size_t row = view.rows.size() / 2;
+        while (view.rows[row].isSyntheticGroup) ++row;
+        auto apply = [&](const char* direction, int excluded) {
+            start = Clock::now();
+            view.onSetDirection({row}, direction);
+            require(ui.waitUntil([&] { return view.stats.countExcluded == excluded || !view.lastError.empty(); }),
+                    "Edit timed out");
+            firstPage();
+            edit = elapsed(start);
+            editPresent = elapsed(callbackStart);
+            require(view.lastError.empty() && view.rows[row].checked == !excluded &&
+                    view.stats.countLeftToRight == changed - excluded, "Unexpected edit");
+        };
+        apply("skip", 1);
+        const double skip = edit, skipPresent = editPresent;
+        apply("revert", 0);
+        edit = skip;
+        editPresent = skipPresent;
+    }
     // Walk the entire sorted result outside the interactive timings.
     int expected = changed;
     for (size_t i = 0; i < view.rows.size(); ++i) {
@@ -170,11 +193,11 @@ int main(int argc, char** argv) try {
     require(expected == 0, "Missing results");
     presenter.shutdown();
     std::printf("{\"compare_ms\":%.3f,\"present_ms\":%.3f,\"search_ms\":%.3f,"
-                "\"restore_ms\":%.3f,\"sort_ms\":%.3f,\"peak_bytes\":%llu,"
+                "\"restore_ms\":%.3f,\"sort_ms\":%.3f,\"edit_ms\":%.3f,\"edit_present_ms\":%.3f,\"peak_bytes\":%llu,"
                 "\"engine_peak_bytes\":%llu,\"engine_peak_private_bytes\":%llu,"
                 "\"engine_user_ms\":%.1f,\"engine_kernel_ms\":%.1f,"
                 "\"engine_reads\":%llu,\"engine_writes\":%llu,\"engine_other_io\":%llu}\n",
-                compare, present, search, restore, sort, static_cast<unsigned long long>(peak),
+                compare, present, search, restore, sort, edit, editPresent, static_cast<unsigned long long>(peak),
                 usage.peakBytes, usage.peakPrivateBytes, usage.userMs, usage.kernelMs,
                 usage.reads - before.reads, usage.writes - before.writes, usage.others - before.others);
     return 0;
