@@ -99,6 +99,7 @@ private:
     void reopenForSearch();
     void computeStats();
     DualPaneRow makeDualPaneRow(const ReconItem& item, int indentDepth = 0) const;
+    DualPaneRow makeChangeRow(const ReconItem& folder, const FolderChange& change, int indentDepth) const;
     DualPaneRow makeSubItemRow(const ReconItem& parent, const DirChild& child, const std::string& fullRelPath,
                                bool onLeft, bool onRight, int indentDepth) const;
     std::string formatSummaryBanner() const;

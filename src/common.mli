@@ -183,15 +183,26 @@ type difference =
     errors2 : string list;          (* - deep errors in second replica *)
     mutable direction : direction;  (* - action to take (it's mutable so that
                                          the user interface can change it) *)
-    default_direction : direction } (* - default action to take *)
+    default_direction : direction;  (* - default action to take *)
+    edits : edits option }          (* - what else changed in an item that
+                                         was renamed or moved *)
+
+(* A file can have changed properties. A folder that was renamed and also changed is first renamed on the other
+   side. The remaining differences are then ordinary items. They have the paths
+   from before the rename, so that they can be looked up in the archive.
+   Their own directions do not count, but that of the whole action does. *)
+and edits =
+  { since : updateItem;             (* - what the folder has now, compared with
+                                         what its old path had at the last sync *)
+    inside : reconItem list }       (* - the actions for [since] *)
 
 (* Variable name prefix: "rplc" *)
-type replicas =
+and replicas =
     Problem of string       (* There was a problem during update detection *)
   | Different of difference (* Replicas differ *)
 
 (* Variable name prefix: "ri" *)
-type reconItem = {path1 : Path.t; path2 : Path.t; replicas : replicas}
+and reconItem = {path1 : Path.t; path2 : Path.t; replicas : replicas}
 
 val ucLength : updateContent -> Uutil.Filesize.t
 val uiLength : updateItem -> Uutil.Filesize.t
@@ -212,3 +223,10 @@ val isDeletion  : reconItem -> bool
 (* [isRename from to]: propagating renames an item in the replica of [to] and
    copies no contents *)
 val isRename : replicaContent -> replicaContent -> bool
+(* The items for what else changed in a renamed folder, in the given direction *)
+val editsInside : direction -> reconItem -> reconItem list
+val inDirection : direction -> reconItem -> reconItem
+(* Replace [from], the start of every path in an item, with [onto]. The paths
+   can spell [from] differently. *)
+val rebase : from:Path.t -> onto:Path.t -> reconItem -> reconItem
+val rebasePath : from:Path.t -> onto:Path.t -> Path.t -> Path.t

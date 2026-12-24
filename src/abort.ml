@@ -93,6 +93,12 @@ let file id =
 
 let all () = Atomic.set (State.current ()).abortAll true
 
+let forget id =
+  let st = State.current () in
+  Mutex.lock st.mu;
+  Hashtbl.remove st.files id;
+  Mutex.unlock st.mu
+
 (****)
 
 let isAll () = Atomic.get (State.current ()).abortAll

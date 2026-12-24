@@ -159,12 +159,19 @@ and tryMove move fallback () =
        fallback ()
     | e -> raise e)
 
-and doMove
+and doMove ?edits
       fromRoot fromPath fromContents toRoot toPath toContents notDefault id =
   (* There is some code duplication going on between cases 1 & 3 and 2 & 4
      (or even all of the cases, if you push it). It is intentionally left so
      because wrapping your head around extracting the right data from the
      `Move* replicaContents is a bit tricky, so better not make it worse. *)
+  (* What else changed in a folder is synchronized after it has its new name.
+     Until then the archives still describe the old contents, at whatever name
+     the folder has. If this stops halfway, the next Compare finds the rest. *)
+  let since = Option.map fst edits in
+  let thenEdits base = match edits with
+    | Some (_, sync) -> sync base
+    | None -> Lwt.return () in
   match fromContents, toContents with
   | {status = `MovedOut _}, {status = `MovedOut _}
   | {status = `MovedIn _},  {status = `MovedIn _} ->
@@ -185,14 +192,15 @@ and doMove
         ("Moving/renaming file " ^ Path.toString toPath)
         (tryMove
           (fun () ->
-            Files.move
+            Files.move ?since
               fromRoot
                 fromPath uiFrom
                 fromPath' fromContents'.ui fromContents'.desc fromContents'.props
               toRoot
                 toPath uiTo descTo
                 fromPath' toContents'.ui toContents'.props
-              notDefault (snd fromContents.size) id)
+              notDefault (snd fromContents.size) id >>= fun () ->
+            thenEdits fromPath')
           (fun () ->
             moveFallback fromRoot fromPath fromContents
               toRoot toPath toContents notDefault id))
@@ -208,14 +216,15 @@ and doMove
         ("Moving/renaming file " ^ Path.toString toPath')
         (tryMove
           (fun () ->
-            Files.move
+            Files.move ?since
               fromRoot
                 toPath' (Updates (Absent, New))
                 fromPath uiFrom descFrom propsFrom
               toRoot
                 toPath' toContents'.ui toContents'.desc
                 toPath uiTo propsTo
-              notDefault (snd toContents.size) id)
+              notDefault (snd toContents.size) id >>= fun () ->
+            thenEdits toPath)
           (fun () ->
             moveFallback fromRoot fromPath fromContents
               toRoot toPath toContents notDefault id))
@@ -276,7 +285,7 @@ and doMove
         toRoot toPath toContents notDefault id
   | _ -> assert false
 
-and doAction
+and doAction ?edits
       fromRoot fromPath fromContents toRoot toPath toContents notDefault id =
   if not !Trace.sendLogMsgsToStderr then
     Trace.statusDetail (Path.toString toPath);
@@ -284,7 +293,7 @@ and doAction
     match fromContents, toContents with
         | {status = `MovedOut _ | `MovedIn _}, _
         | _, {status = `MovedOut _ | `MovedIn _} ->
-            doMove
+            doMove ?edits
               fromRoot fromPath fromContents
               toRoot toPath toContents notDefault id
         | {typ = `ABSENT}, {ui = uiTo} ->
@@ -333,7 +342,7 @@ and doAction
            "Failed [%s]: %s\n" (Path.toString toPath) (Util.printException e));
       return ())
 
-let propagate root1 root2 reconItem id showMergeFn =
+let rec propagate root1 root2 reconItem id showMergeFn =
   let path = reconItem.path1 in
   match reconItem.replicas with
     Problem p ->
@@ -341,18 +350,21 @@ let propagate root1 root2 reconItem id showMergeFn =
                    (Path.toString path) p);
       return ()
   | Different
-        {rc1 = rc1; rc2 = rc2; direction = dir; default_direction = def} ->
+        {rc1 = rc1; rc2 = rc2; direction = dir; default_direction = def; edits; _} ->
       let notDefault = dir <> def in
+      let edits = Option.map (fun {since; _} ->
+        (since, fun onto ->
+          propagateEdits root1 root2 reconItem dir onto id showMergeFn)) edits in
       match dir with
         Conflict c ->
           Trace.log (Printf.sprintf "[CONFLICT] Skipping %s\n  %s\n"
                        (Path.toString path) c);
           return ()
       | Replica1ToReplica2 ->
-          doAction
+          doAction ?edits
             root1 reconItem.path1 rc1 root2 reconItem.path2 rc2 notDefault id
       | Replica2ToReplica1 ->
-          doAction
+          doAction ?edits
             root2 reconItem.path2 rc2 root1 reconItem.path1 rc1 notDefault id
       | Merge ->
           if rc1.typ <> `FILE || rc2.typ <> `FILE then
@@ -361,6 +373,35 @@ let propagate root1 root2 reconItem id showMergeFn =
             root1 reconItem.path1 rc1.ui root2 reconItem.path2 rc2.ui id
             showMergeFn;
           return ()
+
+(* One after the other, since the item of a folder's own properties precedes
+   and covers its contents. A failure does not keep the others from trying. *)
+and propagateEdits root1 root2 reconItem dir onto id showMergeFn =
+  let items = editsInside dir reconItem
+    |> List.map (rebase ~from:reconItem.path1 ~onto) in
+  let rec loop failed first = function
+    | [] ->
+        begin match first with
+        | None -> return ()
+        | Some msg ->
+            Lwt.fail (Util.Transient (Printf.sprintf
+              "%s\nThe folder was renamed, but %d of %d changes inside it \
+               failed. Compare again to retry them." msg failed (List.length items)))
+        end
+    | ri :: rem ->
+        Lwt.try_bind
+          (fun () ->
+             Abort.checkAll ();
+             Abort.forget id;
+             propagate root1 root2 ri id showMergeFn)
+          (fun () -> loop failed first rem)
+          (function
+           | Util.Transient msg when not (Abort.isAll ()) ->
+               Abort.forget id;
+               loop (failed + 1) (if first = None then Some msg else first) rem
+           | e -> Lwt.fail e)
+  in
+  loop 0 None items
 
 let transportItem reconItem id showMergeFn =
   let (root1,root2) = Globals.roots() in

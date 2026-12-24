@@ -374,7 +374,13 @@ let reconItem2stringList oldPath theRI =
             ""
         | ({status = `MovedOut (n, _, _); _} as rc), _
         | _, ({status = `MovedOut (n, _, _); _} as rc) ->
-            " (--> new name: " ^ Path.toString n ^ ")" ^ overwriteWarning rc
+            " (--> new name: " ^ Path.toString n ^ ")"
+            ^ (match diff.edits with
+               | Some {inside = []; _} | None -> ""
+               | Some {inside = [_]; _} -> " and 1 change inside"
+               | Some {inside; _} ->
+                   Printf.sprintf " and %d changes inside" (List.length inside))
+            ^ overwriteWarning rc
         | {status = `MovedIn (n, _, _); _}, _
         | _, {status = `MovedIn (n, _, _); _} ->
             " (<-- previous name: " ^ Path.toString n ^ ")"
@@ -1472,12 +1478,15 @@ module Session = struct
 
   (* What one action covers. Replacing or deleting a directory counts
      everything in it, a change of properties or a merge only itself. *)
-  let entry_count ri =
+  let rec entry_count ri =
     let count from_rc to_rc =
       max 1 (fst (if from_rc.typ = `ABSENT then to_rc.size else from_rc.size))
     in
     match ri.replicas with
     | Problem _ -> 0
+    (* The rename and what else changed in the folder *)
+    | Different { edits = Some { inside = _ :: _; _ }; direction = (Replica1ToReplica2 | Replica2ToReplica1) as dir; _ } ->
+        List.fold_left (fun n ri -> n + entry_count ri) 1 (Common.editsInside dir ri)
     | Different { rc1 = { status = `Unchanged | `PropsChanged; _ };
                   rc2 = { status = `Unchanged | `PropsChanged; _ }; _ } -> 1
     | Different { rc1; rc2; direction; _ } ->

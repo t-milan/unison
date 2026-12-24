@@ -45,7 +45,9 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 - [ ] Walk through a slow USB HDD comparison and sync in the desktop window. Check cancellation while opening folders, listing directories, flushing state or preparing a large result, and lock release on window close. Measure the longest gap between updates on healthy drives. Is 30 seconds an appropriate default for stalled file I/O on removable media?
 
 - [x] [Repeat renames and moves](USER_GUIDE.md#repeat-renames-and-moves) on the other side without copying or reading, as an option that is off by default. See the [checks](TESTING.md#renames-and-moves).
-- [ ] Next for renames: recognize a folder of which most files moved together, also into a new folder. Rename it first, then sync the remaining differences. Decide how the review shows this, and how a failure between the two steps recovers.
+- [x] Repeat the rename of a [folder that also changed](TESTING.md#renamed-folders-that-also-changed), then sync only the differences inside. After a failure in between, the next Compare finds the rest at the new name.
+- [ ] Next for renames: recognize a folder that was moved into a folder that is itself new. The new folder has to be created first, and a deleted parent must stay until the move is done.
+- [ ] Excluding a renamed folder saves a rule for its old name, so the next Compare offers to copy it under the new one. Should the rule cover both names?
 - [x] Make a rename [easier to tell from a copy](USER_GUIDE.md#repeat-renames-and-moves) in the review: its own label and colour, and one row for a folder.
 - [ ] After some use, decide whether renames need their own button under **Show**, and whether copied and deleted folders should be collapsible too.
 - [ ] Try more renames on real folders. A [first one](TESTING.md#renames-and-moves) worked on a USB hard drive. When is the option reliable enough to be on by default?

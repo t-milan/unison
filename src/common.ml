@@ -245,13 +245,39 @@ type difference =
     errors1 : string list;
     errors2 : string list;
     mutable direction : direction;
-    default_direction : direction }
+    default_direction : direction;
+    edits : edits option }
 
-type replicas =
+and edits = { since : updateItem; inside : reconItem list }
+
+and replicas =
     Problem of string       (* There was a problem during update detection *)
   | Different of difference (* Replicas differ *)
 
-type reconItem = {path1 : Path.t; path2 : Path.t; replicas : replicas}
+and reconItem = {path1 : Path.t; path2 : Path.t; replicas : replicas}
+
+let rebasePath ~from ~onto p =
+  let depth = List.length (Path.toNames from) in
+  let rec names n = function
+    | _ :: rem when n > 0 -> names (n - 1) rem
+    | l -> l in
+  List.fold_left Path.child onto (names depth (Path.toNames p))
+
+let rebase ~from ~onto ri =
+  let path = rebasePath ~from ~onto in
+  let content rc = match rc.status with
+    | `MovedOut (p, a, b) -> {rc with status = `MovedOut (path p, a, b)}
+    | `MovedIn (p, a, b) -> {rc with status = `MovedIn (path p, a, b)}
+    | _ -> rc in
+  let rec item ri =
+    {path1 = path ri.path1; path2 = path ri.path2;
+     replicas = match ri.replicas with
+       | Problem _ as r -> r
+       | Different d ->
+           Different {d with rc1 = content d.rc1; rc2 = content d.rc2;
+             edits = Option.map (fun e ->
+               {e with inside = List.map item e.inside}) d.edits}} in
+  item ri
 
 let ucLength = function
     File(desc,_)    -> Props.length desc
@@ -282,6 +308,16 @@ let isRename rc rc' =
   | _, `MovedIn (_, _, other) -> rc.typ = `ABSENT && same other
   | _ -> false
 
+let inDirection direction ri =
+  match ri.replicas with
+  | Problem _ -> ri
+  | Different d -> {ri with replicas = Different {d with direction}}
+
+let editsInside dir ri =
+  match ri.replicas with
+  | Different {edits = Some e; _} -> List.map (inDirection dir) e.inside
+  | _ -> []
+
 let rcLength rc rc' =
   if riAction rc rc' = `SetProps || isRename rc rc' then
     Uutil.Filesize.zero
@@ -293,9 +329,13 @@ let rcLength rc rc' =
     | _ ->
         snd rc.size
 
-let riLength ri =
+let rec riLength ri =
   match ri.replicas with
-    Different {rc1 = {status= `Unchanged | `PropsChanged};
+    Different {edits = Some _;
+               direction = (Replica1ToReplica2 | Replica2ToReplica1) as dir; _} ->
+      List.fold_left (fun n ri -> Uutil.Filesize.add n (riLength ri))
+        Uutil.Filesize.zero (editsInside dir ri)
+  | Different {rc1 = {status= `Unchanged | `PropsChanged};
                rc2 = {status= `Unchanged | `PropsChanged}} ->
       Uutil.Filesize.zero (* No contents propagated *)
   | Different {rc1 = rc1; rc2 = rc2; direction = dir} ->

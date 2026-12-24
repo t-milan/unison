@@ -402,7 +402,7 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - Renamed files and folders on either side become one action that copies nothing. The destination keeps its file IDs, a further comparison finds nothing, and later edits are found. Reversing the direction undoes a rename.
 - Two files with equal sizes and times but different contents are not confused when they swap names, when one is deleted and the other is new, or when both sides move a different one to the same name. In the last case Time and size counts them as equal by definition, with or without the setting, and keeps both.
 - A renamed folder is recognized with an empty file or an Excel file in it, whether both sides or only one had the folder at first. The first version missed these with Time and size, which showed on a real folder with 30 empty files. An Excel edit that keeps size and time is still copied.
-- An edit on the other side is kept, before or after Compare. A folder that was renamed and edited is copied.
+- An edit on the other side is kept, before or after Compare. A folder that was renamed and edited was copied in this version.
 - A plain change of time still does a full check first and refuses an edit that kept size and time.
 
 The presenter and view tests cover the names on both sides, counts, search, undoing and the setting. They also open and close a renamed folder with its arrow and with Enter, skip it while open, and check that clicking beside a file inside changes nothing. The review was checked by eye in light and dark, offscreen at 100% scale, but not at other scales or with a screen reader. A comparison and sync ran in the real window classes with SDL's offscreen driver.
@@ -423,6 +423,26 @@ All nine CTest targets, 507 unit checks, 1,102 IPC checks and 73 Windows filesys
 The [Windows filesystem cases](../test/windows_filesystem_tests.ps1) don't turn the option on.
 
 Not checked: read and write volumes on hard drives, real FAT32 drives, network shares, remote pairs and very large folders.
+
+#### Renamed folders that also changed
+
+Working tree based on `048ef3f9`, engine SHA-256 prefix `73ba0911`, December 24, 2026. The bundled engine matches the Dune build. All 507 unit checks, 1,420 IPC checks, nine CTest targets and 73 Windows filesystem cases passed.
+
+- `test_moves` renames a folder and edits, adds, deletes, touches and renames files in it, and renames and edits a subfolder. This is one action with the changes listed, in each comparison method. Unchanged files keep their file IDs. Undoing it restores every name and file.
+- An edit after Compare to a changed file fails only that change, and the next Compare finds it at the new name. An edit on the other side after Compare stops the rename. An excluded change is left alone. An unrelated new folder is copied.
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) cover the listed changes, their paths, counts, search, the Deletes filter, skipping and undoing.
+- Random tests outside the repository made up to seven random changes to small folder trees before each sync, in all three methods and both directions. No failure remained in about 3,300 syncs. They found wrong paths inside renamed folders, and that undoing a rename failed if a date had also changed. In about 700 more rounds, both sides changed or files changed after Compare, and no new or edited contents were lost.
+- The real window and engine were checked offscreen at 100% scale, in light and dark.
+
+| 40 files of 1 MB in a renamed folder, on NVMe | Before: read / written | Now: read / written |
+|---|---|---|
+| One file edited, Automatic | 82 / 40 MB | 4 / 1 MB |
+| One file edited, Time and size | not measured | 4 / 1 MB |
+| Four different changes | not measured | 4 / 1 MB |
+
+A folder of 20,000 small files was compared in 0.5 seconds after a rename and one edit, and synchronized in 3 seconds. With 2,000 edits, Sync took 10 seconds. Copying the folder at first had taken 112 seconds.
+
+Not checked: real hard drives, FAT32, network shares, remote pairs, other display scales and screen readers.
 
 ### Replacing a job and closing during a sync
 

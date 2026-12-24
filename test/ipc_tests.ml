@@ -690,12 +690,105 @@ let test_moves c tmp =
     check "an edit after Compare stops the rename" (failures () = 1
       && read_text (right / "Photos/raw/deep/2") = "edit" && not (Sys.file_exists (right / "Pictures")));
 
+    (* A folder that was renamed and also changed. A file with another time is
+       not read by Time and size, so it counts as changed there. *)
+    let unread = mode = "time and size" in
+    let changes item = match Json.member "changes" item with
+      | Some (Json.Array l) ->
+          List.map (fun c -> text "path" c, text "status" c, text "moved_path" c) l
+      | _ -> [] in
+    let number name item = match Json.member name item with
+      | Some (Json.Int n) -> Int64.to_int n | _ -> 0 in
+    let edited_pair () =
+      let (left, right) as roots = pair () in
+      List.iter (fun n -> put (left / "Photos" / n) (n ^ n)) ["gone"; "old"; "same1"; "same2"];
+      mkdir (left / "Photos/sub");
+      List.iter (fun n -> put (left / "Photos/sub" / n) (n ^ "!")) ["s1"; "s2"];
+      ignore (scan on roots); check "more files" (failures () = 0); ignore (scan on roots);
+      let before = id (right / "Photos/same1"), id (right / "Photos/sub/s1") in
+      Sys.rename (left / "Photos") (left / "Pictures");
+      put (left / "Pictures/1") "edited" ~time:1_600_000_500.;
+      Sys.remove (left / "Pictures/gone");
+      put (left / "Pictures/new") "added";
+      Unix.utimes (left / "Pictures/same2") 1_600_009_000. 1_600_009_000.;
+      Sys.rename (left / "Pictures/old") (left / "Pictures/moved");
+      Sys.rename (left / "Pictures/sub") (left / "Pictures/sub2");
+      put (left / "Pictures/sub2/s2") "edited too" ~time:1_600_000_500.;
+      roots, before in
+    let (_, right) as roots, (same, deep) = edited_pair () in
+    (match scan on roots with
+     | [i] ->
+         check "a folder that was renamed and changed is one item"
+           (text "path" i = "Photos" && target "root1" i = "Pictures"
+            && Json.member "renames" i <> None);
+         let found = List.sort compare (changes i) in
+         check "it lists what changed under the new name"
+           (List.filter (fun (p, _, _) -> p <> "same2") found =
+              ["1", "modified", ""; "gone", "deleted", ""; "new", "created", "";
+               "old", "moved_out", "moved"; "sub", "moved_out", "sub2";
+               "sub2/s2", "modified", ""]
+            && List.mem ("same2", (if unread then "modified" else "props_changed"), "") found);
+         check "and counts only what is copied in each direction"
+           (let same2 = if unread then 10 else 0 in
+            number "size_bytes" i = 6 + 5 + 10 + same2
+            && number "bytes_to_right" i = 6 + 5 + 10 + same2
+            && number "bytes_to_left" i = 4 + 8 + 3 + same2)
+     | l -> check (Printf.sprintf "one item, not %d" (List.length l)) false);
+    check "a renamed and edited folder" (failures () = 0);
+    check "is renamed, and only the changes are repeated"
+      (not (Sys.file_exists (right / "Photos")) && id (right / "Pictures/same1") = same
+       && id (right / "Pictures/sub2/s1") = deep
+       && read_text (right / "Pictures/1") = "edited" && read_text (right / "Pictures/new") = "added"
+       && not (Sys.file_exists (right / "Pictures/gone")) && not (Sys.file_exists (right / "Pictures/old"))
+       && read_text (right / "Pictures/moved") = "oldold"
+       && read_text (right / "Pictures/sub2/s2") = "edited too"
+       && (Unix.stat (right / "Pictures/same2")).st_mtime = 1_600_009_000.);
+    check "nothing is left" (scan on roots = [] && scan prefs roots = []);
+
+    let (left, right) as roots, _ = edited_pair () in
+    ignore (scan on roots);
+    ignore (ok "set_direction" ["indices", Json.Array [Json.int 0]; "direction", Json.string "right_to_left"]);
+    check "undoing a rename with changes" (failures () = 0);
+    check "restores the folder" (not (Sys.file_exists (left / "Pictures"))
+      && read_text (left / "Photos/1") = "1111" && read_text (left / "Photos/gone") = "gonegone"
+      && read_text (left / "Photos/old") = "oldold" && read_text (left / "Photos/sub/s2") = "s2!"
+      && not (Sys.file_exists (left / "Photos/new")) && Sys.file_exists (right / "Photos/1")
+      && scan on roots = []);
+
+    let (left, right) as roots, _ = edited_pair () in
+    ignore (scan on roots);
+    put (left / "Pictures/1") "once more" ~time:1_600_000_900.;
+    check "an edit after Compare fails only that change" (failures () = 1
+      && read_text (right / "Pictures/1") = "1111" && read_text (right / "Pictures/new") = "added"
+      && not (Sys.file_exists (right / "Pictures/gone")));
+    check "the next Compare finds it at the new name" (paths (scan on roots) = ["Pictures/1"]);
+    check "and it can be repeated" (failures () = 0 && read_text (right / "Pictures/1") = "once more"
+      && scan on roots = []);
+
+    let (left, right) as roots, _ = edited_pair () in
+    ignore (scan on roots);
+    put (right / "Photos/1") "theirs" ~time:1_600_000_700.;
+    check "an edit on the other side after Compare stops everything" (failures () = 1
+      && read_text (right / "Photos/1") = "theirs" && not (Sys.file_exists (right / "Pictures"))
+      && read_text (left / "Pictures/1") = "edited");
+
+    let (_, right) as roots, _ = edited_pair () in
+    ignore (scan on roots);
+    let left_out = match Json.member "items" (ok "ignore"
+        ["mode", Json.string "path"; "path", Json.string "Pictures/gone"]) with
+      | Some (Json.Array [i]) -> not (List.exists (fun (p, _, _) -> p = "gone") (changes i))
+      | _ -> false in
+    check "excluding a file inside drops its change" (left_out && failures () = 0
+      && Sys.file_exists (right / "Pictures/gone") && read_text (right / "Pictures/1") = "edited");
+
+    (* Less than half in common *)
     let (left, right) as roots = pair () in
-    Sys.rename (left / "Photos") (left / "Pictures");
-    put (left / "Pictures/1") "edit" ~time:1_600_000_500.;
-    ignore (scan on roots); check "a renamed and edited folder" (failures () = 0);
-    check "is still synchronized" (read_text (right / "Pictures/1") = "edit"
-      && read_text (right / "Pictures/raw/deep/2") = "2222" && not (Sys.file_exists (right / "Photos"))))
+    Sys.remove (left / "Photos/1"); Sys.remove (left / "Photos/raw/deep/2");
+    Unix.rmdir (left / "Photos/raw/deep"); Unix.rmdir (left / "Photos/raw"); Unix.rmdir (left / "Photos");
+    mkdir (left / "Other"); put (left / "Other/1") "3333";
+    check "an unrelated new folder is not a rename" (paths (scan on roots) = ["Other"; "Photos"]);
+    check "it is copied" (failures () = 0 && read_text (right / "Other/1") = "3333"
+      && not (Sys.file_exists (right / "Photos"))))
     ["automatic", []; "time and size", ["matchbytime = true"]; "content", ["fastcheck = false"]];
 
   (* Only a rename skips the full check before setting properties. *)

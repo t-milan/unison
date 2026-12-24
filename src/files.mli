@@ -14,6 +14,8 @@ val delete :
   -> bool                        (* [true] if not Unison's default action *)
   -> unit Lwt.t
 
+val copyOnConflict : bool Prefs.t
+
 (* Region used for the copying. Exported to be correctly set in transport.ml *)
 (* to the maximum number of threads                                          *)
 val copyReg : unit -> Lwt_util.region
@@ -53,6 +55,7 @@ val setProp :
 (* Replicate a rename/move done on a path in one replica to a rename/move on  *)
 (* another path in a second replica (or revert the original rename/move).     *)
 val move :
+     ?since:Common.updateItem -> (* what else changed in a renamed folder *)
      Common.root                (* from what root *)
   -> Path.t                     (* original path *)
   -> Common.updateItem          (* original path updates *)

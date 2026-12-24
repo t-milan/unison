@@ -1754,7 +1754,8 @@ void VeloSyncView::configureDualPanes() {
             return row < rows_.size() ? std::string_view(rows_[row].tooltip) : std::string_view{};
         };
         lvCenter_->onItemPressed = [this](const velo::ListView::ItemPress& press) {
-            if (press.row >= rows_.size() || rows_[press.row].insideRename) return false;
+            if (press.row >= rows_.size() || rows_[press.row].insideRename ||
+                (rows_[press.row].isSubItem && !rows_[press.row].checkable)) return false;
             SDL_Rect cell = lvCenter_->cellRect(press.row, 0);
             int splitX    = cell.x + (cell.w * 28) / 100;
             if (press.at.x < splitX) {
@@ -2920,8 +2921,9 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "infoDetectMoves",
         "If you renamed or moved a file or folder since the last sync, Unison does the same on the other side "
         "('moves-experimental' preference).\n\n"
-        "A folder is only recognized if nothing inside it changed and it wasn't moved into a new folder. Otherwise it is "
-        "copied again and the old one is deleted, as without this setting.\n\n"
+        "If a renamed folder also changed, it is renamed first. Then only the changes inside are synchronized. At least half of "
+        "it must be the same. Otherwise, or if it was moved into a new folder, it is copied again and the old one is deleted, "
+        "as without this setting.\n\n"
         "Compare shows each rename for review. This has no effect in the Update modes, which never delete.");
 
     wireInfo(

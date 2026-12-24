@@ -104,6 +104,17 @@ Later version 2 engines add three members. A client must accept their absence.
 
 A renamed or moved item is one item, normally at its old path. The side that changed has the status `moved_out` and the new path in `moved_path`. If the new path conflicts, the item is at the new path instead, with the status `moved_in` and the old path in `moved_path`. Later version 2 engines add `renames`, an array of the directions (`left_to_right`, `right_to_left`) in which synchronizing the item only renames on the other side. `size_bytes` is then zero and `is_deletion` false. In any other direction it is copied and the old one deleted.
 
+If a renamed folder also changed, still later version 2 engines add these members. The folder is then renamed first, and `size_bytes` counts what the changes copy.
+
+| Member | Meaning |
+|---|---|
+| `changes` | What else changed in the folder. At most 5,000 per result |
+| `changes_truncated` | Number of changes left out |
+| `bytes_to_right`, `bytes_to_left` | `size_bytes` for each direction |
+| `entries` | Files, links and folders covered by the action, as counted during `sync` |
+
+A change has `path`, `status`, `type`, `size_bytes`, `item_count` and `mtime`. The path is inside the folder, with the new names of any folders renamed in it. `old_path` is present if the other side has it at another path in the folder. `old_size_bytes` and `old_mtime` describe the other side unless the item was deleted. A status of `moved_out` adds `moved_path`, and changes inside that folder follow as entries of their own. Changes have no direction. They follow that of the item. Excluding a change with `ignore` uses its new path.
+
 `index`, `path`, `direction` and `file_type` are always present. So are `type` and `status` in `root1` and `root2`. Both are missing when `kind` is `problem`.
 
 ```json

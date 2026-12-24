@@ -115,6 +115,21 @@ ReplicaState parseReplicaState(json::Value& v) {
     return rs;
 }
 
+FolderChange parseFolderChange(json::Value& v) {
+    FolderChange c;
+    if (auto* x = v.get("path")) c.path = x->takeString();
+    if (auto* x = v.get("old_path")) c.oldPath = x->takeString();
+    if (auto* x = v.get("moved_path")) c.movedPath = x->takeString();
+    if (auto* x = v.get("status")) c.status = x->takeString();
+    if (auto* x = v.get("type")) c.type = x->takeString();
+    if (auto* x = v.get("size_bytes")) c.sizeBytes = x->asInt64();
+    if (auto* x = v.get("old_size_bytes")) c.oldSizeBytes = x->asInt64();
+    if (auto* x = v.get("item_count")) c.itemCount = x->asInt();
+    if (auto* x = v.get("mtime"); x && x->isNumber()) c.mtime = x->asDouble();
+    if (auto* x = v.get("old_mtime"); x && x->isNumber()) c.oldMtime = x->asDouble();
+    return c;
+}
+
 ReconItem parseReconItem(json::Value& v) {
     ReconItem ri;
     if (auto* x = v.get("index")) ri.index = x->asInt();
@@ -133,6 +148,15 @@ ReconItem parseReconItem(json::Value& v) {
     if (auto* x = v.get("size_bytes")) ri.sizeBytes = x->asInt64();
     for (const auto& direction : parseStringArray(v.get("renames")))
         (direction == "left_to_right" ? ri.renamesToRight : ri.renamesToLeft) = true;
+    if (auto* x = v.get("changes"); x && x->isArray()) {
+        ri.changes.reserve(x->asArray().size());
+        for (auto& el : std::get<json::Array>(x->data))
+            if (el.isObject()) ri.changes.push_back(parseFolderChange(el));
+    }
+    if (auto* x = v.get("changes_truncated")) ri.changesTruncated = x->asInt();
+    if (auto* x = v.get("bytes_to_right")) ri.bytesToRight = x->asInt64();
+    if (auto* x = v.get("bytes_to_left")) ri.bytesToLeft = x->asInt64();
+    if (auto* x = v.get("entries")) ri.entries = x->asInt();
     if (auto* x = v.get("file_type")) ri.fileType = x->takeString();
     if (auto* x = v.get("root1"); x && x->isObject()) ri.root1 = parseReplicaState(*x);
     if (auto* x = v.get("root2"); x && x->isObject()) ri.root2 = parseReplicaState(*x);

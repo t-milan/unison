@@ -15,6 +15,9 @@ val reset : unit -> unit
 val file : Uutil.File.t -> unit
 val all : unit -> unit
 
+(* Forget the errors of an item, before the next of several independent steps *)
+val forget : Uutil.File.t -> unit
+
 (* Check whether stop of all transfers has been requested. *)
 val isAll : unit -> bool
 val checkAll : unit -> unit (* Raises a transient exception *)

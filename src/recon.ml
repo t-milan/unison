@@ -604,12 +604,12 @@ let rec reconcileNoConflict allowPartial path props' ui props whatIsUpdated
         Different {rc1 = rcNotUpdated; rc2 = rcUpdated;
                    direction = Replica2ToReplica1;
                    default_direction = Replica2ToReplica1;
-                   errors1 = []; errors2 = []}
+                   errors1 = []; errors2 = []; edits = None}
     | Rep1Updated ->
         Different {rc1 = rcUpdated; rc2 = rcNotUpdated;
                    direction = Replica1ToReplica2;
                    default_direction = Replica1ToReplica2;
-                   errors1 = []; errors2 = []} in
+                   errors1 = []; errors2 = []; edits = None} in
   match ui with
   | NoUpdates -> result
   | Error err ->
@@ -629,6 +629,23 @@ let rec reconcileNoConflict allowPartial path props' ui props whatIsUpdated
   | Updates _ ->
       Tree.add result (Moves.addHint path
                          (propagateErrors allowPartial (different ())))
+
+(* What to do about the differences [ui] at [path], as separate items *)
+let rec reconcileInside whatIsUpdated path ui =
+  Moves.nested (fun () ->
+    let items =
+      reconcileNoConflict false path [] ui [] whatIsUpdated Tree.start in
+    let items =
+      Tree.flatten (Tree.finish items) (path, path)
+        (fun (p1, p2) (nm1, nm2) -> (Path.child p1 nm1, Path.child p2 nm2)) [] in
+    detectMoves ();
+    List.filter_map
+      (fun ((p1, p2), rplc) -> Moves.r {path1 = p1; path2 = p2; replicas = rplc})
+      items)
+
+and detectMoves () =
+  Moves.detect ~inside:(fun rep ->
+    reconcileInside (match rep with `REP1 -> Rep1Updated | `REP2 -> Rep2Updated))
 
 (* [combineChildrn children1 children2] combines two name-sorted lists of    *)
 (* type [(Name.t * Common.updateItem) list] to a single list of type         *)
@@ -690,7 +707,7 @@ let rec reconcile
                               path true ui2 props2 uc2 oldType;
                       direction = Conflict reason;
                       default_direction = Conflict reason;
-                      errors1 = []; errors2 = []})))) in
+                      errors1 = []; errors2 = []; edits = None})))) in
   let toBeMerged uc1 uc2 oldType equals unequals =
     (equals,
      Tree.add unequals
@@ -700,7 +717,7 @@ let rec reconcile
                       rc2 = update2replicaContent
                               path true ui2 props2 uc2 oldType;
                       direction = Merge; default_direction = Merge;
-                      errors1 = []; errors2 = []}))) in
+                      errors1 = []; errors2 = []; edits = None}))) in
   match (ui1, ui2) with
     (Error s, _) ->
       (equals, skipIgnored unequals s ui2)
@@ -726,7 +743,7 @@ let rec reconcile
                  {rc1 = update2replicaContent path true ui1 [] uc1 `DIRECTORY;
                   rc2 = update2replicaContent path true ui2 [] uc2 `DIRECTORY;
                   direction = action; default_direction = action;
-                  errors1 = []; errors2 = []})))
+                  errors1 = []; errors2 = []; edits = None})))
        else
          (* See if the directory itself should have a reconItem *)
          let dirResult =
@@ -747,7 +764,7 @@ let rec reconcile
                    {rc1 = update2replicaContent path false ui1 [] uc1 `DIRECTORY;
                     rc2 = update2replicaContent path false ui2 [] uc2 `DIRECTORY;
                     direction = action; default_direction = action;
-                    errors1 = []; errors2 = []}))
+                    errors1 = []; errors2 = []; edits = None}))
          in
          (* Apply reconcile on children. *)
          List.fold_left
@@ -866,7 +883,7 @@ let reconcileList allowPartial
   let result =
     Tree.flatten unequals (Path.empty, Path.empty)
       (fun (p1, p2) (nm1, nm2) -> (Path.child p1 nm1, Path.child p2 nm2)) [] in
-  Moves.detect ();
+  detectMoves ();
   let unsorted =
     List.filter_map
      (fun ((p1, p2), rplc) -> Moves.r {path1 = p1; path2 = p2; replicas = rplc})

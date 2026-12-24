@@ -223,6 +223,9 @@ module Session : sig
   }
 
   val summarize : Common.reconItem list -> item_summary
+
+  (* Files, links and directories covered by one action, as in [entries_total] *)
+  val entry_count : Common.reconItem -> int
   val apply_direction : direction_change -> Common.reconItem -> bool
 
   val with_archive_locks : (unit -> 'a) -> 'a

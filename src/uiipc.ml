@@ -354,7 +354,54 @@ let replica_content_to_json ~budget path rc errors =
       ("children_truncated", Json.int !truncated);
     ]
 
-let recon_item_to_json ~budget index ri =
+(* What else changed in a renamed folder, with paths inside the folder under its
+   new name. A folder in it that was itself renamed and changed comes before
+   its own changes. *)
+let edits_to_json ~budget ri =
+  let left = ref 0 in
+  let top = ri.path1 in
+  (* [now] is [ri] with the paths of the new names *)
+  let rec inside ~onto ri now =
+    match ri.replicas, now.replicas with
+    | Different {edits = Some e; _}, Different {edits = Some e'; _} ->
+        List.map2 (fun ri inner ->
+          change ri (Common.rebase ~from:now.path1 ~onto inner)) e.inside e'.inside
+        |> List.concat
+    | _ -> []
+  and change ri now =
+    match now.replicas with
+    | Problem _ -> []
+    | Different d ->
+        let changed, before = match d.rc1.status, d.rc2.status with
+          | `Unchanged, _ -> d.rc2, d.rc1 | _ -> d.rc1, d.rc2 in
+        let status, moved = status_to_string_and_moved changed.status in
+        let desc = match changed.status with
+          | `MovedOut (_, moved, _) -> moved.desc | _ -> changed.desc in
+        let gone = changed.typ = `ABSENT in
+        let bytes rc = Json.int64 (Uutil.Filesize.toInt64 (snd rc.size)) in
+        let path = Path.toString now.path1 in
+        let old = Path.toString
+          (Common.rebasePath ~from:top ~onto:Path.empty ri.path1) in
+        let entry = compact_object [
+          ("path", Json.string path);
+          ("old_path", Json.string (if old = path then "" else old));
+          ("moved_path", Json.opt Json.string moved);
+          ("status", Json.string status);
+          ("type", Json.string (typ_to_string (if gone then before.typ else changed.typ)));
+          ("size_bytes", bytes (if gone then before else changed));
+          ("item_count", Json.int (fst (if gone then before.size else changed.size)));
+          ("mtime", mtime_json (if gone then before.desc else desc));
+          ("old_size_bytes", if gone then Json.Null else bytes before);
+          ("old_mtime", if gone then Json.Null else mtime_json before.desc)] in
+        entry :: (match changed.status with
+          | `MovedOut (onto, _, _) -> inside ~onto ri now
+          | _ -> []) in
+  let all = inside ~onto:Path.empty ri ri in
+  let shown = List.filter (fun _ ->
+    if !budget > 0 then (decr budget; true) else (incr left; false)) all in
+  shown, !left
+
+let recon_item_to_json ~budget ~edits_budget index ri =
   let path1 = Path.toString ri.path1 in
   let path2 = Path.toString ri.path2 in
   let size_bytes = Uutil.Filesize.toInt64 (Common.riLength ri) in
@@ -387,6 +434,11 @@ let recon_item_to_json ~budget index ri =
       let forced = diff.direction <> diff.default_direction in
       let partial = diff.errors1 <> [] || diff.errors2 <> [] in
       let direction = direction_to_string diff.direction in
+      let changes, changes_truncated = edits_to_json ~budget:edits_budget ri in
+      let copies dir =
+        if changes = [] then Json.Null
+        else Json.int64 (Uutil.Filesize.toInt64
+               (Common.riLength (Common.inDirection dir ri))) in
       item
         [
           ("path", Json.string path1);
@@ -407,6 +459,13 @@ let recon_item_to_json ~budget index ri =
                if Common.isRename from target then Some (Json.string dir) else None)
              [("left_to_right", diff.rc1, diff.rc2);
               ("right_to_left", diff.rc2, diff.rc1)]));
+          ("changes", Json.Array changes);
+          ("changes_truncated", Json.int changes_truncated);
+          ("bytes_to_right", copies Replica1ToReplica2);
+          ("bytes_to_left", copies Replica2ToReplica1);
+          ("entries", if changes = [] then Json.Null
+                      else Json.int (Uicommon.Session.entry_count
+                             (Common.inDirection Replica1ToReplica2 ri)));
           ("root1", replica_content_to_json ~budget ri.path1 diff.rc1 diff.errors1);
           ("root2", replica_content_to_json ~budget ri.path2 diff.rc2 diff.errors2);
         ]
@@ -992,7 +1051,9 @@ let wait_for_prompt_reply prompt_id =
 let items_and_summary_json items_arr =
   let items_list = Array.to_list items_arr in
   let budget = ref 5000 in
-  let items_json = Json.encoded_array (recon_item_to_json ~budget) items_arr in
+  let edits_budget = ref 5000 in
+  let items_json =
+    Json.encoded_array (recon_item_to_json ~budget ~edits_budget) items_arr in
   let summary = Uicommon.Session.summarize items_list in
   (items_json, summary_to_json summary)
 
@@ -1377,7 +1438,14 @@ let filter_rc_by_attrs f path rc =
   if ui' == rc.ui then rc
   else { rc with ui = ui'; size = Update.updateSize path ui' }
 
-let apply_scan_filter_to_items f items =
+(* Changes in a renamed folder that are left out stay different, and the next
+   Compare finds them at the new path. *)
+let map_edits f diff =
+  match diff.edits with
+  | None -> diff
+  | Some e -> { diff with edits = Some { e with inside = f e.inside } }
+
+let rec apply_scan_filter_to_items f items =
   if not (filter_is_active f) then items
   else
     List.filter_map
@@ -1394,6 +1462,7 @@ let apply_scan_filter_to_items f items =
             else if has_dir then
               let rc1' = filter_rc_by_attrs f ri.path1 diff.rc1 in
               let rc2' = filter_rc_by_attrs f ri.path2 diff.rc2 in
+              let diff = map_edits (apply_scan_filter_to_items f) diff in
               Some { ri with replicas = Different { diff with rc1 = rc1'; rc2 = rc2' } }
             else Some ri)
       items
@@ -1620,18 +1689,27 @@ let rec prune_ignored_ui path = function
       Updates (Dir (desc, kids', perm, emptied), prev)
   | other -> other
 
-let prune_ignored_rc path rc =
-  let ui' = prune_ignored_ui path rc.ui in
+let prune_ignored_rc ~real path rc =
+  let ui' = prune_ignored_ui (real path) rc.ui in
   if ui' == rc.ui then rc
   else { rc with ui = ui'; size = Update.updateSize path ui' }
 
-let prune_ignored_ri ri =
+(* [real] is the path that an item inside a renamed folder really has *)
+let rec prune_ignored_ri ?(real = Fun.id) ri =
   match ri.replicas with
   | Problem _ -> ri
   | Different diff ->
-      let rc1' = prune_ignored_rc ri.path1 diff.rc1 in
-      let rc2' = prune_ignored_rc ri.path2 diff.rc2 in
-      if rc1' == diff.rc1 && rc2' == diff.rc2 then ri
+      let diff = match diff.edits, diff.rc1.status, diff.rc2.status with
+        | Some _, `MovedOut (onto, _, _), _ | Some _, _, `MovedOut (onto, _, _) ->
+            let real =
+              Common.rebasePath ~from:ri.path1 ~onto:(real onto) in
+            map_edits (List.filter_map (fun inner ->
+              if Globals.inIgnoredFolder (real inner.path1) then None
+              else Some (prune_ignored_ri ~real inner))) diff
+        | _ -> diff in
+      let rc1' = prune_ignored_rc ~real ri.path1 diff.rc1 in
+      let rc2' = prune_ignored_rc ~real ri.path2 diff.rc2 in
+      if rc1' == diff.rc1 && rc2' == diff.rc2 && diff.edits = None then ri
       else { ri with replicas = Different { diff with rc1 = rc1'; rc2 = rc2' } }
 
 let handle_ignore params =

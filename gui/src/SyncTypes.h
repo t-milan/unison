@@ -396,6 +396,20 @@ struct ReplicaState {
     int childrenTruncated = 0;
 };
 
+// What else changed in a renamed folder. Paths are inside the folder.
+struct FolderChange {
+    std::string path;      // Under the folder's new name
+    std::string oldPath;   // Under its old name, if it differs because of another rename
+    std::string movedPath; // If this was itself renamed
+    std::string status;    // As in ReplicaState, on the side that changed
+    std::string type;
+    int64_t sizeBytes    = 0;
+    int64_t oldSizeBytes = 0;
+    int itemCount        = 0;
+    double mtime         = 0.0;
+    double oldMtime      = 0.0;
+};
+
 struct ReconItem {
     int index     = 0;
     int pairIndex = 0;
@@ -412,6 +426,12 @@ struct ReconItem {
     int64_t sizeBytes = 0;
     bool renamesToRight = false; // Syncing in this direction only renames, and copies nothing
     bool renamesToLeft  = false;
+    // A renamed folder that also changed is renamed first. Then only these are synchronized
+    std::vector<FolderChange> changes;
+    int changesTruncated = 0;
+    int64_t bytesToRight = 0;
+    int64_t bytesToLeft  = 0;
+    int entries          = 0; // The rename and what the changes cover
     std::string fileType;
     std::optional<ReplicaState> root1;
     std::optional<ReplicaState> root2;

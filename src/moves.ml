@@ -137,6 +137,8 @@ let r = function
 
 let reset () = State.reset (State.current ())
 
+let nested f = State.with_state (State.create ()) f
+
 let filesOfRep = function
   | `REP1 -> (State.current ()).files1
   | `REP2 -> (State.current ()).files2
@@ -176,7 +178,7 @@ let moveRc rc path' rc' otherRc' =
       {rc with status = `MovedIn (path', rc', otherRc')}
   | _ -> assert false
 
-let moveDiffer rep a b =
+let moveDiffer ?edits rep a b =
   debugverbose (fun () ->
     Util.msg "Creating a move instruction for paths '%s' and '%s' in %s\n"
       (Path.toString a.path) (Path.toString b.path) (repToString rep));
@@ -184,7 +186,64 @@ let moveDiffer rep a b =
   let diff = withRc a rc' rep
   and errors1 = List.append a.differ.errors1 b.differ.errors1
   and errors2 = List.append a.differ.errors2 b.differ.errors2 in
-  Different {diff with errors1; errors2}
+  Different {diff with errors1; errors2; edits}
+
+let prevStateOf = function
+  | Update.ArchiveDir (desc, _) -> PrevDir desc
+  | ArchiveFile (desc, fp, stamp, ress) -> PrevFile (desc, fp, stamp, ress)
+  | ArchiveSymlink _ -> PrevSymlink
+  | NoArchive -> New
+
+(* The state [ui] of a new item at [path], as a change of [arch], which was at
+   [was] at the last sync *)
+let rec changeSince ~was ~path arch ui =
+  match arch, ui with
+  | _, (NoUpdates | Error _) -> ui
+  | Update.ArchiveDir (old, children), Updates (Dir (desc, now, _, empty), _) ->
+      let ignored n = Globals.shouldIgnore (Path.child path n)
+                      || Globals.shouldIgnore (Path.child was n) in
+      (* Both are sorted by name *)
+      let rec combine r before now = match before, now with
+        | [], [] -> List.rev r
+        | (n, a) :: before', (n', _) :: _ when Name.compare n n' < 0 ->
+            gone r n a before' now
+        | (n, a) :: before', [] -> gone r n a before' now
+        | (n, a) :: before', (n', ui) :: now' when Name.compare n n' = 0 ->
+            add r n' (changeSince ~was:(Path.child was n)
+                        ~path:(Path.child path n') a ui) before' now'
+        | _, (n', ui) :: now' -> add r n' ui before now'
+      and add r n ui before now =
+        combine (if ui = NoUpdates then r else (n, ui) :: r) before now
+      and gone r n a before now =
+        if a = Update.NoArchive || ignored n then combine r before now
+        else add r n (Updates (Absent, prevStateOf a)) before now in
+      let children = combine [] (Update.NameMap.bindings children) now in
+      let props = if Props.similar desc old then PropsSame else PropsUpdated in
+      if children = [] && props = PropsSame then NoUpdates
+      else Updates (Dir (desc, children, props, empty), PrevDir old)
+  | ArchiveFile (old, fp, _, _), Updates (File (desc, ContentsUpdated (fp', _, _)), _)
+    when Os.fullfingerprintEqual
+           (Update.movedFingerprint (Path.forceLocal was) old fp) fp' ->
+      if Props.similar desc old then NoUpdates
+      else Updates (File (desc, ContentsSame), prevStateOf arch)
+  | ArchiveSymlink link, Updates (Symlink link', _) when link = link' -> NoUpdates
+  | _, Updates (uc, _) -> Updates (uc, prevStateOf arch)
+
+(* The other side still has the contents of the last sync *)
+let unchangedThere rep x = match getOtherRc x rep with
+  | {status = `Unchanged; ui = NoUpdates; _} -> true
+  | _ -> false
+
+let findEdits ~inside rep del add =
+  let since = changeSince ~was:del.path ~path:add.path
+                (Update.getSubArchiveLocal del.path) (getRc add rep).ui in
+  match since with
+  | NoUpdates -> None
+  | Updates (Dir (desc, children, _, empty), prev) ->
+      (* The rename sets the properties of the folder itself *)
+      let contents = Updates (Dir (desc, children, PropsSame, empty), prev) in
+      Some {since; inside = inside rep del.path contents}
+  | _ -> Some {since; inside = []}
 
 (* A pair of a delete and a create items identified as a potential move is
    replaced by a single "move" item only when at least one of the delete or
@@ -200,7 +259,7 @@ let moveDiffer rep a b =
 
    The item on the other path will be embedded inside the move item and then
    eventually removed from list of reconItems. *)
-let prepMove rep a b =
+let prepMove ~inside rep a b =
   debug (fun () ->
     Util.msg "Found a possible move: %s patha=%s pathb=%s\n"
       (repToString rep) (Path.toString a.path) (Path.toString b.path));
@@ -214,12 +273,16 @@ let prepMove rep a b =
   and shadowedB = (getOtherRc b rep).typ <> `ABSENT in
   (* TODO Perhaps should not create a "move" if a deletion of another
      entity has been shadowed on the new path? *)
-  let makeMove rep ~toRi ~toHide =
+  let makeMove ?(plain = false) rep ~toRi ~toHide =
     (* Conflicting moves on both replicas are currently not supported.
        Theoretically could support a case where both replicas have moved to
        the same new path, from different old paths. To consider in future. *)
     if not (isSet toRi.path) then begin
-      set toRi.path (moveDiffer rep toRi toHide);
+      (* Contents are the same, but times and the like can differ *)
+      let edits =
+        if plain && unchangedThere rep toRi && (getOtherRc toHide rep).typ = `ABSENT
+        then findEdits ~inside rep toRi toHide else None in
+      set toRi.path (moveDiffer ?edits rep toRi toHide);
       hide toHide.path
     end else
       debug (fun () ->
@@ -228,11 +291,11 @@ let prepMove rep a b =
   in
   match conflictA, conflictB with
   | false, false when deletedA && not shadowedB ->
-                    makeMove rep ~toRi:a ~toHide:b
+                    makeMove ~plain:true rep ~toRi:a ~toHide:b
   | false, false when deletedA ->
                     makeMove rep ~toRi:b ~toHide:a
   | false, false when deletedB && not shadowedA ->
-                    makeMove rep ~toRi:b ~toHide:a
+                    makeMove ~plain:true rep ~toRi:b ~toHide:a
   | false, false -> makeMove rep ~toRi:a ~toHide:b
   | true, false  -> makeMove rep ~toRi:a ~toHide:b
   | false, true  -> makeMove rep ~toRi:b ~toHide:a
@@ -274,8 +337,9 @@ exception Time
 
 (* Heuristics for detecting moves:
    1. Moved files and directories are detected by matching deletes and
-      creations with same contents. A move/rename together with content
-      change is not detected.
+      creations with same contents. For a move/rename of a directory together
+      with content changes, see [renamedAndChanged]. For a file, this is not
+      detected.
       For files, contents means file contents. For directories, contents
       means the names and contents of all children recursively.
    2. A delete and a create are matched as a possible move/rename with
@@ -347,7 +411,7 @@ let rec foldi_left f i accu = function
    [matches] runs in quadratic time (length of al (≈ length of dl)), worst case.
    The lists are expected to be very small (only a couple of elements), thus
    the expected run time is constant. *)
-let matches t heurf rep (al, dl) =
+let matches ~inside t heurf rep (al, dl) =
   let matches_aux (adds : 'a moveCand list) (del : 'a moveCand) =
     if Unix.gettimeofday () -. t > 15. then
       raise_notrace Time; (* A safety valve, just in case *)
@@ -361,17 +425,127 @@ let matches t heurf rep (al, dl) =
     | (-1, _) -> adds
     | (bi, _) ->
         let (add, adds') = takeNth adds bi in
-        prepMove rep del add;
+        prepMove ~inside rep del add;
         adds'
   in
   ignore (List.fold_left matches_aux al dl)
 
-let detect () =
+(*------------*)
+
+(* A folder that was renamed and also changed is not found by its contents as a
+   whole. Compare the files in new and deleted folders instead. If a new folder has
+   at least half of the files or bytes of a deleted one, wherever they are in it,
+   take it as renamed. The remaining differences become items of their own.
+
+   Such a pair is only a guess, but a wrong one is harmless: the other side
+   ends up with the contents of the new folder in any case. *)
+
+let isPlain x =
+  (match x.differ.direction with
+   | Replica1ToReplica2 | Replica2ToReplica1 -> true
+   | Merge | Conflict _ -> false)
+  && x.differ.errors1 = [] && x.differ.errors2 = []
+  && not (isSet x.path) && not (isHidden x.path)
+
+let isDeletedFolder rep x =
+  isPlain x && unchangedThere rep x && (getOtherRc x rep).typ = `DIRECTORY
+
+let isNewFolder rep x =
+  isPlain x && (getOtherRc x rep).typ = `ABSENT &&
+  match (getRc x rep).ui with
+  | Updates (Dir _, New) -> true
+  | _ -> false
+
+(* Not [Os.fullfingerprintHash], which is equal for all files of one length that
+   were not read *)
+let fileKey fp = Uutil.hash fp
+
+(* [f] gets a key and the length of each file that is not empty *)
+let iterDeletedFiles f path =
+  let rec iter path = function
+    | Update.ArchiveDir (_, children) ->
+        Update.NameMap.iter (fun n a -> iter (Path.child path n) a) children
+    | ArchiveFile (desc, fp, _, _) ->
+        if Props.length desc <> Uutil.Filesize.zero then
+          f (fileKey (Update.movedFingerprint path desc fp)) (Props.length desc)
+    | ArchiveSymlink _ | NoArchive -> () in
+  iter (Path.forceLocal path) (Update.getSubArchiveLocal path)
+
+let iterNewFiles f ui =
+  let rec iter = function
+    | Updates (Dir (_, children, _, _), _) ->
+        List.iter (fun (_, ui) -> iter ui) children
+    | Updates (File (desc, ContentsUpdated (fp, _, _)), _) ->
+        if Props.length desc <> Uutil.Filesize.zero then f (fileKey fp)
+    | _ -> () in
+  iter ui
+
+let renamedAndChanged ~inside t rep =
+  let check () =
+    if Unix.gettimeofday () -. t > 15. then raise_notrace Time in
+  let news, dels =
+    Hashtbl.fold (fun _ l (news, dels) ->
+      (List.filter (isNewFolder rep) (fst !l) @ news,
+       List.filter (isDeletedFolder rep) (snd !l) @ dels)) (dirsOfRep rep) ([], []) in
+  if news <> [] && dels <> [] then begin
+    let dels = Array.of_list dels and news = Array.of_list news in
+    (* What the deleted folders had, and what each pair has in common. Several
+       files can have the same contents, but each counts once. *)
+    let files = Hashtbl.create 1024 and common = Hashtbl.create 16 in
+    let add (n, size) len = (n + 1, Uutil.Filesize.add size len) in
+    let nothing = (0, Uutil.Filesize.zero) in
+    let had = Array.mapi (fun d del ->
+      check ();
+      let all = ref nothing in
+      iterDeletedFiles (fun key len ->
+        all := add !all len;
+        let folders = Option.value ~default:[] (Hashtbl.find_opt files key) in
+        Hashtbl.replace files key (match folders with
+          | (d', len, n) :: rem when d' = d -> (d, len, n + 1) :: rem
+          | _ -> (d, len, 1) :: folders)) del.path;
+      !all) dels in
+    Array.iteri (fun n x ->
+      let used = Hashtbl.create 64 in
+      iterNewFiles (fun key ->
+        check ();
+        let before = Option.value ~default:0 (Hashtbl.find_opt used key) in
+        Hashtbl.replace used key (before + 1);
+        List.iter (fun (d, len, copies) ->
+          if before < copies then
+            let so_far = Option.value ~default:nothing (Hashtbl.find_opt common (n, d)) in
+            Hashtbl.replace common (n, d) (add so_far len))
+          (Option.value ~default:[] (Hashtbl.find_opt files key)))
+        (getRc x rep).ui) news;
+    let half part whole = Uutil.Filesize.(compare (add part part) whole) >= 0 in
+    let candidates =
+      Hashtbl.fold (fun (n, d) (count, size) l ->
+        if 2 * count >= fst had.(d) || half size (snd had.(d)) then
+          (* The most in common first, then the most alike in name and place *)
+          let (_, preference) =
+            commonPref rep (-1, 128) 0 dels.(d) news.(n) in
+          ((Uutil.Filesize.(sub zero size), -count, preference,
+            Path.toString dels.(d).path, Path.toString news.(n).path), (n, d)) :: l
+        else l) common []
+      |> List.sort compare in
+    List.iter (fun (_, (n, d)) ->
+      check ();
+      let del = dels.(d) and x = news.(n) in
+      if isPlain del && isPlain x then begin
+        debug (fun () -> Util.msg "Renamed and changed: %s %s -> %s\n"
+          (repToString rep) (Path.toString del.path) (Path.toString x.path));
+        let edits = findEdits ~inside rep del x in
+        set del.path (moveDiffer ?edits rep del x);
+        hide x.path
+      end) candidates
+  end
+
+let detect ~inside =
   let t = Unix.gettimeofday () in
   try
     [`REP1; `REP2] |> List.iter (fun rep ->
-      FPMap.iter (fun _ l -> matches t filePref rep !l) (filesOfRep rep);
-      Hashtbl.iter (fun _ l -> matches t commonPref rep !l) (dirsOfRep rep))
+      FPMap.iter (fun _ l -> matches ~inside t filePref rep !l) (filesOfRep rep);
+      Hashtbl.iter (fun _ l -> matches ~inside t commonPref rep !l) (dirsOfRep rep));
+    List.iter (renamedAndChanged ~inside t) [`REP1; `REP2]
   with Time ->
     (* This is unlikely to ever happen, except with synthetic test cases. *)
     debug (fun () ->

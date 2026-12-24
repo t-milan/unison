@@ -992,6 +992,7 @@ let moveOnRoot = Remote.registerRootCmd "move"
   moveLocal
 
 let move
+      ?since
       rootFrom
         pathFrom uiFrom
         pathFrom' uiFrom' newDesc propsFrom'
@@ -1054,7 +1055,12 @@ let move
         when Os.isPseudoFingerprint fp ->
         Updates (File (desc, ContentsSame), prev)
     | ui -> ui in
-  setProp ~renamed:true rootFrom pathFrom' rootTo pathTo' newDesc oldDesc uiFrom' NoUpdates
+  (* A folder that was also edited still has the edits after its rename is
+     undone. They are not part of its archive. *)
+  let uiTo' = match since with
+    | Some ui when reverting -> ui
+    | _ -> NoUpdates in
+  setProp ~renamed:true rootFrom pathFrom' rootTo pathTo' newDesc oldDesc uiFrom' uiTo'
 
 (* ------------------------------------------------------------ *)
 

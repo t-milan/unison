@@ -34,9 +34,15 @@ val addHint : Path.t -> Common.replicas -> Common.replicas
     a target and if so, records it as a move candidate for [path].
     Always returns unchanged [rplc]. *)
 
-val detect : unit -> unit
+val detect :
+  inside:([`REP1 | `REP2] -> Path.t -> Common.updateItem -> Common.reconItem list)
+  -> unit
 (** Detects moves/renames from move candidates hinted by [addHint] and
-    prepares difference records for moved paths. *)
+    prepares difference records for moved paths. [inside rep path ui] must
+    return the items for the changes [ui] that replica [rep] made at [path]. *)
+
+val nested : (unit -> 'a) -> 'a
+(** Run a function with its own move candidates and detected moves. *)
 
 val r : Common.reconItem -> Common.reconItem option
 (** [r ri] returns a move-reconItem for [ri.path] or the unchanged [ri] if

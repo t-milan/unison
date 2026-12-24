@@ -46,11 +46,13 @@ bool isRename(const ReconItem& item) {
 
 bool isDirItem(const ReconItem& item);
 
-// A folder that was renamed, whatever is to be done about it. Its contents did
-// not change, so they are listed only on request.
+std::string newPathOf(const ReconItem& item);
+
+// A folder that was renamed, whatever is to be done about it. Contents that did
+// not change are listed only on request.
 bool isRenamedFolder(const ReconItem& item) {
     return (item.renamesToRight || item.renamesToLeft) && isDirItem(item) &&
-           ((item.root1 && !item.root1->children.empty()) || (item.root2 && !item.root2->children.empty()));
+           (!item.changes.empty() || (item.root1 && !item.root1->children.empty()) || (item.root2 && !item.root2->children.empty()));
 }
 
 // Where a side has the item. The path of a renamed item is usually the old one.
@@ -58,9 +60,42 @@ std::string pathOn(const std::optional<ReplicaState>& side, const std::string& p
     return side && side->status == "moved_out" && !side->movedPath.empty() ? side->movedPath : path;
 }
 
+std::string newPathOf(const ReconItem& item) {
+    return pathOn(item.root1 && item.root1->status == "moved_out" ? item.root1 : item.root2, item.path);
+}
+
+// The side where the folder was renamed, and where its contents changed
+bool changedOnLeft(const ReconItem& item) { return item.root1 && item.root1->status == "moved_out"; }
+
+// What syncing the folder does about one of the changes inside it
+SyncActionIcon changeActionFor(const ReconItem& folder, const FolderChange& change) {
+    const bool right = folder.direction == "left_to_right";
+    const bool undo  = right != changedOnLeft(folder);
+    if (change.status == (undo ? "created" : "deleted"))
+        return right ? SyncActionIcon::DeleteRight : SyncActionIcon::DeleteLeft;
+    if (change.status == (undo ? "deleted" : "created"))
+        return right ? SyncActionIcon::CopyRight : SyncActionIcon::CopyLeft;
+    if (change.status == "moved_out") return right ? SyncActionIcon::RenameRight : SyncActionIcon::RenameLeft;
+    return right ? SyncActionIcon::UpdateRight : SyncActionIcon::UpdateLeft;
+}
+
+// A deletion, or a rename with deletions inside the folder
+bool deletesSomething(const ReconItem& item) {
+    return item.isDeletion || (isRename(item) && std::any_of(item.changes.begin(), item.changes.end(), [&](const auto& change) {
+        const auto action = changeActionFor(item, change);
+        return action == SyncActionIcon::DeleteLeft || action == SyncActionIcon::DeleteRight;
+    }));
+}
+
+// The name of a change and of what it was renamed to
+bool changeMatches(const FolderChange& change, const std::string& query) {
+    return containsInsensitive(change.path, query) || containsInsensitive(change.movedPath, query);
+}
+
 // As the engine counts an action: the files, links and folders it covers
 int64_t entryCount(const ReconItem& item) {
     if (item.direction == "merge" || propertiesOnly(item)) return 1;
+    if (!item.changes.empty()) return item.entries;
     const bool right = item.direction == "left_to_right";
     const auto &from = right ? item.root1 : item.root2, &to = right ? item.root2 : item.root1;
     const auto& side = from && from->type != "absent" ? from : to;
@@ -336,7 +371,9 @@ void SyncPresenter::wireEngineCallbacks(std::string initialProfile) {
             const auto action = actionIconFor(item);
             if (action == SyncActionIcon::Merge) operation = SyncOperation::Merging;
             else if (item.isDeletion) operation = SyncOperation::Deleting;
-            else if (isRename(item)) operation = SyncOperation::Renaming;
+            else if (isRename(item))
+                operation = item.changes.empty() || p.entryPath.empty() || p.entryPath == item.path
+                                ? SyncOperation::Renaming : SyncOperation::Copying;
             else if (propertiesOnly(item)) operation = SyncOperation::UpdatingDetails;
             else if (action == SyncActionIcon::UpdateLeft || action == SyncActionIcon::UpdateRight)
                 operation = SyncOperation::Replacing;
@@ -1460,7 +1497,7 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
         const bool directed = right || item.direction == "right_to_left";
         const bool rename = isRename(item);
         item.isDeletion = directed && !rename && source && source->type == "absent";
-        item.sizeBytes = 0;
+        item.sizeBytes = !directed || !rename ? 0 : right ? item.bytesToRight : item.bytesToLeft;
         if (directed && source && !rename && !propertiesOnly(item)) {
             item.sizeBytes = source->sizeBytes;
             if (target && target->status == "moved_in") item.sizeBytes += target->sizeBytes;
@@ -1604,13 +1641,28 @@ void SyncPresenter::computeStats() {
             ++st.countDeletes;
             continue;
         }
-        // Direction chips and Deletes are mutually exclusive in the view.
+        // Direction chips and Deletes are mutually exclusive in the view, except
+        // for a renamed folder with deletions inside, which counts for both.
+        if (deletesSomething(item)) ++st.countDeletes;
         ++(right ? st.countLeftToRight : st.countRightToLeft);
         (right ? st.bytesToRight : st.bytesToLeft) += item.sizeBytes;
         st.totalBytes += item.sizeBytes;
         pairWork_[item.pairIndex] += item.sizeBytes;
         plan.bytes += item.sizeBytes;
-        if (isRename(item)) ++dest.renamed;
+        if (isRename(item)) {
+            ++dest.renamed;
+            for (const auto& change : item.changes) {
+                switch (changeActionFor(item, change)) {
+                case SyncActionIcon::CopyLeft:
+                case SyncActionIcon::CopyRight: ++dest.added; break;
+                case SyncActionIcon::DeleteLeft:
+                case SyncActionIcon::DeleteRight: ++dest.deleted; break;
+                case SyncActionIcon::RenameLeft:
+                case SyncActionIcon::RenameRight: ++dest.renamed; break;
+                default: ++(change.status == "props_changed" ? dest.properties : dest.replaced);
+                }
+            }
+        }
         else if (action == SyncActionIcon::CopyLeft || action == SyncActionIcon::CopyRight) ++dest.added;
         else if (propertiesOnly(item)) ++dest.properties;
         else ++dest.replaced;
@@ -1738,6 +1790,7 @@ void SyncPresenter::rebuildOverviewTree() {
 bool SyncPresenter::isExpanded(const ReconItem& item) const {
     if (!isRenamedFolder(item)) return true;
     if (const auto it = expanded_.find({item.pairIndex, item.path}); it != expanded_.end()) return it->second;
+    if (!item.changes.empty()) return true; // A deletion must not be hidden
     // Show what was looked for inside it
     const auto& folder = filters_.folderFilter;
     if (folder.size() > item.path.size() && folder.compare(0, item.path.size(), item.path) == 0 &&
@@ -1795,6 +1848,7 @@ void SyncPresenter::rebuildVisibleRows() {
                 match = match || (*side && containsInsensitive((*side)->movedPath, query));
             if (!match && item.root1 && searchMatchesChildren(item.root1->children, query)) match = true;
             if (!match && item.root2 && searchMatchesChildren(item.root2->children, query)) match = true;
+            for (const auto& change : item.changes) match = match || changeMatches(change, query);
             if (!match) continue;
         }
 
@@ -1813,11 +1867,12 @@ void SyncPresenter::rebuildVisibleRows() {
         } else if (item.direction == "right_to_left") {
             catShown = filters_.showRightToLeft;
         }
+        if (!item.isDeletion && filters_.showDeletes && deletesSomething(item)) catShown = true;
         if (!catShown) continue;
 
         if (!itemIsExcluded(item)) {
             --stats_.hiddenActions;
-            if (item.isDeletion) --stats_.hiddenDeletes;
+            if (deletesSomething(item)) --stats_.hiddenDeletes;
         }
         visibleToAll_.push_back(i);
     }
@@ -1966,12 +2021,25 @@ void SyncPresenter::rebuildVisibleRows() {
             bool onRight = item.root2 && item.root2->type == "dir";
             const std::vector<DirChild>* kids = nullptr;
             int truncated                     = 0;
+            for (const auto& change : item.changes) {
+                rows.append(makeChangeRow(item, change, baseIndent + 1));
+                visibleRowRefs_.push_back(VisibleRowRef{idx, {}, rows[rows.size() - 1].relPath, baseIndent + 1, true});
+            }
+            // The rest of the folder only matters if something in it was looked for
+            const bool changesOnly = !item.changes.empty() && (isRename(item) || itemIsExcluded(item)) &&
+                (query.empty() || containsInsensitive(item.path, query) || containsInsensitive(newPathOf(item), query) ||
+                 std::any_of(item.changes.begin(), item.changes.end(),
+                             [&](const auto& change) { return changeMatches(change, query); }));
             if (onLeft && !item.root1->children.empty()) {
                 kids      = &item.root1->children;
                 truncated = item.root1->childrenTruncated;
             } else if (onRight && !item.root2->children.empty()) {
                 kids      = &item.root2->children;
                 truncated = item.root2->childrenTruncated;
+            }
+            if (changesOnly) {
+                kids      = nullptr;
+                truncated = item.changesTruncated;
             }
             if (kids && !kids->empty()) {
                 emitDirChildren(emitDirChildren, idx, item, *kids, item.path, onLeft, onRight, baseIndent + 1);
@@ -1985,7 +2053,7 @@ void SyncPresenter::rebuildVisibleRows() {
                 more.checkable   = false;
                 more.dimmed      = true;
                 more.insideRename = isRenamedFolder(item);
-                std::string msg  = "... " + std::to_string(truncated) + " more items";
+                std::string msg  = "... " + std::to_string(truncated) + (changesOnly ? " more changes" : " more items");
                 if (onLeft) {
                     more.leftExists = true;
                     more.leftName   = msg;
@@ -2286,6 +2354,8 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         const bool all  = side.childrenTruncated == 0;
         const int count = all ? files : side.itemCount - 1;
         row.folderNote  = formatCount(count) + (all ? " file" : " item") + (count == 1 ? "" : "s");
+        if (const auto changes = static_cast<int>(item.changes.size()) + item.changesTruncated)
+            row.folderNote += ", " + formatCount(changes) + (changes == 1 ? " change" : " changes");
         if (row.leftExists) {
             row.leftSize = formatBytes(side.sizeBytes);
             row.leftDate = formatTimestamp(item.root1->mtime);
@@ -2313,7 +2383,8 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         const bool out = (*side)->status == "moved_out";
         tip << "\n" << (out ? item.path : (*side)->movedPath) << "  →  " << (out ? (*side)->movedPath : item.path);
     }
-    if (isRename(item)) tip << "\nRenamed on the other side. Nothing is copied.";
+    if (isRename(item) && item.changes.empty()) tip << "\nRenamed on the other side. Nothing is copied.";
+    else if (isRename(item)) tip << "\nRenamed on the other side. Then only the changes inside are synchronized.";
     if (!item.problem.empty()) explain("Error", item.problem);
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
     if (!item.syncError.empty()) explain("Sync failed", item.syncError);
@@ -2328,6 +2399,67 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
     describeSide("Left", item.root1);
     describeSide("Right", item.root2);
     row.tooltip = tip.str();
+    return row;
+}
+
+DualPaneRow SyncPresenter::makeChangeRow(const ReconItem& folder, const FolderChange& change, int indentDepth) const {
+    DualPaneRow row;
+    row.engineIndex    = folder.index;
+    row.pairIndex      = folder.pairIndex;
+    row.indentDepth    = indentDepth;
+    row.isFolderHeader = change.type == "dir";
+    row.isSubItem      = true;
+    row.checkable      = false; // It goes with the folder
+    row.forced         = folder.forced;
+    row.dimmed         = folder.syncStatus == "ok" || itemIsExcluded(folder);
+
+    const bool left      = changedOnLeft(folder); // The side with the new state
+    const bool moved     = change.status == "moved_out";
+    const auto& newName  = moved ? change.movedPath : change.path;
+    const auto& oldName  = change.oldPath.empty() ? change.path : change.oldPath;
+    row.relPath          = newPathOf(folder) + "/" + newName;
+    (left ? row.rightPath : row.leftPath) = folder.path + "/" + oldName;
+
+    row.action = itemIsExcluded(folder) ? SyncActionIcon::None : changeActionFor(folder, change);
+    const bool deletes = row.action == SyncActionIcon::DeleteLeft || row.action == SyncActionIcon::DeleteRight;
+    if (change.status == "created") row.reason = left ? CompareReason::LeftOnly : CompareReason::RightOnly;
+    else if (change.status == "deleted") row.reason = left ? CompareReason::DeletedLeft : CompareReason::DeletedRight;
+    else if (moved) row.reason = left ? CompareReason::RenamedLeft : CompareReason::RenamedRight;
+    else row.reason = left ? CompareReason::ModifiedLeft : CompareReason::ModifiedRight;
+    if (folder.syncStatus.empty()) {
+        if (!itemIsExcluded(folder))
+            row.statusText = deletes ? "Delete" : moved ? "Rename" : "Sync";
+    } else if (folder.syncStatus != "failed") { // Otherwise only the engine's message says which
+        row.statusText = statusTextFor(folder);
+    }
+
+    const auto fill = [&](bool onLeft, const std::string& name, int64_t bytes, double mtime, RowVisualKind tint) {
+        const bool dir   = change.type == "dir";
+        std::string size = change.type == "symlink" ? "<LINK>" : formatBytes(bytes);
+        std::string date = formatTimestamp(mtime);
+        (onLeft ? row.leftExists : row.rightExists) = true;
+        (onLeft ? row.leftName : row.rightName)     = name;
+        (onLeft ? row.leftType : row.rightType)     = change.type;
+        (onLeft ? row.leftSize : row.rightSize)     = std::move(size);
+        (onLeft ? row.leftDate : row.rightDate)     = dir ? "" : std::move(date);
+        (onLeft ? row.leftTint : row.rightTint)     = tint;
+    };
+    const bool toRight = folder.direction == "left_to_right";
+    const auto tintOn  = [&](bool onLeft, bool isNew) {
+        if (row.dimmed) return RowVisualKind::Normal;
+        if (deletes) return onLeft != toRight ? RowVisualKind::Delete : RowVisualKind::Normal;
+        if (moved) return RowVisualKind::Rename;
+        if (!isNew && change.status != "deleted") return RowVisualKind::Normal;
+        return onLeft ? RowVisualKind::LeftToRight : RowVisualKind::RightToLeft;
+    };
+    if (change.status != "deleted") fill(left, newName, change.sizeBytes, change.mtime, tintOn(left, true));
+    if (change.status == "deleted") fill(!left, oldName, change.sizeBytes, change.mtime, tintOn(!left, false));
+    else if (change.status != "created") fill(!left, oldName, change.oldSizeBytes, change.oldMtime, tintOn(!left, false));
+
+    if (row.isFolderHeader && change.itemCount > 1)
+        row.folderNote = formatCount(change.itemCount - 1) + (change.itemCount == 2 ? " item" : " items");
+    row.tooltip = row.relPath + "\n" + compareReasonText(row.reason) + "\nPart of the renamed folder '" +
+                  newPathOf(folder) + "'. It is synchronized after the rename.";
     return row;
 }
 
@@ -2393,7 +2525,7 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
 
     std::ostringstream tip;
     tip << fullRelPath << "\nPart of folder '" << parent.path << "' (" << compareReasonText(compareReasonFor(parent)) << ")";
-    if (row.insideRename) tip << "\nNothing inside this folder changed.";
+    if (row.insideRename && parent.changes.empty()) tip << "\nNothing inside this folder changed.";
     if (child.type == "file") tip << "\nSize: " << sz;
     row.tooltip = tip.str();
     return row;

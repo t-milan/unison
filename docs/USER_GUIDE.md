@@ -70,11 +70,15 @@ There is no comparison by size alone, because edits often keep the size. If a co
 
 Normally, Sync copies a renamed folder again and deletes the old one. With **Repeat renames and moves** under **Synchronization** (F8), it renames the folder on the other side instead, which takes a moment and copies nothing. The setting is experimental and off by default.
 
-The review shows one purple row that says **Rename**, with the new name on one side and the old name on the other. The arrow points to the side that will change. To undo the rename, reverse the arrow. A renamed folder shows how many files it contains. Nothing inside it changed, so its contents are hidden. To see them in grey, click the arrow in front of its name, double-click the folder or press **Enter**. Searching for a file inside opens it too.
+The review shows one purple row that says **Rename**, with the new name on one side and the old name on the other. The arrow points to the side that will change. To undo the rename, reverse the arrow. A renamed folder shows how many files it contains. If nothing inside it changed, its contents are hidden. To see them in grey, click the arrow in front of its name, double-click the folder or press **Enter**. Searching for a file inside opens it too.
+
+If something inside the folder was also changed, added, removed or renamed, Sync renames the folder first and then synchronizes only that. The review lists these changes below the folder, each with its own arrow. They belong to the rename, so skipping or reversing the folder applies to all of them. A folder with deletions inside is also counted under **Deletes**. If one change fails, for example because a file is in use, the others still go ahead. Compare again to retry it.
 
 It works for files and folders that were synchronized before. In these cases, Sync still copies and deletes as usual:
 
-- Something inside the renamed folder was also changed, added or removed.
+- A file was both renamed and changed.
+- Less than half of the old folder, by number of files and by size, is in the new one.
+- The folder was renamed on one side and something in it was changed on the other.
 - The file or folder was moved into a folder that is itself new.
 
 A renamed file is recognized without reading it if the drive gives files a lasting number, as NTFS does. On other drives, such as FAT32, Automatic reads the file to recognize it, and **Time and size** copies it. **File content** always reads it. Excel `.xls` files are also read, for the reason given above. An empty file renamed on its own is copied. The setting has no effect in the Update modes, because they never delete.

@@ -1161,6 +1161,84 @@ int main() {
         check("a new comparison starts closed", !v.rows[0].expanded);
     }
 
+    // A folder that was renamed and also changed is one action. It lists only the changes
+    {
+        FakeEngineClient e;
+        FakeSyncView v;
+        SyncPresenter p(e, v);
+        std::string err;
+        p.initialize(err);
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "C:/R");
+        auto moved = makeItem(0, "Old", "left_to_right", false, false, 30, true, true);
+        moved.root1->type = moved.root2->type = "dir";
+        moved.root1->status    = "moved_out";
+        moved.root1->movedPath = "New";
+        moved.root2->status    = "unchanged";
+        moved.renamesToRight = moved.renamesToLeft = true;
+        moved.bytesToRight = 30;
+        moved.bytesToLeft  = 20;
+        moved.entries      = 5;
+        DirChild same;
+        same.name = "same.jpg";
+        same.type = "file";
+        moved.root2->children = {same, same, same};
+        const auto change = [](const char* path, const char* status, const char* movedPath = "") {
+            FolderChange c;
+            c.path      = path;
+            c.status    = status;
+            c.movedPath = movedPath;
+            c.type      = "file";
+            c.sizeBytes = 10;
+            return c;
+        };
+        moved.changes = {change("a.txt", "modified"), change("gone.txt", "deleted"), change("new.txt", "created"),
+                         change("sub", "moved_out", "sub2"), change("sub2/b.txt", "modified")};
+        moved.changes.back().oldPath = "sub/b.txt";
+        e.nextScan.items = {moved};
+        v.onCompare();
+        check("changes in a renamed folder are listed at once", v.rows.size() == 6 && v.rows[0].expanded &&
+              v.rows[0].action == SyncActionIcon::RenameRight && v.rows[0].folderNote == "3 files, 5 changes");
+        check("each says what will happen", v.rows[1].action == SyncActionIcon::UpdateRight &&
+              v.rows[2].action == SyncActionIcon::DeleteRight && v.rows[3].action == SyncActionIcon::CopyRight &&
+              v.rows[4].action == SyncActionIcon::RenameRight);
+        check("a deleted file is only shown where it still is", !v.rows[2].leftExists && v.rows[2].rightExists &&
+              v.rows[2].rightTint == RowVisualKind::Delete && v.rows[2].reason == CompareReason::DeletedLeft);
+        check("each side has its own path", v.rows[5].relPath == "New/sub2/b.txt" && v.rows[5].leftPath.empty() &&
+              v.rows[5].rightPath == "Old/sub/b.txt" && v.rows[4].leftName == "sub2" && v.rows[4].rightName == "sub");
+        check("the plan includes them", v.stats.toRight.renamed == 2 && v.stats.toRight.replaced == 2 &&
+              v.stats.toRight.added == 1 && v.stats.toRight.deleted == 1 && v.stats.bytesToRight == 30 &&
+              v.stats.activeItems == 1);
+        check("a deletion inside is counted under Deletes", v.stats.countDeletes == 1);
+        ViewFilterState only;
+        only.showLeftToRight = only.showRightToLeft = false;
+        v.onFiltersChanged(only);
+        check("and found there", v.rows.size() == 6 && v.stats.hiddenDeletes == 0);
+        v.onFiltersChanged({});
+        check("the tooltip doesn't say that nothing is copied",
+              v.rows[0].tooltip.find("Nothing is copied") == std::string::npos);
+        ViewFilterState f;
+        f.searchText = "sub2/b";
+        v.onFiltersChanged(f);
+        check("search finds a change", v.rows.size() == 6);
+        f.searchText = "same.jpg";
+        v.onFiltersChanged(f);
+        check("searching for an unchanged file lists it too", v.rows.size() == 9 && v.rows[6].insideRename);
+        f.searchText.clear();
+        v.onFiltersChanged(f);
+        v.onToggleExpanded(0);
+        check("it can be closed", v.rows.size() == 1);
+        v.onToggleExpanded(0);
+        v.onToggleItemCheck(0);
+        check("skipping it skips the changes", v.rows.size() == 6 && v.rows[1].action == SyncActionIcon::None &&
+              v.rows[1].dimmed && v.stats.activeItems == 0);
+        v.onToggleItemCheck(0);
+        v.onSetDirection({0}, "right_to_left");
+        check("undoing it undoes the changes", v.rows[0].action == SyncActionIcon::RenameLeft &&
+              v.rows[1].action == SyncActionIcon::UpdateLeft && v.rows[2].action == SyncActionIcon::CopyLeft &&
+              v.rows[3].action == SyncActionIcon::DeleteLeft && v.rows[3].leftTint == RowVisualKind::Delete);
+    }
+
     std::printf("SyncPresenter unit tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;
 }
