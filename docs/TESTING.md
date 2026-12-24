@@ -227,6 +227,15 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## CI and the portable zip · December 24, 2026
+
+[Run 51513437718](https://github.com/t-milan/unison/actions/runs/51513437718) at `f7255edd` is the first one in this repository that passed. It used OCaml 5.5 on Windows Server 2022 with GCC 14, and on Ubuntu 24.04. Earlier results in this guide come from one PC.
+
+- [portable_check.py](../test/portable_check.py) unpacked the zip on Windows Server 2025 with only Windows on PATH. The engine synchronized a file, the watcher answered, and the app opened its window, reached the engine and closed. The first zip failed there because the app needed `libwinpthread-1.dll`.
+- Server 2022 rejected every folder chosen for old versions, since `Sys.file_exists` finds no `\\\\?\\` path there. It does on Windows 11 build 26300. `test_recycle_bin` covers it. Use the functions in `System` or `Fs` for such paths.
+- On Linux, `recyclebin` with a chosen folder crashed on a Windows-only call. The unit tests cover it.
+- Not checked: an ordinary PC, Windows 10, older versions of Windows 11, how the app looks there, and SmartScreen.
+
 ## Direction changes return only the edited items · December 24, 2026
 
 - `dune runtest --force` passed, including 511 unit and 1,526 IPC checks. All nine CTest suites, `socket_tests.py` and `differential.py` passed. The bundled engine (SHA-256 prefix `8321b1bb`) matched the Dune build.

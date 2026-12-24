@@ -26,7 +26,8 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 ## 2. Distribute a preview build
 
 - [x] Give releases a version of their own, in [gui/VERSION](../gui/VERSION). The window title, copied reports and the program's properties show it. Reports add the engine's version and, from CI, the Git revision.
-- [ ] Produce a portable bundle from a clean checkout in CI. Verify engine, watcher, icons and runtime DLLs on a PC without developer tools.
+- [x] Produce a [portable zip](../INSTALL.md#portable-zip) from a clean checkout in CI, and [start it on a second machine](TESTING.md#ci-and-the-portable-zip--december-24-2026) that built nothing.
+- [ ] Try that zip on an ordinary PC without developer tools, with Windows 10 or an older Windows 11 if possible. Look at the icons and texts, and compare and synchronize from the window. CI only checks that the window opens.
 - [ ] Sign the executables so that Windows identifies the publisher instead of showing an unrecognized app warning. Decide who holds the certificate and how CI signs without exposing it. Record the SmartScreen behavior of a fresh download.
 - [ ] Decide whether the preview needs an installer, Start menu entry or winget package, or whether a portable folder is enough. Settings and state must survive replacing the folder with a newer build.
 
