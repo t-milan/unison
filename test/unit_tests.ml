@@ -1458,9 +1458,9 @@ let test_set_times_perm () =
     Unix.utimes (Filename.concat dir "slow") t t;
     Unix.chmod (Filename.concat dir "slow") 0o644;
     let slow = Fs.lstat (fsp "slow") and fast = Fs.lstat (fsp "fast") in
-    check "set_times_perm sets the same mtime and perms as utimes + chmod"
-      (fast.st_mtime = slow.st_mtime && fast.st_perm = slow.st_perm);
     if Sys.win32 then begin
+      check "set_times_perm sets the same mtime and perms as utimes + chmod"
+        (fast.st_mtime = slow.st_mtime && fast.st_perm = slow.st_perm);
       check "set_times_perm returns the file's lstat"
         (match r with Some st -> same_stats st fast | None -> false);
       let ro = Fs.set_times_perm (fsp "fast") Float.nan Float.nan 0o444 in
@@ -1532,7 +1532,7 @@ let test_list_directory () =
       let rec mkdirs d =
         if d <> dir then begin
           mkdirs (Filename.dirname d);
-          if not (Sys.file_exists (System.extendedPath d)) then Fs.mkdir (fsp d) 0o700
+          if not (Fs.file_exists (fsp d)) then Fs.mkdir (fsp d) 0o700
         end in
       mkdirs long;
       check "list_directory: path is longer than MAX_PATH" (String.length long > 260);

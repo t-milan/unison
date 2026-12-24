@@ -136,6 +136,7 @@ let rootName root =
   if s = "" then "root" else s
 
 let directoryId f =
+  if not Sys.win32 then None else
   try System.windows_directory_id (System.extendedPath f)
   with Unix.Unix_error _ -> None
 
@@ -321,8 +322,11 @@ let checkFolder roots =
       "The folder for files that can't go to the Recycle Bin %s:\n%s\nChoose \
        another one in the job's settings." why f)) in
     if Filename.is_relative f then bad "needs a full path";
-    if not (System.file_exists (System.extendedPath f)
-            && Sys.is_directory f) then bad "can't be found";
+    (* Not [Sys.file_exists]: some Windows versions find no extended path *)
+    let isDirectory =
+      try (System.stat (System.extendedPath f)).Unix.LargeFile.st_kind = Unix.S_DIR
+      with Unix.Unix_error _ -> false in
+    if not isDirectory then bad "can't be found";
     let f = Fspath.toString (Fspath.canonize (Some f)) in
     List.iter (fun root ->
       let root = Fspath.toString root in
