@@ -186,6 +186,37 @@ let test_umarshal () =
     let b = make_raw_packet (encode_int_payload max_int) in
     Umarshal.from_bytes (Umarshal.list Umarshal.unit) b 0);
 
+  (* A value must not read past its own payload, even if the buffer goes on *)
+  let truncations m x =
+    let s = Umarshal.to_string m x in
+    let n = String.length s - Umarshal.header_size in
+    List.for_all (fun keep ->
+        let b = Bytes.of_string (s ^ String.make 16 '\001') in
+        Bytes.set_int64_be b 0 (Int64.of_int keep);
+        match Umarshal.from_bytes m b 0 with
+        | _ -> false
+        | exception Umarshal.Error _ -> true)
+      (List.init n Fun.id) in
+  check "umarshal truncated values"
+    (List.for_all (truncations Umarshal.int) [0; 1; -300; 70_000; max_int; min_int]
+     && truncations Umarshal.float 1.5
+     && truncations Umarshal.string "some text"
+     && truncations Umarshal.bytearray (Bytearray.of_string "bytes")
+     && truncations Umarshal.int32bigarray
+          Bigarray.(Array1.init int32 c_layout 3 Int32.of_int)
+     && truncations Umarshal.(list int) [1; 1000; 100_000]);
+  let at_offset =
+    let s = Umarshal.to_string Umarshal.string "second" in
+    Umarshal.from_string Umarshal.string (Umarshal.to_string Umarshal.int 7 ^ s ^ "tail")
+      (Umarshal.header_size + 2) in
+  check "umarshal value inside a buffer" (at_offset = "second");
+  check "umarshal long strings"
+    (List.for_all (fun n -> let x = String.init n (fun i -> Char.chr (i * 7 land 255)) in
+        Umarshal.from_string Umarshal.string (Umarshal.to_string Umarshal.string x) 0 = x
+        && Bytearray.to_string (Umarshal.unmarshal_from_bytearray Umarshal.bytearray
+             (Umarshal.marshal_to_bytearray Umarshal.bytearray (Bytearray.of_string x)) 0) = x)
+      [0; 65_535; 65_536; 65_537; 200_000]);
+
   (* Fuzz test: 200 random byte buffers must never crash or raise unexpected exns *)
   let fuzz_ok = ref true in
   let m_complex = Umarshal.(list (prod2 string int (fun x -> x) (fun x -> x))) in

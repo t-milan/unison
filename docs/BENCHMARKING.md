@@ -502,6 +502,43 @@ What the baseline shows:
 
 ## Results log
 
+### Decoding archives in place
+
+December 24, 2026, on the [reference machine](#reference-machine), not elevated.
+Decoding an archive called a closure and allocated a buffer for each value, even
+for single bytes. Archives and the fingerprint cache are already in memory, so
+values are now read from there directly. The format is the same.
+
+[Generated data](#generated-data), 100,000 files, medians of eight samples each in
+two sessions ([records](bench/2026-12-24-direct-read-engine.jsonl), `d2107414`
+before, `direct-read` after):
+
+| Stage | Before | After |
+|---|---:|---:|
+| `archive-read`, per side | 225 ms | 132 ms |
+| `fpcache-read`, per side | 243 ms | 149 ms |
+
+The other stages stayed within noise. `reconcile-equal+save` and `fpcache-write`
+flush files to the drive and varied by up to a factor of three with both builds.
+
+A real tree on NVMe, 20,000 files per side, eight samples each
+([records](bench/2026-12-24-direct-read-real.jsonl)):
+
+| Phase | Before | After | Change |
+|---|---:|---:|---:|
+| Unchanged | 298 ms | 259 ms | −13% |
+| 1% changed | 319 ms | 276 ms | −14% |
+| First comparison | 1,696 ms | 1,684 ms | noise |
+
+With 5,000 files a prototype was 8% faster when unchanged, within noise. Both
+engines ran from a folder that Defender doesn't scan, so the absolute times may
+be lower than elsewhere.
+
+Two further ideas were measured with prototypes. Building each folder's sorted map
+without comparing names again would bring `archive-read` to about 93 ms, but the
+standard library's `Map` has no function for it. Decoding both archives at once on
+two domains would save another 40–60 ms at 100,000 files.
+
 ### Loading the fingerprint cache on demand
 
 December 22, 2026, on the [reference machine](#reference-machine), not elevated.

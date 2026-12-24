@@ -17,8 +17,17 @@
 
 exception Error of string
 
+(* Read from memory at a position. The archive has several small values for
+   each file, so reading one must neither allocate a buffer nor call through
+   a closure. *)
+type source = {
+    data : bytes;
+    mutable pos : int;
+    stop : int;
+}
+
 type 'a t = {
-    read : (bytes -> int -> int -> unit) -> 'a;
+    read : source -> 'a;
     write : (bytes -> int -> int -> unit) -> 'a -> unit;
 }
 
@@ -41,6 +50,14 @@ let data_size header offset =
   else
     raise (Error "data_size: header too short")
 
+(* Skip [n] bytes and return where they start. Every access to [src.data]
+   has to go through this check. *)
+let[@inline] advance src n =
+  let i = src.pos in
+  if n < 0 || n > src.stop - i then raise (Error "end of input");
+  src.pos <- i + n;
+  i
+
 let to_string m x =
   let buffer = Buffer.create 1024 in
   Buffer.add_string buffer "\000\000\000\000\000\000\000\000";
@@ -58,18 +75,7 @@ let from_bytes m buffer offset =
   if payload_size > total_len - data_start then
     raise (Error "from_bytes: truncated payload");
   let end_pos = data_start + payload_size in
-  let pos = ref data_start in
-  m.read (fun buffer' offset' n ->
-      let i = !pos in
-      if n < 0 || offset' < 0 || n > Bytes.length buffer' - offset' then
-        raise (Error "from_bytes: invalid read bounds");
-      if n <= end_pos - i then (
-        pos := i + n;
-        Bytes.blit buffer i buffer' offset' n
-      ) else (
-        raise (Error "from_bytes: end of input")
-      )
-    )
+  m.read { data = buffer; pos = data_start; stop = end_pos }
 
 let from_string m buffer offset =
   (* [from_bytes] only reads from [buffer]. *)
@@ -78,7 +84,12 @@ let from_string m buffer offset =
 let from_channel m ic =
   let header = Bytes.create header_size in
   really_input ic header 0 header_size;
-  m.read (really_input ic)
+  let length = data_size header 0 in
+  if length > Sys.max_string_length then
+    raise (Error "from_channel: payload too large");
+  let data = Bytes.create length in
+  really_input ic data 0 length;
+  m.read { data; pos = 0; stop = length }
 
 let to_channel m oc x =
   let header = Bytes.create header_size in
@@ -149,9 +160,8 @@ let char =
   {
     read =
       (fun recv ->
-        let buffer = Bytes.create 1 in
-        recv buffer 0 1;
-        Bytes.unsafe_get buffer 0
+        let i = advance recv 1 in
+        Bytes.get recv.data i
       );
     write =
       (* All [send] callbacks in this module only read from their input. *)
@@ -178,9 +188,8 @@ let int32 =
   {
     read =
       (fun recv ->
-        let buffer = Bytes.create 4 in
-        recv buffer 0 4;
-        Bytes.get_int32_be buffer 0
+        let i = advance recv 4 in
+        Bytes.get_int32_be recv.data i
       );
     write =
       (fun send x ->
@@ -195,9 +204,8 @@ let int64 =
     read =
       (fun recv ->
         let realize n get of_int =
-          let buffer = Bytes.create n in
-          recv buffer 0 n;
-          of_int (get buffer 0)
+          let i = advance recv n in
+          of_int (get recv.data i)
         in
         match int_of_char (char.read recv) with
         | 0 -> 0L
@@ -232,11 +240,23 @@ let int =
   {
     read =
       (fun recv ->
-        let r = int64.read recv in
-        if r < min_int_int64 || r > max_int_int64 then
-          raise (Error "int.read: too large")
-        else
-          Int64.to_int r
+        (* What [int64] would read, without boxing common values *)
+        match char.read recv with
+        | '\000' -> 0
+        | '\001' -> let i = advance recv 1 in Bytes.get_int8 recv.data i
+        | '\002' -> let i = advance recv 2 in Bytes.get_int16_be recv.data i
+        | '\004' ->
+            let i = advance recv 4 in
+            Int32.to_int (Bytes.get_int32_be recv.data i)
+        | '\008' ->
+            let i = advance recv 8 in
+            let r = Bytes.get_int64_be recv.data i in
+            if r < min_int_int64 || r > max_int_int64 then
+              raise (Error "int.read: too large")
+            else
+              Int64.to_int r
+        | c ->
+            raise (Error (Printf.sprintf "int.read: unexpected size (%d)" (Char.code c)))
       );
     write =
       (fun send x ->
@@ -258,7 +278,6 @@ let int =
       );
   }
 
-let max_string_chunk = 65536
 let max_bytearray_len = 256 * 1024 * 1024
 let max_int32bigarray_len = 64 * 1024 * 1024
 let max_list_len = 16 * 1024 * 1024
@@ -270,24 +289,9 @@ let string =
         let length = int.read recv in
         if length < 0 || length > Sys.max_string_length then
           raise (Error "string: invalid length");
-        if length <= max_string_chunk then begin
-          let buffer = Bytes.create length in
-          recv buffer 0 length;
-          Bytes.unsafe_to_string buffer
-        end else begin
-          let acc = Buffer.create max_string_chunk in
-          let chunk = Bytes.create max_string_chunk in
-          let rec loop rem =
-            if rem > 0 then begin
-              let n = min rem max_string_chunk in
-              recv chunk 0 n;
-              Buffer.add_subbytes acc chunk 0 n;
-              loop (rem - n)
-            end
-          in
-          loop length;
-          Buffer.contents acc
-        end
+        (* Checks a damaged length before allocating *)
+        let i = advance recv length in
+        Bytes.sub_string recv.data i length
       );
     write =
       (fun send x ->
@@ -314,34 +318,10 @@ let bytearray =
         let length = int.read recv in
         if length < 0 || length > max_bytearray_len then
           raise (Error "bytearray: invalid length");
-        if length <= max_string_chunk then begin
-          let res = Bigarray.(Array1.create char c_layout length) in
-          if length > 0 then begin
-            let buffer = Bytes.create length in
-            recv buffer 0 length;
-            unsafe_blit_from_bytes buffer 0 res 0 length
-          end;
-          res
-        end else begin
-          let rec read_chunks acc rem =
-            if rem = 0 then List.rev acc
-            else begin
-              let n = min rem max_string_chunk in
-              let buf = Bytes.create n in
-              recv buf 0 n;
-              read_chunks (buf :: acc) (rem - n)
-            end
-          in
-          let chunks = read_chunks [] length in
-          let res = Bigarray.(Array1.create char c_layout length) in
-          let ofs = ref 0 in
-          List.iter (fun buf ->
-            let n = Bytes.length buf in
-            unsafe_blit_from_bytes buf 0 res !ofs n;
-            ofs := !ofs + n
-          ) chunks;
-          res
-        end
+        let i = advance recv length in
+        let res = Bigarray.(Array1.create char c_layout length) in
+        unsafe_blit_from_bytes recv.data i res 0 length;
+        res
       );
     write =
       (fun send x ->
@@ -399,19 +379,9 @@ let unmarshal_from_bytearray m x offset =
   let data_start = offset + header_size in
   if payload_size > total_len - data_start then
     raise (Error "unmarshal_from_bytearray: truncated payload");
-  let end_pos = data_start + payload_size in
-  let pos = ref data_start in
-  m.read (fun buffer' offset' n ->
-      let i = !pos in
-      if n < 0 || offset' < 0 || n > Bytes.length buffer' - offset' then
-        raise (Error "unmarshal_from_bytearray: invalid read bounds");
-      if n <= end_pos - i then (
-        pos := i + n;
-        unsafe_blit_to_bytes x i buffer' offset' n
-      ) else (
-        raise (Error "unmarshal_from_bytearray: end of input")
-      )
-    )
+  let data = Bytes.create payload_size in
+  unsafe_blit_to_bytes x data_start data 0 payload_size;
+  m.read { data; pos = 0; stop = payload_size }
 
 type int32bigarray =
   (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t
@@ -423,42 +393,13 @@ let int32bigarray =
         let length = int.read recv in
         if length < 0 || length > max_int32bigarray_len then
           raise (Error "int32bigarray: invalid length");
-        let chunk_elems = 4096 in
-        if length <= chunk_elems then begin
-          let res = Bigarray.(Array1.create int32 c_layout length) in
-          if length > 0 then begin
-            let buf = Bytes.create (length * 4) in
-            recv buf 0 (length * 4);
-            for i = 0 to length - 1 do
-              Bigarray.Array1.unsafe_set res i (Bytes.get_int32_be buf (i * 4))
-            done
-          end;
-          res
-        end else begin
-          (* Progressive chunk reads keep untrusted-length DoS protection while
-             eliminating per-int32 allocations. *)
-          let rec read_chunks acc rem =
-            if rem = 0 then List.rev acc
-            else begin
-              let n = min rem chunk_elems in
-              let buf = Bytes.create (n * 4) in
-              recv buf 0 (n * 4);
-              read_chunks ((buf, n) :: acc) (rem - n)
-            end
-          in
-          let chunks = read_chunks [] length in
-          let res = Bigarray.(Array1.create int32 c_layout length) in
-          let ofs = ref 0 in
-          List.iter (fun (buf, n) ->
-            let base = !ofs in
-            for j = 0 to n - 1 do
-              Bigarray.Array1.unsafe_set res (base + j)
-                (Bytes.get_int32_be buf (j * 4))
-            done;
-            ofs := base + n
-          ) chunks;
-          res
-        end
+        let start = advance recv (length * 4) in
+        let res = Bigarray.(Array1.create int32 c_layout length) in
+        for i = 0 to length - 1 do
+          Bigarray.Array1.unsafe_set res i
+            (Bytes.get_int32_be recv.data (start + i * 4))
+        done;
+        res
       );
     write =
       (fun send x ->
