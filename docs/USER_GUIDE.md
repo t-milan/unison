@@ -105,6 +105,15 @@ Changing the folders or settings of a job doesn't change the saved job. Until yo
 - After changing folders, mode or scan rules, compare again. Saving the current configuration keeps your review open. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
 - After Sync the list shows the previous comparison with read-only outcomes. **Not done** means the action never started or was cancelled halfway. **Not confirmed** means the sync stopped without reporting an outcome for it. Check both folders and press **F5** before retrying. A partial or cancelled sync may already have changed files.
 
+### Overview
+
+**Overview** shows the folders with differences as a tree, each with its share of the data, number of items and size. The largest come first. Select a folder to list only what is in it, or **All folders** to list everything.
+
+- Click the arrow before a folder, or double-click the folder, to expand or collapse it. With the keyboard, **Right** expands and **Left** collapses or goes up a folder. Type the start of a name to jump to a folder that shows.
+- Collapsing a folder over the selected one selects the collapsed folder.
+- **Files** stands for the files that aren't in any folder.
+- Drag the borders of the columns or of the panel to make room for long names. The tooltip shows the whole path.
+
 ### Deleted and replaced files
 
 Files and folders that Sync deletes, and the old versions of files that it replaces, go to the Recycle Bin of their drive. Restore them there as usual. **Last sync** says how many there are and has a button that opens the bin. To delete permanently instead, turn off **Move deleted and replaced files to the Recycle Bin** under **Synchronization** (F8).

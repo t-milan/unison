@@ -236,6 +236,14 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - On Linux, `recyclebin` with a chosen folder crashed on a Windows-only call. The unit tests cover it.
 - Tom tried the zip on another PC, and it worked well. The Windows version and any SmartScreen warning weren't noted, so Windows 10 and older versions of Windows 11 remain open.
 
+## Overview as a tree · December 24, 2026
+
+- All nine CTest suites passed. New view checks click chevrons, folders and keys in an offscreen window: open folders and the selection survive a rebuilt tree, collapsing over the selected folder selects the collapsed one, a folder selected from elsewhere is opened up to, and nothing expands while busy.
+- VeloUI `75c187f` adds the levels and chevrons to its list view. Its own 844 tests passed, including the new ones.
+- Tom tried the tree in the real window, and it worked very well. An offscreen picture was checked in the light theme at 100% scale.
+- VeloUI's benchmark, run three times on each version, showed at most about 2% difference in the details view for lists that aren't trees.
+- Not noted or not run: the dark theme, other scales, and a comparison with thousands of folders.
+
 ## Direction changes return only the edited items · December 24, 2026
 
 - `dune runtest --force` passed, including 511 unit and 1,526 IPC checks. All nine CTest suites, `socket_tests.py` and `differential.py` passed. The bundled engine (SHA-256 prefix `8321b1bb`) matched the Dune build.

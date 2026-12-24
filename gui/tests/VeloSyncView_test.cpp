@@ -124,9 +124,102 @@ public:
     void resumeSync() override { ++resumeCalls; }
 };
 
+OverviewNode overviewFolder(const std::string& key, int64_t bytes, std::vector<OverviewNode> children = {}) {
+    const size_t slash = key.rfind('/');
+    OverviewNode node;
+    node.key         = key;
+    node.name        = key.empty() ? "All folders" : slash == std::string::npos ? key : key.substr(slash + 1);
+    node.itemCount   = 1;
+    node.totalBytes  = bytes;
+    node.sizePercent = static_cast<double>(bytes) / 10.0;
+    node.children    = std::move(children);
+    return node;
+}
+
+// The Overview's folders expand and collapse, and stay so while the tree is rebuilt
+void testOverviewTree() {
+    sdltest::AppFixture fx;
+    VeloSyncView view(fx.app);
+    auto& win  = view.window();
+    auto& list = *win.getById<velo::ListView>("lvOverview");
+    std::string picked;
+    int picks                     = 0;
+    view.onOverviewFolderSelected = [&](const std::string& key) {
+        picked = key;
+        ++picks;
+    };
+    auto tree = [](int64_t photos) {
+        return overviewFolder("", 1000, {overviewFolder("photos", photos,
+                                                        {overviewFolder("photos/2025", 300, {overviewFolder("photos/2025/may", 100)}),
+                                                         overviewFolder("photos/2026", 200)}),
+                                         overviewFolder("photos-raw", 100)});
+    };
+    auto names = [&] {
+        std::string out;
+        for (size_t row = 0; row < list.itemCount(); ++row) out += std::string(list.cellText(row, 0)) + ";";
+        return out;
+    };
+    auto chevron = [&](size_t row) {
+        const SDL_Rect at = list.chevronRect(row);
+        sdltest::click(win, at.x + at.w / 2, at.y + at.h / 2);
+        fx.app.processEvents();
+    };
+    UiCapabilities idle;
+    idle.canCompare = true;
+    view.setCapabilities(idle);
+    view.setOverviewTree(tree(500), "");
+    fx.app.processEvents();
+    check("overview starts with the top folders", names() == "All folders;photos;photos-raw;" && list.isSelected(0));
+    check("overview shows share, items and size", list.cellText(1, 1) == "50%" && list.cellText(1, 2) == "1" &&
+          list.cellText(1, 3) == "500 B" && list.rowToolTip(1) == "photos\n1 item, 500 B");
+    check("only folders with folders have a chevron", list.chevronRect(1).w > 0 && list.chevronRect(2).w == 0);
+
+    chevron(1);
+    check("expanding a folder keeps the selection", names() == "All folders;photos;2025;2026;photos-raw;" &&
+          list.isSelected(0) && picks == 0);
+    chevron(2);
+    const SDL_Rect may = list.rowRect(3);
+    sdltest::click(win, may.x + 80, may.y + may.h / 2);
+    fx.app.processEvents();
+    check("a nested folder is selected by its path", picked == "photos/2025/may" && picks == 1);
+
+    view.setOverviewTree(tree(400), "photos/2025/may");
+    fx.app.processEvents();
+    check("a rebuilt tree keeps its open folders and selection",
+          names() == "All folders;photos;2025;may;2026;photos-raw;" && list.isSelected(3) &&
+              list.cellText(1, 1) == "40%" && picks == 1);
+
+    chevron(1);
+    check("collapsing over the selected folder selects the collapsed one",
+          names() == "All folders;photos;photos-raw;" && list.isSelected(1) && picked == "photos" && picks == 2);
+    chevron(1);
+    check("folders inside stay as they were", names() == "All folders;photos;2025;may;2026;photos-raw;");
+
+    view.setOverviewTree(tree(400), "photos-raw");
+    chevron(1);
+    check("a folder with a similar name isn't inside", list.isSelected(2) && picked == "photos" && picks == 2);
+    view.setOverviewTree(tree(400), "photos/2025/may");
+    fx.app.processEvents();
+    check("a folder selected from elsewhere is shown", list.itemCount() == 6 && list.isSelected(3) && picks == 2);
+
+    win.setFocus(&list);
+    sdltest::tap(win, SDLK_LEFT);
+    sdltest::tap(win, SDLK_LEFT);
+    fx.app.processEvents();
+    check("Left goes up a folder, then collapses it", picked == "photos/2025" && names() == "All folders;photos;2025;2026;photos-raw;");
+
+    UiCapabilities busy;
+    busy.busy = busy.canAbort = true;
+    view.setCapabilities(busy);
+    fx.app.processEvents();
+    chevron(1);
+    check("overview stays as it is while busy", list.itemCount() == 5);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc < 2) testOverviewTree();
     sdltest::AppFixture fx;
     HeadlessFakeEngine engine;
     VeloSyncView view(fx.app);

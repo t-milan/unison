@@ -77,7 +77,7 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
         </Border>
 
         <!-- Row 1: Left Sidebar (Configuration + Overview) | Resizable Splitter | Right Dual-Pane Workspace -->
-        <Grid row="1" columns="268,auto,*" columnspacing="0">
+        <Grid row="1" columns="318,auto,*" columnspacing="0">
             <!-- Left Sidebar -->
             <Grid column="0" rows="*,auto,*" rowspacing="0">
                 <!-- Configuration Panel -->
@@ -109,15 +109,15 @@ constexpr std::string_view kMainWindowMarkup = R"xaml(
 
                 <GridSplitter row="1" resizedirection="rows" minsize="110" maxsize="440" />
 
-                <!-- Multi-Column Overview Panel (% | Folder | Items | Size) -->
+                <!-- Overview: a tree of the folders with their share, items and size -->
                 <Border row="2" background="card" borderbrush="card" cornerradius="6" padding="8">
                     <Grid rows="auto,*" rowspacing="6">
                         <Label row="0" text="Overview" style="captionstrong" valign="center" />
                         <ListView id="lvOverview" row="1" compact="true" singleselect="true" hscroll="auto">
-                            <ListViewColumn header="%" width="46" minwidth="38" align="center" />
-                            <ListViewColumn header="Folder" width="96" minwidth="56" />
-                            <ListViewColumn header="Items" width="50" minwidth="32" align="right" />
-                            <ListViewColumn header="Size" width="58" minwidth="44" align="right" />
+                            <ListViewColumn header="Folder" width="144" minwidth="72" />
+                            <ListViewColumn header="%" width="42" minwidth="38" align="center" />
+                            <ListViewColumn header="Items" width="52" minwidth="32" align="right" />
+                            <ListViewColumn header="Size" width="62" minwidth="44" align="right" />
                         </ListView>
                     </Grid>
                 </Border>
@@ -1839,27 +1839,40 @@ void VeloSyncView::configureOverviewList() {
         if (row >= overviewRows_.size()) return {};
         const auto& o = overviewRows_[row];
         switch (col) {
-        case 0: return o.pctText;
-        case 1: return o.name;
+        case 0: return o.name;
+        case 1: return o.pctText;
         case 2: return o.itemsText;
         case 3: return o.sizeText;
         default: return {};
         }
     };
+    lvOverview_->rowIcon = [this](size_t row, int) -> std::shared_ptr<const velo::Image> {
+        if (row >= overviewRows_.size()) return nullptr;
+        return overviewRows_[row].isFilesGroup ? shellIcons_.genericFileIcon() : shellIcons_.folderIcon();
+    };
+    lvOverview_->rowNode = [this](size_t row) {
+        velo::ListView::RowNode node;
+        if (row >= overviewRows_.size()) return node;
+        node.level      = overviewRows_[row].depth;
+        node.expandable = overviewRows_[row].expandable;
+        node.expanded   = overviewRows_[row].expanded;
+        return node;
+    };
+    lvOverview_->onExpandRequested = [this](size_t row, bool expand) {
+        if (row < overviewRows_.size()) expandOverviewFolder(std::string(overviewRows_[row].key), expand);
+    };
     lvOverview_->cellRender = [this](const velo::ListView::CellDraw& draw) {
-        if (draw.column == 0 || draw.column == 1) return renderOverviewCell(draw);
-        return false;
+        return draw.column == 1 && renderOverviewCell(draw);
     };
     lvOverview_->rowToolTip = [this](size_t row) -> std::string_view {
         if (row >= overviewRows_.size()) return {};
-        return overviewRows_[row].name;
+        return overviewRows_[row].toolTip;
     };
     lvOverview_->onSelectionChanged = [this]() {
-        if (updatingOverview_ || !onOverviewFolderSelected) return;
         const auto& ranges = lvOverview_->selectedRanges();
-        if (!ranges.empty() && ranges.front().first < overviewRows_.size()) {
-            onOverviewFolderSelected(overviewRows_[ranges.front().first].key);
-        }
+        if (ranges.empty() || ranges.front().first >= overviewRows_.size()) return;
+        overviewSelected_ = overviewRows_[ranges.front().first].key;
+        if (onOverviewFolderSelected) onOverviewFolderSelected(std::string(overviewSelected_));
     };
 }
 
@@ -2005,47 +2018,24 @@ bool VeloSyncView::renderOverviewCell(const velo::ListView::CellDraw& draw) cons
     const bool dark      = theme.isDark;
     TTF_Font* font       = draw.ctx.captionFont ? draw.ctx.captionFont : draw.ctx.font;
 
-    if (draw.column == 0) {
-        // FreeFileSync-style inline percentage bar
-        const int padX = velo::scaled(3, sc);
-        const int padY = velo::scaled(2, sc);
-        const SDL_Rect bar{draw.rect.x + padX, draw.rect.y + padY, std::max(4, draw.rect.w - padX * 2),
-                           std::max(4, draw.rect.h - padY * 2)};
-        SDL_SetRenderDrawBlendMode(draw.ctx.renderer, SDL_BLENDMODE_BLEND);
-        SDL_Color trackBg  = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 10};
-        SDL_Color trackBdr = dark ? SDL_Color{255, 255, 255, 40} : SDL_Color{0, 0, 0, 32};
-        velo::fillRoundedRectWithBorder(draw.ctx.renderer, bar, velo::scaled(2, sc), trackBg, trackBdr, 1);
+    // FreeFileSync-style inline percentage bar
+    const int padX = velo::scaled(3, sc);
+    const int padY = velo::scaled(2, sc);
+    const SDL_Rect bar{draw.rect.x + padX, draw.rect.y + padY, std::max(4, draw.rect.w - padX * 2),
+                       std::max(4, draw.rect.h - padY * 2)};
+    SDL_SetRenderDrawBlendMode(draw.ctx.renderer, SDL_BLENDMODE_BLEND);
+    SDL_Color trackBg  = dark ? SDL_Color{255, 255, 255, 16} : SDL_Color{0, 0, 0, 10};
+    SDL_Color trackBdr = dark ? SDL_Color{255, 255, 255, 40} : SDL_Color{0, 0, 0, 32};
+    velo::fillRoundedRectWithBorder(draw.ctx.renderer, bar, velo::scaled(2, sc), trackBg, trackBdr, 1);
 
-        int fillW = static_cast<int>(std::round(static_cast<double>(bar.w - 2) * std::clamp(o.sizePercent / 100.0, 0.0, 1.0)));
-        if (fillW > 0) {
-            SDL_Color fillCol = dark ? SDL_Color{96, 165, 250, 130} : SDL_Color{146, 168, 240, 185};
-            SDL_SetRenderDrawColor(draw.ctx.renderer, fillCol.r, fillCol.g, fillCol.b, fillCol.a);
-            velo::fillRect(draw.ctx.renderer, {bar.x + 1, bar.y + 1, fillW, std::max(1, bar.h - 2)});
-        }
-        drawClippedText(draw.ctx, font, o.pctText, theme.textPrimary, bar, true);
-        return true;
+    int fillW = static_cast<int>(std::round(static_cast<double>(bar.w - 2) * std::clamp(o.sizePercent / 100.0, 0.0, 1.0)));
+    if (fillW > 0) {
+        SDL_Color fillCol = dark ? SDL_Color{96, 165, 250, 130} : SDL_Color{146, 168, 240, 185};
+        SDL_SetRenderDrawColor(draw.ctx.renderer, fillCol.r, fillCol.g, fillCol.b, fillCol.a);
+        velo::fillRect(draw.ctx.renderer, {bar.x + 1, bar.y + 1, fillW, std::max(1, bar.h - 2)});
     }
-
-    if (draw.column == 1) {
-        // Indented folder/file icon + name
-        const int iconPx   = velo::scaled(14, sc);
-        const int indentPx = velo::scaled(4 + o.depth * 10, sc);
-        const int cy       = draw.rect.y + draw.rect.h / 2;
-        const int iconX    = draw.rect.x + indentPx;
-        auto img           = o.isFilesGroup ? shellIcons_.genericFileIcon() : shellIcons_.folderIcon();
-        if (img) img->draw(draw.ctx.renderer, {iconX, cy - iconPx / 2, iconPx, iconPx}, 255);
-
-        TTF_Font* nameFont = font;
-        if (o.isRoot && draw.ctx.styleFonts) nameFont = draw.ctx.styleFonts(velo::TextStyle::CaptionStrong);
-        const int textX = iconX + iconPx + velo::scaled(4, sc);
-        const int textW = (draw.rect.x + draw.rect.w - velo::scaled(2, sc)) - textX;
-        if (textW > 4) {
-            drawClippedText(draw.ctx, nameFont, o.name, theme.textPrimary, {textX, draw.rect.y, textW, draw.rect.h},
-                            false);
-        }
-        return true;
-    }
-    return false;
+    drawClippedText(draw.ctx, font, o.pctText, theme.textPrimary, bar, true);
+    return true;
 }
 
 bool VeloSyncView::renderCenterActionCell(const velo::ListView::CellDraw& draw) const {
@@ -2506,16 +2496,19 @@ void VeloSyncView::setSettings(const SyncSettings& settings) {
     updateModeIndicators();
 }
 
-void VeloSyncView::flattenOverviewNode(const OverviewNode& node, int depth) {
+void VeloSyncView::addOverviewRows(const OverviewNode& node, int depth) {
     OverviewRow row;
     row.key          = node.key;
     row.name         = node.name.empty() ? node.label : node.name;
     row.itemsText    = std::to_string(node.itemCount);
     row.sizeText     = node.totalBytes > 0 ? formatBytes(node.totalBytes) : "0 B";
+    row.toolTip      = (node.key.empty() || node.isFilesGroup ? row.name : node.key) + "\n" + row.itemsText +
+                  (node.itemCount == 1 ? " item, " : " items, ") + row.sizeText;
     row.depth        = depth;
     row.sizePercent  = node.sizePercent;
     row.isFilesGroup = node.isFilesGroup;
-    row.isRoot       = (depth == 0);
+    row.expandable   = !node.children.empty();
+    row.expanded     = row.expandable && overviewExpanded_.count(node.key) > 0;
     if (node.sizePercent <= 0.0) {
         row.pctText = "0%";
     } else if (node.sizePercent < 1.0) {
@@ -2523,27 +2516,54 @@ void VeloSyncView::flattenOverviewNode(const OverviewNode& node, int depth) {
     } else {
         row.pctText = std::to_string(static_cast<int>(std::round(node.sizePercent))) + "%";
     }
+    const bool expanded = row.expanded;
     overviewRows_.push_back(std::move(row));
+    if (!expanded) return;
+    for (const auto& child : node.children) addOverviewRows(child, depth + 1);
+}
 
-    for (const auto& child : node.children) {
-        flattenOverviewNode(child, depth + 1);
+void VeloSyncView::showOverviewRows(bool reveal) {
+    if (!lvOverview_) return;
+    overviewRows_.clear();
+    addOverviewRows(overviewTree_, 0);
+    lvOverview_->setItemCount(overviewRows_.size()); // Keeps the scroll position, not the selection
+    for (size_t i = 0; i < overviewRows_.size(); ++i) {
+        if (overviewRows_[i].key != overviewSelected_) continue;
+        if (reveal) {
+            lvOverview_->selectRow(i);
+        } else {
+            lvOverview_->setSelection({{i, i}});
+            lvOverview_->setFocusedRow(i);
+        }
+        break;
     }
 }
 
-void VeloSyncView::setOverviewTree(const OverviewNode& root, const std::string& selectedKey) {
-    if (!lvOverview_) return;
-    updatingOverview_ = true;
-    overviewRows_.clear();
-    flattenOverviewNode(root, 0);
-    lvOverview_->setItemCount(overviewRows_.size());
-    lvOverview_->clearSelection();
-    for (size_t i = 0; i < overviewRows_.size(); ++i) {
-        if (overviewRows_[i].key == selectedKey) {
-            lvOverview_->selectRow(i);
-            break;
+void VeloSyncView::expandOverviewFolder(const std::string& key, bool expand) {
+    if (expand) {
+        overviewExpanded_.insert(key);
+    } else {
+        overviewExpanded_.erase(key);
+    }
+    // Collapsing over the selected folder selects the collapsed one, as Explorer does
+    const bool hides = !expand && (key.empty() ? !overviewSelected_.empty() : overviewSelected_.rfind(key + "/", 0) == 0);
+    if (hides) overviewSelected_ = key;
+    showOverviewRows(false);
+    if (hides && onOverviewFolderSelected) onOverviewFolderSelected(key);
+}
+
+void VeloSyncView::setOverviewTree(OverviewNode root, const std::string& selectedKey) {
+    overviewTree_    = std::move(root);
+    const bool moved = selectedKey != overviewSelected_;
+    if (moved) {
+        // Selected from elsewhere: the folders it is in open up to show it
+        overviewSelected_ = selectedKey;
+        if (!selectedKey.empty()) overviewExpanded_.insert("");
+        for (size_t slash = selectedKey.find('/'); slash != std::string::npos; slash = selectedKey.find('/', slash + 1)) {
+            overviewExpanded_.insert(selectedKey.substr(0, slash));
         }
     }
-    updatingOverview_ = false;
+    showOverviewRows(moved);
 }
 
 void VeloSyncView::setRows(ReviewRows rows) {

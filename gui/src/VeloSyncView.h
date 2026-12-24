@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,7 @@ public:
     void setFolderPairs(const std::vector<FolderPair>& pairs) override;
     void setResolvedFolders(size_t pairIndex, FolderPair folders) override;
     void setSettings(const SyncSettings& settings) override;
-    void setOverviewTree(const OverviewNode& root, const std::string& selectedKey) override;
+    void setOverviewTree(OverviewNode root, const std::string& selectedKey) override;
     void setRows(ReviewRows rows) override;
     void refreshRow(size_t visibleIndex) override;
     void setSortIndicator(int pane, int column, bool ascending) override;
@@ -91,16 +92,19 @@ private:
         velo::IconButton* btnPair  = nullptr;
     };
 
+    // A folder that shows in the Overview: those under collapsed ones have no row
     struct OverviewRow {
         std::string key;
         std::string name;
+        std::string toolTip;
         std::string itemsText;
         std::string sizeText;
         std::string pctText;
         int depth          = 0;
         double sizePercent = 0.0;
         bool isFilesGroup  = false;
-        bool isRoot        = false;
+        bool expandable    = false;
+        bool expanded      = false;
     };
 
     void bindWidgets();
@@ -111,7 +115,9 @@ private:
     void syncScrollFrom(velo::ListView* source);
     void syncSelectionFrom(velo::ListView* source);
     void handleFileDrop(const std::string& path, SDL_Point at);
-    void flattenOverviewNode(const OverviewNode& node, int depth);
+    void addOverviewRows(const OverviewNode& node, int depth);
+    void showOverviewRows(bool reveal); // Scrolls to the selected folder only with reveal
+    void expandOverviewFolder(const std::string& key, bool expand);
     void updateModeIndicators();
     void updateReview();
     void showAllChanges();
@@ -148,14 +154,16 @@ private:
     std::optional<SyncReport> report_; // Of the last sync
     ReviewRows rows_;
     std::vector<PairRowWidgets> pairWidgets_;
+    OverviewNode overviewTree_;
     std::vector<OverviewRow> overviewRows_;
+    std::set<std::string> overviewExpanded_ = {""}; // Keys; kept while the tree is rebuilt. At first only the top level.
+    std::string overviewSelected_;                  // The selected folder's key
 
     bool syncingScroll_    = false;
     bool syncingSelection_ = false;
     bool updatingPairs_    = false;
     bool updatingFilters_  = false;
     bool updatingConfigs_  = false;
-    bool updatingOverview_ = false;
     bool busy_             = false;
     bool closed_           = false; // The window and its widgets go soon after
 

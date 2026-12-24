@@ -223,7 +223,7 @@ public:
     // Paths for Explorer belong to the comparison, never to the saved job.
     virtual void setResolvedFolders(size_t pairIndex, FolderPair folders) = 0;
     virtual void setSettings(const SyncSettings& settings)                                      = 0;
-    virtual void setOverviewTree(const OverviewNode& root, const std::string& selectedKey)      = 0;
+    virtual void setOverviewTree(OverviewNode root, const std::string& selectedKey)             = 0;
     virtual void setRows(ReviewRows rows)                                         = 0;
     virtual void refreshRow(size_t visibleIndex)                                = 0;
     virtual void setSortIndicator(int pane, int column, bool ascending)                         = 0;

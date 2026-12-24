@@ -36,8 +36,8 @@ public:
     void setFolderPairs(const std::vector<FolderPair>& p) override { resolvedPairs = pairs = p; }
     void setResolvedFolders(size_t i, FolderPair folders) override { resolvedPairs.at(i) = std::move(folders); }
     void setSettings(const SyncSettings& s) override { settings = s; }
-    void setOverviewTree(const OverviewNode& r, const std::string& sel) override {
-        overview         = r;
+    void setOverviewTree(OverviewNode r, const std::string& sel) override {
+        overview         = std::move(r);
         selectedOverview = sel;
     }
     void setRows(ReviewRows r) override { rows = std::move(r); }
