@@ -447,7 +447,6 @@ let lastLogStart = ref 0.
 
 let logStart () =
   Abort.reset ();
-  Discard.start ();
   let t = Unix.gettimeofday () in
   lastLogStart := t;
   let tm = Util.localtime t in

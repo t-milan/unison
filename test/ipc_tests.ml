@@ -663,6 +663,10 @@ let test_recycle_bin c tmp unison_dir =
     check "recycle bin: deletion" (sync () = (1, 0, []) && not (Sys.file_exists (right / "f"))
       && Option.map read_text (kept (right / "f")) = Some "old");
     check "recycle bin: deletion settles" (scan [on] roots = []);
+    put (left / "skipped") "new";
+    ignore (scan [on] roots);
+    ignore (ok "set_direction" ["indices", Json.Array [Json.int 0]; "direction", Json.string "skip"]);
+    check "recycle bin: skipping everything counts nothing" (sync () = (0, 0, []));
 
     let (left, right) as roots = pair () in
     List.iter (fun (n, t) -> put (left / n) t)

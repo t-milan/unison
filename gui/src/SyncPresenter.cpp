@@ -1158,6 +1158,8 @@ void SyncPresenter::runSync() {
             !settings_.confirmBigDeletes,
             [this, pair = vp[0]](SyncResult res) {
                 pairStates_[pair] = SyncReport::PairState::Finished;
+                recycled_ += res.recycled;
+                keptInFolder_ += res.keptInFolder;
                 endSync(res.aborted, std::nullopt);
             },
             [this](const std::string& code, const std::string& msg) { failSync(code, msg); });

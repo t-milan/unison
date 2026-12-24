@@ -473,11 +473,16 @@ int main() {
     check("pair one contributes half its weight", view.status.find("25% overall") != std::string::npos &&
           view.status.find("Pair 1/2") != std::string::npos && view.progress == 0.25);
     auto finishFirst = std::move(engine.pendingSyncOk);
-    finishFirst(engine.nextSync);
+    SyncResult moved = engine.nextSync;
+    moved.recycled     = 3;
+    moved.keptInFolder = 1;
+    finishFirst(moved);
     engine.onTransferProgress(halfway);
     check("pair two continues overall progress", view.status.find("75% overall") != std::string::npos &&
           view.status.find("Pair 2/2") != std::string::npos && view.progress == 0.75);
-    engine.pendingSyncOk(engine.nextSync);
+    engine.pendingSyncOk(moved);
+    check("the report adds up what both pairs kept",
+          view.report && view.report->recycled == 6 && view.report->keptInFolder == 2);
     check("two-pair Compare and Sync scan once per pair",
           engine.scanCalls == scansBeforePairs + 2 && engine.syncCalls == syncsBeforePairs + 2);
     view.onCompare();
@@ -530,7 +535,12 @@ int main() {
     check("abort forwarded and remains visible", engine.abortCalls == 2 && view.status == "Aborting synchronization...");
     presenter.checkStall(later());
     check("slow sync cancellation explains wait", view.status.find("safe stopping point") != std::string::npos);
-    engine.pendingSyncOk(SyncResult{1, 0, {}, {}, 1, true, 1});
+    SyncResult stopped{1, 0, {}, {}, 1, true, 1};
+    stopped.recycled     = 2;
+    stopped.keptInFolder = 1;
+    engine.pendingSyncOk(stopped);
+    check("a single pair reports what it kept, also when cancelled",
+          view.report && view.report->recycled == 2 && view.report->keptInFolder == 1);
     check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
           view.status.find("Sync cancelled") == 0 && view.report && view.report->pairs[0].completed == 1);
     const int shownForFailure = view.reportsShown;

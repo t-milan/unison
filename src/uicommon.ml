@@ -1505,6 +1505,8 @@ module Session = struct
       ?(poll_abort = fun () -> ())
       ?(commit_archive = true)
       reconItemList =
+    (* Also if nothing is left to do, or the last counts would be reported *)
+    Discard.start ();
     Lwt_main.run (Update.checkReplicaRoots ());
     let summary = summarize reconItemList in
     if summary.updates_to_do = 0 then begin
