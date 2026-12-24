@@ -271,7 +271,7 @@ int main() {
     std::string err;
     check("initialize succeeds", presenter.initialize(err));
     engine.emitReady();
-    check("ready updated title", view.title == "Unison 2.54.0-fork");
+    check("ready updated title", view.title == "veloUnison " VELOUNISON_VERSION);
     check("ready populated archive directory", view.archiveDir == "C:/tmp/unison");
     check("saved configurations listed", view.configs.size() == 2 && view.configs[0].name == "work");
     check("compare initially disabled with empty paths", !view.caps.canCompare);
@@ -551,6 +551,9 @@ int main() {
     stopped.recycled     = 2;
     stopped.keptInFolder = 1;
     engine.pendingSyncOk(stopped);
+    check("a report names the program and engine", view.report &&
+          view.report->toText().find("veloUnison " VELOUNISON_VERSION) != std::string::npos &&
+          view.report->toText().find("engine 2.54.0-fork") != std::string::npos);
     check("a single pair reports what it kept, also when cancelled",
           view.report && view.report->recycled == 2 && view.report->keptInFolder == 1);
     check("sync ended cleanly", !presenter.isBusy() && !view.caps.reviewing && !view.progressVisible &&
@@ -949,7 +952,7 @@ int main() {
         e.emitReady();
         check("an untouched window closes at once", v.onCloseRequested() && !v.unsavedPrompt && !v.caps.unsaved);
         v.onSelectConfig("A", false);
-        check("a loaded job is saved", !v.caps.unsaved && v.title == "Unison — A");
+        check("a loaded job is saved", !v.caps.unsaved && v.title == "A — veloUnison " VELOUNISON_VERSION);
         v.onAddFolderPair();
         auto reordered = p.settings();
         std::swap(reordered.ignorePatterns[0], reordered.ignorePatterns[1]);
@@ -959,7 +962,7 @@ int main() {
         auto timeSize = p.settings();
         timeSize.compareBy = CompareBy::TimeSize;
         v.onSettingsChanged(timeSize);
-        check("a changed setting is marked", v.caps.unsaved && v.title == "Unison — A*");
+        check("a changed setting is marked", v.caps.unsaved && v.title == "A* — veloUnison " VELOUNISON_VERSION);
         v.onSelectConfig("A", true);
         check("double-clicking the open job compares with its changes", !v.unsavedPrompt && e.scanCalls == 1 &&
               p.settings().compareBy == CompareBy::TimeSize && v.caps.unsaved);
@@ -979,13 +982,13 @@ int main() {
         e.failSave = false;
         v.onSelectConfig("B", false);
         v.answerUnsaved(UnsavedChoice::Save);
-        check("Save saves and switches", v.activeConfig == "B" && !v.caps.unsaved && v.title == "Unison — B" &&
+        check("Save saves and switches", v.activeConfig == "B" && !v.caps.unsaved && v.title == "B — veloUnison " VELOUNISON_VERSION &&
               e.profiles[0].settings.compareBy == CompareBy::TimeSize && e.profiles[1].pairs[0].left == "C:/B");
 
         v.onSwapFolderPair(0);
         check("changed folders are marked", v.caps.unsaved);
         v.onSwapFolderPair(0);
-        check("changing them back clears the mark", !v.caps.unsaved && v.title == "Unison — B");
+        check("changing them back clears the mark", !v.caps.unsaved && v.title == "B — veloUnison " VELOUNISON_VERSION);
         v.onSwapFolderPair(0);
         const int saves = e.saveCalls;
         v.onSelectConfig("A", false);
@@ -1003,7 +1006,7 @@ int main() {
 
         v.onFolderPathChanged(0, false, "C:/n");
         v.onFolderPathChanged(0, true, "D:/n");
-        check("a new job is marked", v.caps.unsaved && v.title == "Unison — New job*");
+        check("a new job is marked", v.caps.unsaved && v.title == "New job* — veloUnison " VELOUNISON_VERSION);
         v.onCloseRequested();
         v.answerUnsaved(UnsavedChoice::Save);
         check("saving a new job asks for a name", v.askedSaveAs && !v.closed);

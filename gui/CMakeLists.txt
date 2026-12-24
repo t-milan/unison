@@ -7,6 +7,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# The release, separate from the engine's version. CI adds the Git revision.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
+file(STRINGS VERSION VELOUNISON_VERSION LIMIT_COUNT 1)
+set(VELOUNISON_REVISION "" CACHE STRING "Git revision shown in reports")
+
 option(UNISON_GUI_BUILD_TESTS "Build Unison GUI unit and headless UI tests" ON)
 
 # VeloUI submodule (builds only velo::velo library when added via add_subdirectory)
@@ -22,6 +27,8 @@ add_library(unison_gui_core STATIC
     src/SyncReport.cpp
 )
 target_include_directories(unison_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(unison_gui_core PUBLIC
+    VELOUNISON_VERSION="${VELOUNISON_VERSION}" VELOUNISON_REVISION="${VELOUNISON_REVISION}")
 if(MINGW)
     target_compile_options(unison_gui_core PRIVATE -Wall -Wextra)
     target_link_options(unison_gui_core PUBLIC -static-libgcc -static-libstdc++)
@@ -45,6 +52,14 @@ endif()
 # Desktop GUI executable
 add_executable(unison-gui WIN32 src/main.cpp)
 target_link_libraries(unison-gui PRIVATE unison_gui_view)
+if(WIN32)
+    enable_language(RC)
+    string(REGEX MATCHALL "[0-9]+" VELOUNISON_NUMERIC "${VELOUNISON_VERSION}.0")
+    list(SUBLIST VELOUNISON_NUMERIC 0 4 VELOUNISON_NUMERIC)
+    list(JOIN VELOUNISON_NUMERIC "," VELOUNISON_NUMERIC)
+    configure_file(src/app.rc.in app.rc @ONLY)
+    target_sources(unison-gui PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
+endif()
 velo_copy_runtime_dlls(unison-gui)
 add_custom_command(TARGET unison-gui POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory

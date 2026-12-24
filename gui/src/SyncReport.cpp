@@ -96,6 +96,7 @@ std::string SyncReport::toText() const {
                 if (!line.empty()) out << "    " << line << "\n";
         }
     }
+    if (!program.empty()) out << "\n" << program << "\n";
     return out.str();
 }
 

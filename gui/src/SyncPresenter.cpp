@@ -592,11 +592,9 @@ void SyncPresenter::requestClose() {
 
 void SyncPresenter::updateTitle() {
     const bool unsaved = hasUnsavedChanges();
-    std::string title = !activeConfig_.empty() ? "Unison — " + activeConfig_
-                        : unsaved                ? "Unison — New job"
-                        : engineVersion_.empty() ? "Unison"
-                                                 : "Unison " + engineVersion_;
+    std::string title = !activeConfig_.empty() ? activeConfig_ : unsaved ? "New job" : "";
     if (unsaved) title += "*";
+    title += (title.empty() ? "" : " — ") + std::string("veloUnison " VELOUNISON_VERSION);
     if (title == title_) return;
     title_ = std::move(title);
     view_.setWindowTitle(title_);
@@ -1254,6 +1252,9 @@ void SyncPresenter::endSync(bool cancelled, std::optional<ErrorText> failure) {
 
     auto report   = makeSyncReport(allItems_, pairs_, pairStates_, cancelled, std::move(failure));
     report.config = activeConfig_;
+    const std::string revision = VELOUNISON_REVISION;
+    report.program = "veloUnison " VELOUNISON_VERSION + (revision.empty() ? "" : " (" + revision + ")") +
+                     (engineVersion_.empty() ? "" : ", engine " + engineVersion_);
     report.recycled     = recycled_;
     report.keptInFolder = keptInFolder_;
     report.folder       = settings_.recycleFolder;

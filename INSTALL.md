@@ -33,6 +33,15 @@ ctest --test-dir gui/build --output-on-failure -V
 
 The portable application is in `gui/build/bin`. Keep `unison-gui.exe`, `unison.exe`, `unison-fsmonitor.exe`, the `icons` directory and the SDL runtime DLLs together. CMake puts the test and benchmark executables in `gui/build/tests`. The default build refreshes the engine copies even when only OCaml code changed. Rebuild both layers after an IPC change. See [Testing](docs/TESTING.md) for bundle verification.
 
+### Portable zip
+
+```powershell
+python tools/package.py
+python test/portable_check.py (Get-Item _build/veloUnison-*.zip).FullName
+```
+
+The first command packs the desktop app with its licenses. The second unpacks it elsewhere, runs it with only Windows on PATH and shows its window for a moment. [gui/VERSION](gui/VERSION) names the release. CI does both and checks the zip on a second machine. Download it from the run's artifacts.
+
 ## Troubleshooting
 
 - **CMake references an old checkout.** CMake caches absolute paths. After moving the repository, use an unused build directory such as `gui/build/local` for all three CMake and CTest commands. Launch the executable from that directory's `bin`.

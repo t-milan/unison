@@ -8,7 +8,7 @@ assignees: ''
 
 ## Environment
 
-Include the Git revision, OS, filesystem, GUI or CLI, and the remote revision and transport if relevant.
+Include the version from the window title or the Git revision, the OS, filesystem, GUI or CLI, and the remote revision and transport if relevant.
 
 ## Reproduction
 

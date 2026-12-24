@@ -49,7 +49,8 @@ struct SyncReport {
         std::vector<Entry> entries;
     };
 
-    std::string config; // Empty for an unsaved job
+    std::string program; // Name and versions, for bug reports
+    std::string config;  // Empty for an unsaved job
     std::time_t finished = 0;
     Outcome outcome      = Outcome::Complete;
     std::vector<Pair> pairs;

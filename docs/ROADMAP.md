@@ -25,7 +25,7 @@ Start with [Architecture](ARCHITECTURE.md), [Testing](TESTING.md) and [Benchmark
 
 ## 2. Distribute a preview build
 
-- [ ] Choose a release identifier distinct from the inherited engine version. Show it in the window and in bug reports.
+- [x] Give releases a version of their own, in [gui/VERSION](../gui/VERSION). The window title, copied reports and the program's properties show it. Reports add the engine's version and, from CI, the Git revision.
 - [ ] Produce a portable bundle from a clean checkout in CI. Verify engine, watcher, icons and runtime DLLs on a PC without developer tools.
 - [ ] Sign the executables so that Windows identifies the publisher instead of showing an unrecognized app warning. Decide who holds the certificate and how CI signs without exposing it. Record the SmartScreen behavior of a fresh download.
 - [ ] Decide whether the preview needs an installer, Start menu entry or winget package, or whether a portable folder is enough. Settings and state must survive replacing the folder with a newer build.

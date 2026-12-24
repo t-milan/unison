@@ -82,7 +82,8 @@ jobs:
         if: startsWith(matrix.job.os, 'windows')
         shell: pwsh
         run: |
-          cmake -S gui -B gui/build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
+          cmake -S gui -B gui/build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release `
+            -DVELOUNISON_REVISION=$($env:GITHUB_SHA.Substring(0, 8))
           cmake --build gui/build -j
           ctest --test-dir gui/build --output-on-failure -V
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -95,3 +96,32 @@ jobs:
           python -B test/bench_compare.py --client-only --target CI --files 201 --reps 1 `
             --build $env:GITHUB_SHA gui/build/tests/unison_compare_bench.exe _build/default/test/bench.exe `
             --out _build/client-smoke.jsonl
+
+      - name: Pack the portable app
+        if: startsWith(matrix.job.os, 'windows')
+        run: python -B tools/package.py --revision ${{ github.sha }}
+
+      - name: Keep the portable app
+        if: startsWith(matrix.job.os, 'windows')
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable
+          path: _build/veloUnison-*.zip
+          if-no-files-found: error
+
+  # A machine that built nothing, with only Windows on the app's PATH
+  portable:
+    needs: build-and-test
+    runs-on: windows-2025
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Get the portable app
+        uses: actions/download-artifact@v8
+        with:
+          name: portable
+
+      - name: Run it
+        shell: pwsh
+        run: python -B test/portable_check.py (Get-Item veloUnison-*.zip).FullName
