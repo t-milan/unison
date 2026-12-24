@@ -84,7 +84,9 @@ jobs:
         run: |
           cmake -S gui -B gui/build -G "MinGW Makefiles" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release `
             -DVELOUNISON_REVISION=$($env:GITHUB_SHA.Substring(0, 8))
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build gui/build -j
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir gui/build --output-on-failure -V
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B test/bench_compare.py --pair _build _build --target CI `

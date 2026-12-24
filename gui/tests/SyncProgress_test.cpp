@@ -1,6 +1,7 @@
 // The progress tracker against made-up syncs with a known duration.
 #include "SyncProgress.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
