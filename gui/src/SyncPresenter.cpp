@@ -174,6 +174,18 @@ void countDirChildrenRecursive(const std::vector<DirChild>& kids, int& dirsOut, 
     }
 }
 
+// How much of a folder the engine left out of its listing, at any depth. Its own
+// count of what it left out takes a skipped subfolder for one item, and says
+// nothing about the unchanged contents of a folder that changed.
+int unlistedCount(const ReconItem& item, const ReplicaState& side) {
+    // The rest of the folder is not affected
+    if (side.type != "dir" || propertiesOnly(item)) return side.childrenTruncated;
+    int dirs = 0, files = 0;
+    int64_t bytes = 0;
+    countDirChildrenRecursive(side.children, dirs, files, bytes);
+    return std::max(side.itemCount - 1 - dirs - files, side.childrenTruncated);
+}
+
 struct TreeBuilder {
     std::string name;
     std::string key;
@@ -1612,12 +1624,17 @@ void SyncPresenter::computeStats() {
     st.foundArchives = foundArchives_;
     st.pairCount     = hasScanResult_ ? static_cast<int>(validPairs().size()) : 0;
 
-    auto tallySide = [](const std::optional<ReplicaState>& rs, int& dirs, int& files, int64_t& bytes) {
+    auto tallySide = [](const ReconItem& item, const std::optional<ReplicaState>& rs, int& dirs, int& files,
+                        int64_t& bytes) {
         if (!rs || rs->type == "absent") return;
         if (rs->type == "dir") {
             ++dirs;
             if (!rs->children.empty()) {
-                countDirChildrenRecursive(rs->children, dirs, files, bytes);
+                int64_t listed = 0;
+                countDirChildrenRecursive(rs->children, dirs, files, listed);
+                const int unlisted = unlistedCount(item, *rs);
+                files += unlisted;
+                bytes += unlisted > 0 ? std::max(rs->sizeBytes, listed) : listed;
             } else {
                 if (rs->itemCount > 1) files += (rs->itemCount - 1);
                 bytes += rs->sizeBytes;
@@ -1629,8 +1646,8 @@ void SyncPresenter::computeStats() {
     };
 
     for (const auto& item : allItems_) {
-        tallySide(item.root1, st.leftDirs, st.leftFiles, st.leftBytes);
-        tallySide(item.root2, st.rightDirs, st.rightFiles, st.rightBytes);
+        tallySide(item, item.root1, st.leftDirs, st.leftFiles, st.leftBytes);
+        tallySide(item, item.root2, st.rightDirs, st.rightFiles, st.rightBytes);
 
         const auto action = actionIconFor(item);
         switch (action) {
@@ -1721,17 +1738,21 @@ void SyncPresenter::rebuildOverviewTree() {
         int subCount = 1;
         const std::vector<DirChild>* kids = nullptr;
         if (isDirItem(item)) {
+            const ReplicaState* side = nullptr;
             if (item.root1 && item.root1->type == "dir" && !item.root1->children.empty()) {
-                kids = &item.root1->children;
+                side = &*item.root1;
             } else if (item.root2 && item.root2->type == "dir" && !item.root2->children.empty()) {
-                kids = &item.root2->children;
+                side = &*item.root2;
             }
+            if (side) kids = &side->children;
             if (kids) {
                 int d = 0, f = 0;
                 int64_t b = 0;
                 countDirChildrenRecursive(*kids, d, f, b);
-                subCount = 1 + d + f;
-                if (b > 0) sz = b;
+                const int unlisted = unlistedCount(item, *side);
+                subCount = 1 + d + f + unlisted;
+                if (unlisted > 0) sz = std::max(side->sizeBytes, b);
+                else if (b > 0) sz = b;
             } else if (item.root1 && item.root1->itemCount > 1) {
                 subCount = item.root1->itemCount;
             } else if (item.root2 && item.root2->itemCount > 1) {
@@ -2052,10 +2073,14 @@ void SyncPresenter::rebuildVisibleRows() {
                              [&](const auto& change) { return changeMatches(change, query); }));
             if (onLeft && !item.root1->children.empty()) {
                 kids      = &item.root1->children;
-                truncated = item.root1->childrenTruncated;
+                truncated = unlistedCount(item, *item.root1);
             } else if (onRight && !item.root2->children.empty()) {
                 kids      = &item.root2->children;
-                truncated = item.root2->childrenTruncated;
+                truncated = unlistedCount(item, *item.root2);
+            } else {
+                // Other folders can use up the engine's limit before this one
+                if (onLeft) truncated = unlistedCount(item, *item.root1);
+                if (onRight) truncated = std::max(truncated, unlistedCount(item, *item.root2));
             }
             if (changesOnly) {
                 kids      = nullptr;
@@ -2073,7 +2098,11 @@ void SyncPresenter::rebuildVisibleRows() {
                 more.checkable   = false;
                 more.dimmed      = true;
                 more.insideRename = isRenamedFolder(item);
-                std::string msg  = "... " + std::to_string(truncated) + (changesOnly ? " more changes" : " more items");
+                const std::string count = formatCount(truncated);
+                const std::string msg =
+                    changesOnly ? "... " + count + (truncated == 1 ? " more change" : " more changes")
+                    : kids      ? "... " + count + (truncated == 1 ? " more item" : " more items")
+                                : count + (truncated == 1 ? " item, not listed" : " items, not listed");
                 if (onLeft) {
                     more.leftExists = true;
                     more.leftName   = msg;
@@ -2371,7 +2400,7 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
         int dirs = 0, files = 0;
         int64_t bytes = 0;
         countDirChildrenRecursive(side.children, dirs, files, bytes);
-        const bool all  = side.childrenTruncated == 0;
+        const bool all  = unlistedCount(item, side) == 0;
         const int count = all ? files : side.itemCount - 1;
         row.folderNote  = formatCount(count) + (all ? " file" : " item") + (count == 1 ? "" : "s");
         if (const auto changes = static_cast<int>(item.changes.size()) + item.changesTruncated)

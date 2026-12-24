@@ -21,3 +21,4 @@ For the current implementation and remaining work, see [Architecture](../ARCHITE
 | [0013](0013-remote-compatibility.md) | Remote synchronization compatibility | Accepted |
 | [0014](0014-windows-root-identity.md) | Windows replica directory identity | Accepted |
 | [0015](0015-recycle-bin.md) | Deleted and replaced files go to the Recycle Bin | Accepted |
+| [0016](0016-large-deletion-review.md) | Reviewing large folder deletions | Accepted |

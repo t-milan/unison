@@ -227,6 +227,12 @@ opam exec -- dune exec test/resilience_tests.exe -- --loopback-smb
 - Crash during a file or directory transfer, cancel during copying and on the last chunk, and change the destination after Compare. Try to rename the live staging folder through the server's local path during cancellation. Require refusal, preservation of the old destination, and successful recovery or a conflict for the concurrent edit.
 - Before generalising the loopback results, repeat on an independent SMB server. Check permissions and inheritance, including a share where file creation is allowed but directory creation is denied. Repeat the [production workloads](BENCHMARKING.md#unc-file-staging) and compare both phases.
 
+## Remaining items of a folder · December 24, 2026
+
+- A probe ran the bundled engine (SHA-256 prefix `f27d5942`) on disposable folders. The [proposal](adr/0016-large-deletion-review.md#context) lists what the review got and what Sync deleted.
+- The [presenter tests](../gui/tests/SyncPresenter_test.cpp) use the engine's numbers from the first three cases. They also cover singular counts, complete and empty folders, a change of a folder's own properties and a renamed folder. All 220 checks and all nine CTest suites passed.
+- Not run: the real window, and folders with size or date filters. The engine did not change and its suite was not repeated.
+
 ## CI and the portable zip · December 24, 2026
 
 [Run 51513437718](https://github.com/t-milan/unison/actions/runs/51513437718) at `f7255edd` is the first one in this repository that passed. It used OCaml 5.5 on Windows Server 2022 with GCC 14, and on Ubuntu 24.04. Earlier results in this guide come from one PC.

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-No changes yet.
+- The review now says correctly how much of a folder it doesn't list. Before, 300 files in three subfolders could appear as "3 more items", and a deleted folder that had also changed showed only the changed files. **Overview** and the totals of each side count these files too. Excluded files in a deleted folder are still not mentioned.
 
 ## 0.1.0-preview.1 · December 24, 2026
 

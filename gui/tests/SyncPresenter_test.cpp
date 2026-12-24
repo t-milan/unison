@@ -431,6 +431,81 @@ int main() {
     check("matching child reveals the whole folder action", view.stats.hiddenActions == 1 && view.rows.size() == 3);
     view.onFiltersChanged({});
 
+    // Folders that the engine lists only in part, with the numbers it sends
+    {
+        FakeSyncView v;
+        FakeEngineClient e;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "C:/R");
+        const DirChild file{"f.txt", "file", 1, 1, 1733700000.0, {}};
+        auto folder = [&](int index, const char* path, int itemCount, size_t listed, int truncated) {
+            ReconItem item;
+            item.index            = index;
+            item.path             = path;
+            item.kind             = "different";
+            item.direction        = "left_to_right";
+            item.defaultDirection = "left_to_right";
+            item.isDeletion       = true;
+            item.root1 = ReplicaState{"absent", "deleted", "", 0, 0, 0.0, "", {}, {}, 0};
+            item.root2 = ReplicaState{"dir", "unchanged", "", itemCount - 1, itemCount, 1733700000.0, "", {},
+                                      std::vector<DirChild>(listed, file), truncated};
+            return item;
+        };
+        auto compare = [&](ReconItem item) {
+            e.nextScan.items = {std::move(item)};
+            v.onCompare();
+        };
+        auto last = [&]() { return v.rows.size() ? v.rows[v.rows.size() - 1].rightName : std::string(); };
+
+        compare(folder(0, "a", 6001, 4999, 1001));
+        check("a long folder counts what is not listed", v.rows.size() == 5001 && last() == "... 1,001 more items");
+        check("Overview counts all of it",
+              v.overview.itemCount == 6001 && v.overview.totalBytes == 6000 && v.stats.rightFiles == 6000 &&
+                  v.stats.rightBytes == 6000);
+
+        compare(folder(0, "b", 304, 0, 3));
+        check("skipped subfolders count with their contents",
+              v.rows.size() == 2 && last() == "303 items, not listed" && v.overview.itemCount == 304);
+
+        auto edited = folder(0, "c", 51, 1, 0);
+        edited.root2->status = "modified";
+        compare(edited);
+        check("a changed folder counts its unchanged contents",
+              v.rows.size() == 3 && last() == "... 49 more items" && v.overview.itemCount == 51 &&
+                  v.stats.rightFiles == 50);
+
+        compare(folder(0, "d", 3, 1, 0));
+        check("one more item", last() == "... 1 more item");
+        compare(folder(0, "d", 2, 0, 0));
+        check("one item, not listed", last() == "1 item, not listed");
+        compare(folder(0, "d", 3, 2, 0));
+        check("a complete folder has no such row", v.rows.size() == 3 && last() == "f.txt");
+        compare(folder(0, "d", 1, 0, 0));
+        check("nor does an empty one", v.rows.size() == 1);
+
+        auto properties = folder(0, "e", 500, 0, 0);
+        properties.isDeletion = false;
+        properties.root1 = properties.root2;
+        properties.root1->status = "props_changed";
+        compare(properties);
+        check("a change of the folder's own properties lists nothing else", v.rows.size() == 1);
+
+        auto renamed = folder(0, "g", 304, 0, 3);
+        renamed.isDeletion = false;
+        renamed.root1 = renamed.root2;
+        renamed.root1->status    = "moved_out";
+        renamed.root1->movedPath = "h";
+        renamed.root1->children = renamed.root2->children = {file};
+        renamed.root1->childrenTruncated = renamed.root2->childrenTruncated = 2;
+        renamed.renamesToRight = renamed.renamesToLeft = true;
+        compare(renamed);
+        check("a renamed folder's note counts everything", v.rows.size() == 1 && v.rows[0].folderNote == "303 items");
+        v.onToggleExpanded(0);
+        check("and so does its last row", v.rows.size() == 3 && last() == "... 302 more items");
+    }
+
     // 6c. Equal items hidden by default, shown when showEqual toggled on; Swap pair swaps Left & Right
     engine.nextScan.equalItems = {EqualItem{0, "same.png", "file", 4096, 1733700000.0}};
     engine.nextScan.equalCount = 1;
