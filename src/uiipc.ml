@@ -1852,6 +1852,93 @@ let handle_ignore params =
       ("equal_bytes", Json.int64 equal_bytes);
     ]
 
+(* What is in a folder now, one level deep, in name order: what the archive has,
+   with the changes that the scan found. None if it isn't a folder. *)
+let folder_entries (arch, ui) =
+  let archived = match arch with
+    | Update.ArchiveDir (_, cmap) -> Some cmap
+    | _ -> None in
+  match ui with
+  | NoUpdates ->
+      Option.map (fun cmap ->
+        List.map (fun (nm, sub) -> (nm, (sub, NoUpdates)))
+          (Update.NameMap.bindings cmap)) archived
+  | Updates (Dir (_, kids, _, _), _) ->
+      let before = Option.value ~default:Update.NameMap.empty archived in
+      let all = List.fold_left (fun all (nm, kid) ->
+          let sub = Option.value ~default:Update.NoArchive
+            (Update.NameMap.find_opt nm before) in
+          Update.NameMap.add nm (sub, kid) (Update.NameMap.remove nm all))
+        (Update.NameMap.map (fun sub -> (sub, NoUpdates)) before) kids in
+      Some (List.filter (function
+          | _, (_, (Updates (Absent, _) | Error _)) -> false
+          | _, (Update.NoArchive, NoUpdates) -> false
+          | _ -> true) (Update.NameMap.bindings all))
+  | _ -> None
+
+let folder_entry_to_json (nm, (arch, ui)) =
+  let count, size = Update.updateSizeFrom arch ui in
+  let status = function New -> "created" | _ -> "modified" in
+  let typ, mtime, status = match ui, arch with
+    | Updates (File (desc, change), prev), _ ->
+        "file", mtime_json desc,
+        if change = ContentsSame && prev <> New then "props_changed" else status prev
+    | Updates (Dir (desc, kids, _, _), prev), _ ->
+        "dir", mtime_json desc,
+        (match prev with PrevDir _ when kids = [] -> "props_changed" | _ -> status prev)
+    | Updates (Symlink _, prev), _ -> "symlink", Json.Null, status prev
+    | _, Update.ArchiveFile (desc, _, _, _) -> "file", mtime_json desc, ""
+    | _, Update.ArchiveDir (desc, _) -> "dir", mtime_json desc, ""
+    | _ -> "symlink", Json.Null, "" in
+  compact_object
+    [ ("name", Json.string (Name.toString nm));
+      ("type", Json.string typ);
+      ("status", Json.string status);
+      ("size_bytes", Json.int64 (Uutil.Filesize.toInt64 size));
+      ("item_count", Json.int count);
+      ("mtime", mtime) ]
+
+(* Reads the retained scan, not the disk, so that pages fit together *)
+let handle_list_folder params =
+  match !current_state with
+  | Scanned s ->
+      let idx = req_int params "index" in
+      if idx < 0 || idx >= Array.length s.items then
+        rpc_err "invalid_params"
+          (Printf.sprintf "Item index out of range: %d (count=%d)" idx (Array.length s.items));
+      let bounded key default low high =
+        match opt_int64 params key with
+        | None -> default
+        | Some n when n >= low && n <= high -> Int64.to_int n
+        | Some _ -> rpc_err "invalid_params" ("Out of range: " ^ key) in
+      let offset = bounded "offset" 0 0L 0x3fffffffL in
+      let limit = bounded "limit" 1000 1L 10000L in
+      let side = req_string params "side" in
+      let not_a_folder () = rpc_err "invalid_params" "No such folder in this item" in
+      let path, rc = match s.items.(idx).replicas, side with
+        | Different d, "root1" -> s.items.(idx).path1, d.rc1
+        | Different d, "root2" -> s.items.(idx).path2, d.rc2
+        | Different _, _ -> rpc_err "invalid_params" "side must be root1 or root2"
+        | Problem _, _ -> not_a_folder () in
+      let arch = match rc.ui with
+        | NoUpdates | Updates (Dir (_, _, _, _), PrevDir _) -> Update.getSubArchiveLocal path
+        | _ -> Update.NoArchive in
+      let names = match opt_string params "path" with
+        | None | Some "" -> []
+        | Some p -> (try Path.toNames (Path.fromString p) with _ -> not_a_folder ()) in
+      let entries node =
+        match folder_entries node with Some l -> l | None -> not_a_folder () in
+      let node = List.fold_left (fun node name ->
+          match List.find_opt (fun (nm, _) -> Name.compare nm name = 0) (entries node) with
+          | Some (_, node) -> node
+          | None -> not_a_folder ()) (arch, rc.ui) names in
+      let all = entries node in
+      let page = List.to_seq all |> Seq.drop offset |> Seq.take limit |> List.of_seq in
+      Json.Object
+        [ ("entries", Json.Array (List.map folder_entry_to_json page));
+          ("total", Json.int (List.length all)) ]
+  | _ -> rpc_err "invalid_state" "No active scan; call scan first"
+
 let handle_diff params =
   match !current_state with
   | Scanned s ->
@@ -2105,6 +2192,9 @@ let dispatch_request id method_name params =
       true
   | "ignore" ->
       send_result id (with_active_context (fun () -> handle_ignore params));
+      true
+  | "list_folder" ->
+      send_result id (with_active_context (fun () -> handle_list_folder params));
       true
   | "diff" ->
       send_result id (with_active_context (fun () -> handle_diff params));

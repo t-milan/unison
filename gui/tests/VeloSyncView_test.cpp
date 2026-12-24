@@ -110,6 +110,12 @@ public:
     }
     std::string lastIgnoredPath;
     std::string lastIgnoredMode;
+    FolderPage folderPage;
+    int listCalls = 0;
+    void listFolder(int, bool, const std::string&, int, int, std::function<void(FolderPage)> onOk, ErrorFn) override {
+        ++listCalls;
+        onOk(folderPage);
+    }
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
         if (onOk) onOk(DiffResult{"Diff", "-a\n+b\n"});
     }
@@ -606,6 +612,19 @@ int main(int argc, char** argv) {
             if (deletes.questionBox()) sdltest::clickCenter(*deletes.questionBox(), button);
             fx.app.processEvents();
         };
+        // The arrow of the last row lists the folder
+        deletes.onCompare();
+        fx.app.processEvents();
+        for (int i = 0; i < 303; ++i) deleteEngine.folderPage.entries.push_back(DirChild{"f" + std::to_string(i), "file", 1, 1, 0.0, {}});
+        deleteEngine.folderPage.total = 303;
+        auto* files = w.getById<velo::ListView>("lvRight");
+        check("unlisted items are one row", files->itemCount() == 2 && files->cellText(1, 0) == "303 items, not listed");
+        const SDL_Rect more = files->cellRect(1, 0);
+        sdltest::click(w, more.x + static_cast<int>(30 * w.scale()), more.y + more.h / 2);
+        fx.app.processEvents();
+        check("clicking its arrow lists them", deleteEngine.listCalls == 1 && files->itemCount() == 304 &&
+              files->cellText(1, 0) == "f0");
+
         check("many deletions ask", ask());
         choose("button1");
         check("Cancel doesn't sync", !w.hasDialog() && !deleteEngine.syncCalls);

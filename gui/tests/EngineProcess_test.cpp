@@ -257,6 +257,14 @@ int main(int argc, char* argv[]) {
     scanned = false;
     engine.scan([&](unison::ScanResult r) { scanned = r.items.size() == 1; }, nullptr);
     check("folder to copy found", ui.waitUntil([&] { return scanned; }));
+    unison::FolderPage page;
+    bool pageArrived = false;
+    engine.listFolder(0, true, "", 5, 10, [&](unison::FolderPage p) { page = std::move(p); pageArrived = true; }, nullptr);
+    check("folder listed in part", ui.waitUntil([&] { return pageArrived; }) && page.total == 20 && page.entries.size() == 10 &&
+          page.entries[0].type == "file" && page.entries[0].sizeBytes == 10 && page.entries[0].status == "created");
+    std::string refused;
+    engine.listFolder(0, false, "", 0, 10, nullptr, [&](const std::string& code, const std::string&) { refused = code; });
+    check("nothing to list on the other side", ui.waitUntil([&] { return !refused.empty(); }) && refused == "invalid_params");
     std::vector<bool> pauses;
     engine.onSyncPaused = [&](bool paused) { pauses.push_back(paused); };
     synced = false;

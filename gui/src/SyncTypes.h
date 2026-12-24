@@ -383,6 +383,16 @@ struct DirChild {
     int itemCount     = 0;
     double mtime      = 0.0;
     std::vector<DirChild> children;
+    std::string status{};  // "created", "modified" or "props_changed", if listed on request
+    int loaded    = 0;     // How many children were listed on request, from the first one on
+    bool complete = false; // And that was all of them
+    bool closed   = false; // By the user, after listing them
+};
+
+// Part of one level of a folder, listed on request
+struct FolderPage {
+    std::vector<DirChild> entries;
+    int total = 0; // In this level
 };
 
 struct ReplicaState {
@@ -396,6 +406,8 @@ struct ReplicaState {
     std::vector<std::string> errors;
     std::vector<DirChild> children;
     int childrenTruncated = 0;
+    int loaded            = 0; // As in DirChild
+    bool complete         = false;
 };
 
 // What else changed in a renamed folder. Paths are inside the folder.
@@ -446,6 +458,7 @@ struct ReconItem {
     std::string fileType;
     std::optional<ReplicaState> root1;
     std::optional<ReplicaState> root2;
+    bool listedOnRequest = false; // More of the folder than the comparison sent
 
     // Runtime sync outcome for display after/during sync
     std::string syncStatus; // "", "ok", "partial", "failed", or "not_done" once the sync is over

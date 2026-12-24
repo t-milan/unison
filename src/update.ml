@@ -3769,6 +3769,8 @@ let getSubArchiveLocal path =
   let (_, subArch) = getPathInArchive archive Path.empty path in
   subArch
 
+let updateSizeFrom = updateSizeRec
+
 let updateSize path ui =
   match ui with
     Error _

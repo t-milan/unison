@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Sync now [asks before it deletes 100 or more files and folders](docs/USER_GUIDE.md#large-deletions), once for all folder pairs. It names the largest folders and says whether they go to the Recycle Bin. **Review deletions** shows just those, and cancelling keeps the comparison. Before, it asked only if a whole folder had been emptied, and cancelling meant comparing again. The setting is still **Confirm before large deletions** (F8).
+- The review can now list [everything in a folder](docs/USER_GUIDE.md#list-the-rest-of-a-folder) that is to be copied or deleted. Open the last row, such as **... 1,001 more items**, or a subfolder. In a folder to be deleted, files that were added or changed there are marked.
 - The review now says correctly how much of a folder it doesn't list. Before, 300 files in three subfolders could appear as "3 more items", and a deleted folder that had also changed showed only the changed files. **Overview** and the totals of each side count these files too. Excluded files in a deleted folder are still not mentioned.
 
 ## 0.1.0-preview.1 · December 24, 2026

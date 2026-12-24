@@ -100,6 +100,7 @@ private:
     void rebuildVisibleRows();
     bool isExpanded(const ReconItem& item) const;
     void toggleExpanded(size_t visibleRow);
+    void loadFolder(size_t allIdx, const std::string& folder);
     void reopenForSearch();
     void computeStats();
     DualPaneRow makeDualPaneRow(const ReconItem& item, int indentDepth = 0) const;
@@ -123,6 +124,7 @@ private:
         std::string relPath;
         int indentDepth = 0;
         bool isSubItem  = false;
+        std::optional<std::string> folder{}; // In the item, if this row opens or lists more of it
     };
 
     static uint64_t itemLookupKey(int pairIndex, int engineIndex) {
@@ -178,6 +180,8 @@ private:
     bool hasScanResult_    = false;
     uint64_t reviewGeneration_ = 0;
     int pendingEdits_ = 0;
+    bool loadingFolder_    = false;
+    bool canListFolders_   = true; // Until an earlier engine says otherwise
     bool foundArchives_    = false;
     std::set<int> emptiedPairs_; // Pairs in which the engine found one side emptied
     bool deletionsConfirmed_ = false; // For the current sync, so the engine needn't ask

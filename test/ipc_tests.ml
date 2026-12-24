@@ -794,6 +794,122 @@ let test_recycle_bin c tmp unison_dir =
       (Sys.readdir unison_dir);
     ignore (ok "close_profile" []))
 
+(* What the review can list of a folder, against what is on disk *)
+let test_list_folder c tmp =
+  let request name args = call_with_prompt_handler c name (Json.Object args) in
+  let ok name args = request name args |> expect_ok ("list folder " ^ name) in
+  let (/) = Filename.concat in
+  let dir name = let p = tmp / name in Unix.mkdir p 0o700; p in
+  let left = dir "list_left" and right = dir "list_right" in
+  let folder path = Unix.mkdir (left / path) 0o700 in
+  let fill path n = for i = 1 to n do
+    write_text (left / path / Printf.sprintf "f%04d" i) "x" done in
+  folder "a"; fill "a" 1100;
+  folder "b"; List.iter (fun d -> folder ("b" / d); fill ("b" / d) 100) ["Sub2"; "sub0"; "sub1"];
+  folder "c"; fill "c" 50; folder "c/deep"; fill "c/deep" 3; folder "c/same"; fill "c/same" 4;
+  write_text (left / "keep") "x";
+  let compare_roots ?(prefs = []) args =
+    ignore (ok "open_profile" (["root1", Json.string left; "root2", Json.string right;
+      "prefs", Json.Array (List.map Json.string prefs)] @ args));
+    match Json.member "items" (ok "scan" []) with Some (Json.Array l) -> l | _ -> [] in
+  let text key v = match Json.member key v with Some (Json.String s) -> s | _ -> "" in
+  let int key v = match Json.member key v with Some (Json.Int n) -> Int64.to_int n | _ -> 0 in
+  let list ?(side = "root2") ?(more = []) index path =
+    ["index", Json.int index; "side", Json.string side; "path", Json.string path] @ more in
+  let page args =
+    let r = ok "list_folder" args in
+    (match Json.member "entries" r with Some (Json.Array l) -> l | _ -> []), int "total" r in
+  (* Every file and folder in the item, asked for a few at a time *)
+  let rec tree ?side ~limit index path =
+    let rec pages offset =
+      let l, total = page (list ?side index path
+        ~more:["offset", Json.int offset; "limit", Json.int limit]) in
+      if l = [] || offset + List.length l >= total then l
+      else l @ pages (offset + List.length l) in
+    List.concat_map (fun e ->
+      let p = if path = "" then text "name" e else path ^ "/" ^ text "name" e in
+      let below = if text "type" e = "dir" then tree ?side ~limit index p else [] in
+      check ("item_count of " ^ p) (int "item_count" e = 1 + List.length below);
+      p :: below) (pages 0) in
+  let rec disk root path =
+    Sys.readdir (root / path) |> Array.to_list |> List.concat_map (fun n ->
+      let p = if path = "" then n else path ^ "/" ^ n in
+      if Sys.is_directory (root / p) then p :: disk root p else [p]) in
+  let same ?side ~limit index root item =
+    let listed = tree ?side ~limit index "" in
+    List.sort compare listed = List.sort compare (disk (root / item) "") in
+  let index name items =
+    let rec at n = function
+      | [] -> -1 | i :: _ when text "path" i = name -> n | _ :: l -> at (n + 1) l in at 0 items in
+
+  let created = compare_roots [] in
+  check "new folder is listed completely"
+    (same ~side:"root1" ~limit:10000 (index "a" created) left "a"
+     && same ~side:"root1" ~limit:7 (index "b" created) left "b");
+  let l, _ = page (list ~side:"root1" (index "b" created) "") in
+  check "new entries say so" (List.map (text "status") l = ["created"; "created"; "created"]);
+  ignore (ok "sync" []);
+
+  List.iter (fun d -> rm_rf (left / d)) ["a"; "b"; "c"];
+  write_text (right / "c/f0001") "edited";
+  write_text (right / "c/new") "new";
+  Sys.remove (right / "c/f0002");
+  write_text (right / "c/deep/f0001") "edited too";
+  let items = compare_roots [] in
+  let a = index "a" items and b = index "b" items and cc = index "c" items in
+  check "deleted folder is listed completely" (same ~limit:400 a right "a" && same ~limit:40 b right "b");
+  check "changed folder is listed with its unchanged contents" (same ~limit:9 cc right "c");
+  let l, total = page (list b "") in
+  check "names are in the engine's order" (List.map (text "name") l = ["sub0"; "sub1"; "Sub2"] && total = 3);
+  let l, total = page (list a "") in
+  check "a page has 1,000 entries by default" (List.length l = 1000 && total = 1100);
+  check "a page past the end is empty" (page (list a "" ~more:["offset", Json.int 1100]) = ([], 1100));
+  let l, _ = page (list cc "") in
+  let status name = List.find_opt (fun e -> text "name" e = name) l |> Option.map (text "status") in
+  check "changes are marked"
+    (List.map status ["f0001"; "f0002"; "f0003"; "new"; "deep"; "same"]
+     = [Some "modified"; None; Some ""; Some "created"; Some "modified"; Some ""]);
+  List.iter (fun (what, args) -> expect_err what "invalid_params" (request "list_folder" args))
+    [ "index out of range", list 99 ""; "negative index", list (-1) "";
+      "unknown side", list ~side:"left" a ""; "deleted side", list ~side:"root1" a "";
+      "missing folder", list a "none"; "file", list a "f0001"; "outside", list a "../b";
+      "negative offset", list a "" ~more:["offset", Json.int (-1)];
+      "empty page", list a "" ~more:["limit", Json.int 0];
+      "page too long", list a "" ~more:["limit", Json.int 10001] ];
+  ignore (ok "set_direction" ["indices", Json.Array [Json.int cc]; "direction", Json.string "left_to_right"]);
+  check "a new direction doesn't change the listing" (same ~limit:100 cc right "c");
+  (* The scan keeps its answer. Sync is what checks the disk again. *)
+  write_text (right / "c/late") "after Compare";
+  check "the listing belongs to the comparison"
+    (not (List.mem "late" (tree ~limit:100 cc "")));
+  Sys.remove (right / "c/late");
+
+  (* Another scan in between *)
+  let left2 = dir "list_left2" and right2 = dir "list_right2" in
+  Unix.mkdir (left2 / "other") 0o700; write_text (left2 / "other/one") "x";
+  ignore (compare_roots ["session", Json.int 0]);
+  ignore (ok "open_profile" ["session", Json.int 1; "keep_sessions", Json.bool true;
+    "root1", Json.string left2; "root2", Json.string right2]);
+  ignore (ok "scan" []);
+  check "second session lists its own folder" (tree ~side:"root1" ~limit:10 0 "" = ["one"]);
+  ignore (ok "select_session" ["session", Json.int 0]);
+  check "selecting a session lists its folders" (same ~limit:40 b right "b");
+  ignore (ok "close_profile" []);
+  expect_err "no comparison" "invalid_state" (request "list_folder" (list 0 ""));
+
+  (* A renamed folder is listed where it keeps its old name *)
+  ignore (compare_roots []);
+  ignore (ok "set_direction" ["indices", Json.Array [Json.int a; Json.int b; Json.int cc];
+    "direction", Json.string "right_to_left"]);
+  ignore (ok "sync" []);
+  Sys.rename (left / "b") (left / "renamed");
+  (match compare_roots ~prefs:["moves-experimental = true"] [] with
+   | [item] ->
+       check "rename found" (text "path" item = "b");
+       check "renamed folder is listed" (same ~limit:40 0 right "b")
+   | l -> check (Printf.sprintf "one rename, not %d items" (List.length l)) false);
+  ignore (ok "close_profile" [])
+
 let test_moves c tmp =
   let ok method_name args =
     call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("move " ^ method_name) in
@@ -1175,8 +1291,8 @@ let () =
     exit 2
   end;
   let unison_bin = Sys.argv.(1) in
-  (* A second argument runs only the Recycle Bin cases *)
-  let recycle_only = Array.length Sys.argv > 2 in
+  (* "recycle" or "folders" runs only those cases *)
+  let only = if Array.length Sys.argv > 2 then Some Sys.argv.(2) else None in
   let tmp = make_temp_dir "unison_ipc_test" in
   let unison_dir = Filename.concat tmp "unison_home" in
   let root1 = Filename.concat tmp "root1" in
@@ -1187,11 +1303,12 @@ let () =
   Fun.protect
     ~finally:(fun () -> try rm_rf tmp with _ -> ())
     (fun () ->
-      if recycle_only then begin
+      if only <> None then begin
         let c = spawn_ipc unison_bin unison_dir in
-        test_recycle_bin c tmp unison_dir;
+        if only = Some "folders" then test_list_folder c tmp
+        else test_recycle_bin c tmp unison_dir;
         ignore (call_with_prompt_handler c "quit" (Json.Object []));
-        Printf.printf "Recycle Bin tests: %d passed, %d failed\n%!" !passed !failed;
+        Printf.printf "Selected tests: %d passed, %d failed\n%!" !passed !failed;
         exit (if !failed > 0 then 1 else 0)
       end;
       test_archive_recovery unison_bin tmp;
@@ -1940,6 +2057,7 @@ let () =
       if Sys.win32 then test_drive_labels c tmp;
       test_refused_folder c tmp;
       test_compare_methods c tmp;
+      test_list_folder c tmp;
       test_moves c tmp;
       test_recycle_bin c tmp unison_dir;
       test_pause c tmp;

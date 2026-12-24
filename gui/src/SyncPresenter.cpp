@@ -6,6 +6,7 @@
 #include <memory>
 #include <numeric>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -215,6 +216,71 @@ int unlistedCount(const ReconItem& item, const ReplicaState& side) {
     return std::max(side.itemCount - 1 - dirs - files, side.childrenTruncated);
 }
 
+int entriesIn(const DirChild& child) { return child.type == "dir" ? std::max(child.itemCount, 1) : 1; }
+
+// What is missing from one level of a folder, with everything below it
+int missingHere(int itemCount, const std::vector<DirChild>& kids) {
+    int64_t count = itemCount - 1;
+    for (const auto& child : kids) count -= entriesIn(child);
+    return static_cast<int>(std::max<int64_t>(count, 0));
+}
+int missingHere(const DirChild& dir) { return dir.complete ? 0 : missingHere(dir.itemCount, dir.children); }
+
+int missingBelow(const std::vector<DirChild>& kids) {
+    int count = 0;
+    for (const auto& child : kids)
+        if (child.type == "dir") count += missingHere(child) + missingBelow(child.children);
+    return count;
+}
+
+int missingHere(const ReconItem& item, const ReplicaState& side) {
+    return side.complete ? 0 : std::max(unlistedCount(item, side) - missingBelow(side.children), 0);
+}
+
+// The side whose contents the review lists. After a rename the new name has
+// nothing to list, so that is where the folder has its old one.
+template <class Item> auto listedSide(Item& item) -> decltype(&*item.root1) {
+    const bool left  = item.root1 && item.root1->type == "dir";
+    const bool right = item.root2 && item.root2->type == "dir";
+    if (left && !item.root1->children.empty()) return &*item.root1;
+    if (right && !item.root2->children.empty()) return &*item.root2;
+    if (left && (!right || item.root2->status == "moved_out")) return &*item.root1;
+    return right ? &*item.root2 : nullptr;
+}
+
+// The folder at a path in the item
+DirChild* findFolder(std::vector<DirChild>& kids, std::string_view path) {
+    const auto slash = path.find('/');
+    for (auto& child : kids) {
+        if (child.name != path.substr(0, slash)) continue;
+        return slash == std::string_view::npos ? &child : findFolder(child.children, path.substr(slash + 1));
+    }
+    return nullptr;
+}
+
+// Add a page to what is listed of a folder. The first one replaces what the
+// comparison sent, which can have gaps, but keeps what is known further down.
+template <class Folder> void addPage(Folder& folder, int offset, FolderPage page) {
+    if (folder.loaded != offset) return;
+    if (offset == 0) {
+        std::unordered_map<std::string, DirChild*> known;
+        for (auto& child : folder.children)
+            if (child.type == "dir") known[child.name] = &child;
+        for (auto& entry : page.entries) {
+            const auto it = entry.type == "dir" ? known.find(entry.name) : known.end();
+            if (it == known.end()) continue;
+            entry.children = std::move(it->second->children);
+            entry.loaded   = it->second->loaded;
+            entry.complete = it->second->complete;
+            entry.closed   = it->second->closed;
+        }
+        folder.children.clear();
+    }
+    folder.loaded += static_cast<int>(page.entries.size());
+    folder.complete = page.entries.empty() || folder.loaded >= page.total;
+    std::move(page.entries.begin(), page.entries.end(), std::back_inserter(folder.children));
+}
+
 struct TreeBuilder {
     std::string name;
     std::string key;
@@ -268,7 +334,7 @@ void addDirChildrenToTree(TreeBuilder& folderNode, const std::string& folderKey,
             int d = 0, f = 0;
             int64_t b = 0;
             countDirChildrenRecursive(c.children, d, f, b);
-            sub.itemCount += 1 + d + f;
+            sub.itemCount += std::max(1 + d + f, c.itemCount);
             sub.totalBytes += (b > 0 ? b : c.sizeBytes);
             addDirChildrenToTree(sub, subKey, c.children);
         }
@@ -1103,6 +1169,7 @@ void SyncPresenter::clearResults() {
     expanded_.clear();
     ++reviewGeneration_;
     pendingEdits_ = 0;
+    loadingFolder_ = false;
     hasCompared_ = false;
     hasScanResult_ = false;
     activeEnginePair_ = -1;
@@ -1610,7 +1677,21 @@ void SyncPresenter::applyDirection(const std::vector<size_t>& visibleRows, const
                 for (auto& item : res.items) {
                     item.pairIndex = activeEnginePair_;
                     const auto it = itemIndexMap_.find(itemLookupKey(item.pairIndex, item.index));
-                    if (it != itemIndexMap_.end()) allItems_[it->second] = std::move(item);
+                    if (it == itemIndexMap_.end()) continue;
+                    auto& old = allItems_[it->second];
+                    if (old.listedOnRequest) { // The direction makes no difference to the contents
+                        const auto keep = [](std::optional<ReplicaState>& from, std::optional<ReplicaState>& to) {
+                            if (!from || !to) return;
+                            to->children          = std::move(from->children);
+                            to->childrenTruncated = from->childrenTruncated;
+                            to->loaded            = from->loaded;
+                            to->complete          = from->complete;
+                        };
+                        keep(old.root1, item.root1);
+                        keep(old.root2, item.root2);
+                        item.listedOnRequest = true;
+                    }
+                    old = std::move(item);
                 }
                 rebuildAll();
                 view_.setStatusText(formatSummaryBanner());
@@ -1975,11 +2056,81 @@ void SyncPresenter::reopenForSearch() {
 void SyncPresenter::toggleExpanded(size_t visibleRow) {
     if (visibleRow >= visibleRowRefs_.size()) return;
     const auto& ref = visibleRowRefs_[visibleRow];
-    if (!ref.allIdx || ref.isSubItem) return;
+    if (!ref.allIdx) return;
+    if (ref.folder) {
+        const bool more = ref.relPath.empty();
+        const auto side = listedSide(allItems_[*ref.allIdx]);
+        DirChild* dir   = side && !more ? findFolder(side->children, *ref.folder) : nullptr;
+        if (dir && !dir->children.empty()) {
+            dir->closed = !dir->closed;
+            rebuildVisibleRows();
+        } else {
+            loadFolder(*ref.allIdx, std::string(*ref.folder));
+        }
+        return;
+    }
+    if (ref.isSubItem) return;
     const auto& item = allItems_[*ref.allIdx];
     if (!isRenamedFolder(item)) return;
     expanded_[{item.pairIndex, item.path}] = !isExpanded(item);
     rebuildVisibleRows();
+}
+
+// The next page of a folder in an item. An empty path is the item itself.
+void SyncPresenter::loadFolder(size_t allIdx, const std::string& folder) {
+    // Excluding an item renumbers the others, so not before the engine has answered
+    if (state_ != BusyState::Idle || !hasCompared_ || pendingEdits_ || loadingFolder_ || !canListFolders_) return;
+    auto& item      = allItems_[allIdx];
+    const auto side = listedSide(item);
+    if (!side) return;
+    const DirChild* dir = folder.empty() ? nullptr : findFolder(side->children, folder);
+    if (!folder.empty() && !dir) return;
+
+    constexpr int kPage   = 1000;
+    constexpr int kLimit  = 10000; // The engine takes no more
+    const bool left       = item.root1 && side == &*item.root1;
+    const int offset      = dir ? dir->loaded : side->loaded;
+    const size_t listed   = dir ? dir->children.size() : side->children.size();
+    const int limit       = offset ? kPage : static_cast<int>(std::min<size_t>(listed + kPage, kLimit));
+    const uint64_t key    = itemLookupKey(item.pairIndex, item.index);
+    const auto generation = reviewGeneration_;
+    loadingFolder_        = true;
+
+    auto failed = [this, generation](const std::string& code, const std::string& msg) {
+        if (generation != reviewGeneration_) return;
+        loadingFolder_ = false;
+        if (code != "unknown_method") {
+            view_.showError("Folder contents unavailable", msg);
+            return;
+        }
+        canListFolders_ = false;
+        rebuildVisibleRows();
+        view_.setStatusText("This version of the sync engine can't list the rest of a folder.");
+    };
+    auto list = [this, generation, key, left, folder, offset, limit, failed, index = item.index]() {
+        if (generation != reviewGeneration_) return;
+        engine_.listFolder(index, left, folder, offset, limit,
+            [this, generation, key, left, folder, offset](FolderPage page) {
+                if (generation != reviewGeneration_) return;
+                loadingFolder_ = false;
+                const auto it  = itemIndexMap_.find(key);
+                if (it == itemIndexMap_.end()) return;
+                auto& item = allItems_[it->second];
+                auto& root = left ? item.root1 : item.root2;
+                if (!root) return;
+                if (folder.empty()) {
+                    addPage(*root, offset, std::move(page));
+                } else if (DirChild* dir = findFolder(root->children, folder)) {
+                    addPage(*dir, offset, std::move(page));
+                }
+                root->childrenTruncated = 0; // The item count says it better
+                item.listedOnRequest    = true;
+                rebuildAll();
+            },
+            failed);
+    };
+    if (validPairs().size() == 1 && activeEnginePair_ == item.pairIndex) list();
+    else engine_.selectSession(item.pairIndex, list, failed); // Sync selects each pair by itself
 }
 
 void SyncPresenter::rebuildVisibleRows() {
@@ -2124,6 +2275,44 @@ void SyncPresenter::rebuildVisibleRows() {
 
     std::string activeSyntheticFolder;
 
+    // A change of the folder's own properties leaves its contents alone
+    auto canList = [this](const ReconItem& item) { return hasCompared_ && canListFolders_ && !propertiesOnly(item); };
+
+    // The last row of a folder that isn't listed completely. Opening it lists more.
+    auto appendMissing = [&](size_t allIdx, const ReconItem& item, std::optional<std::string> folder, int count,
+                             const char* kind, bool onLeft, bool onRight, int depth) {
+        if (count <= 0) return;
+        DualPaneRow more;
+        more.engineIndex  = item.index;
+        more.pairIndex    = item.pairIndex;
+        more.indentDepth  = depth;
+        more.isSubItem    = true;
+        more.checkable    = false;
+        more.dimmed       = true;
+        more.insideRename = isRenamedFolder(item);
+        const std::string number = formatCount(count);
+        const std::string plural = count == 1 ? "" : "s";
+        const std::string text   = std::string_view(kind) == "unlisted" ? number + " item" + plural + ", not listed"
+                                 : std::string_view(kind) == "changes"  ? "... " + number + " more change" + plural
+                                                                        : "... " + number + " more item" + plural;
+        if (onLeft) {
+            more.leftExists = true;
+            more.leftName   = text;
+        }
+        if (onRight) {
+            more.rightExists = true;
+            more.rightName   = text;
+        }
+        VisibleRowRef ref{allIdx, {}, {}, depth, true};
+        if (folder && canList(item)) {
+            more.expandable = true;
+            more.tooltip    = "Open this row to list more of the folder.";
+            ref.folder      = std::move(folder);
+        }
+        rows.append(std::move(more));
+        visibleRowRefs_.push_back(std::move(ref));
+    };
+
     // Search selects whole actions. A matching child must not conceal its
     // siblings, which are copied or deleted with the same folder.
     auto emitDirChildren = [&](auto& self, size_t parentAllIdx, const ReconItem& parent,
@@ -2131,12 +2320,30 @@ void SyncPresenter::rebuildVisibleRows() {
                                bool onRight, int depth) -> void {
         for (const auto& child : kids) {
             std::string childPath = parentRelPath.empty() ? child.name : (parentRelPath + "/" + child.name);
-            rows.append(makeSubItemRow(parent, child, childPath, onLeft, onRight, depth));
-            visibleRowRefs_.push_back(VisibleRowRef{parentAllIdx, {}, childPath, depth, true});
-
-            if (child.type == "dir" && !child.children.empty()) {
-                self(self, parentAllIdx, parent, child.children, childPath, onLeft, onRight, depth + 1);
+            auto row = makeSubItemRow(parent, child, childPath, onLeft, onRight, depth);
+            VisibleRowRef ref{parentAllIdx, {}, childPath, depth, true};
+            if (child.type != "dir") {
+                rows.append(std::move(row));
+                visibleRowRefs_.push_back(std::move(ref));
+                continue;
             }
+            const std::string inside = childPath.substr(parent.path.empty() ? 0 : parent.path.size() + 1);
+            const int missing = missingHere(child);
+            const bool listed = !child.children.empty();
+            const bool open   = listed && (!child.closed || !query.empty());
+            if (child.loaded || (!listed && missing && canList(parent))) {
+                row.expandable = true;
+                row.expanded   = open;
+                ref.folder     = inside;
+            }
+            if (!open && child.itemCount > 1)
+                row.folderNote = formatCount(child.itemCount - 1) + (child.itemCount == 2 ? " item" : " items") +
+                                 (row.folderNote.empty() ? "" : ", " + row.folderNote);
+            rows.append(std::move(row));
+            visibleRowRefs_.push_back(std::move(ref));
+            if (!open) continue;
+            self(self, parentAllIdx, parent, child.children, childPath, onLeft, onRight, depth + 1);
+            appendMissing(parentAllIdx, parent, inside, missing, "", onLeft, onRight, depth + 1);
         }
     };
 
@@ -2182,8 +2389,6 @@ void SyncPresenter::rebuildVisibleRows() {
         if (isDirItem(item) && isExpanded(item)) {
             bool onLeft  = item.root1 && item.root1->type == "dir";
             bool onRight = item.root2 && item.root2->type == "dir";
-            const std::vector<DirChild>* kids = nullptr;
-            int truncated                     = 0;
             for (const auto& change : item.changes) {
                 rows.append(makeChangeRow(item, change, baseIndent + 1));
                 visibleRowRefs_.push_back(VisibleRowRef{idx, {}, rows[rows.size() - 1].relPath, baseIndent + 1, true});
@@ -2193,48 +2398,12 @@ void SyncPresenter::rebuildVisibleRows() {
                 (query.empty() || containsInsensitive(item.path, query) || containsInsensitive(newPathOf(item), query) ||
                  std::any_of(item.changes.begin(), item.changes.end(),
                              [&](const auto& change) { return changeMatches(change, query); }));
-            if (onLeft && !item.root1->children.empty()) {
-                kids      = &item.root1->children;
-                truncated = unlistedCount(item, *item.root1);
-            } else if (onRight && !item.root2->children.empty()) {
-                kids      = &item.root2->children;
-                truncated = unlistedCount(item, *item.root2);
-            } else {
-                // Other folders can use up the engine's limit before this one
-                if (onLeft) truncated = unlistedCount(item, *item.root1);
-                if (onRight) truncated = std::max(truncated, unlistedCount(item, *item.root2));
-            }
             if (changesOnly) {
-                kids      = nullptr;
-                truncated = item.changesTruncated;
-            }
-            if (kids && !kids->empty()) {
-                emitDirChildren(emitDirChildren, idx, item, *kids, item.path, onLeft, onRight, baseIndent + 1);
-            }
-            if (truncated > 0) {
-                DualPaneRow more;
-                more.engineIndex = item.index;
-                more.pairIndex   = item.pairIndex;
-                more.indentDepth = baseIndent + 1;
-                more.isSubItem   = true;
-                more.checkable   = false;
-                more.dimmed      = true;
-                more.insideRename = isRenamedFolder(item);
-                const std::string count = formatCount(truncated);
-                const std::string msg =
-                    changesOnly ? "... " + count + (truncated == 1 ? " more change" : " more changes")
-                    : kids      ? "... " + count + (truncated == 1 ? " more item" : " more items")
-                                : count + (truncated == 1 ? " item, not listed" : " items, not listed");
-                if (onLeft) {
-                    more.leftExists = true;
-                    more.leftName   = msg;
-                }
-                if (onRight) {
-                    more.rightExists = true;
-                    more.rightName   = msg;
-                }
-                rows.append(std::move(more));
-                visibleRowRefs_.push_back(VisibleRowRef{idx, {}, {}, baseIndent + 1, true});
+                appendMissing(idx, item, std::nullopt, item.changesTruncated, "changes", onLeft, onRight, baseIndent + 1);
+            } else if (const auto side = listedSide(item)) {
+                emitDirChildren(emitDirChildren, idx, item, side->children, item.path, onLeft, onRight, baseIndent + 1);
+                appendMissing(idx, item, std::string(), missingHere(item, *side),
+                              side->children.empty() ? "unlisted" : "", onLeft, onRight, baseIndent + 1);
             }
         }
     }
@@ -2700,6 +2869,9 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
         row.rightDate   = date;
         row.rightTint   = sideTint;
     }
+
+    // What the deletion would lose of the work on this side
+    if (parent.isDeletion && !child.status.empty()) row.folderNote = child.status == "created" ? "new" : "changed";
 
     std::ostringstream tip;
     tip << fullRelPath << "\nPart of folder '" << parent.path << "' (" << compareReasonText(compareReasonFor(parent)) << ")";

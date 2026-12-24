@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -134,7 +135,10 @@ public:
         if (onOk) onOk(OpenProfileResult{"", r1, resolvedRight.empty() ? r2 : resolvedRight, "left", "right", false});
     }
 
-    void selectSession(int, std::function<void()> onOk, ErrorFn) override { onOk(); }
+    void selectSession(int session, std::function<void()> onOk, ErrorFn) override {
+        sessions.push_back(session);
+        onOk();
+    }
     void closeProfile(std::function<void()> onOk, ErrorFn) override {
         if (onOk) onOk();
     }
@@ -207,6 +211,37 @@ public:
         }
     }
 
+    // Folders by "index/path"
+    std::map<std::string, std::vector<DirChild>> folders;
+    struct ListCall {
+        int index;
+        bool left;
+        std::string path;
+        int offset, limit;
+    };
+    std::vector<ListCall> listCalled;
+    std::string listError;
+    std::function<void()> pendingList;
+    bool deferList = false;
+    std::vector<int> sessions;
+    void listFolder(int index, bool left, const std::string& path, int offset, int limit,
+                    std::function<void(FolderPage)> onOk, ErrorFn onErr) override {
+        listCalled.push_back({index, left, path, offset, limit});
+        auto reply = [this, index, path, offset, limit, onOk, onErr]() {
+            if (!listError.empty()) {
+                onErr(listError, "refused");
+                return;
+            }
+            const auto& all = folders[std::to_string(index) + "/" + path];
+            FolderPage page;
+            page.total = static_cast<int>(all.size());
+            for (size_t i = offset; i < all.size() && i < static_cast<size_t>(offset + limit); ++i)
+                page.entries.push_back(all[i]);
+            onOk(std::move(page));
+        };
+        if (deferList) pendingList = reply;
+        else reply();
+    }
     void diffItem(int, std::function<void(DiffResult)> onOk, ErrorFn) override {
         if (onOk) onOk(nextDiff);
     }
@@ -508,6 +543,157 @@ int main() {
         check("a renamed folder's note counts everything", v.rows.size() == 1 && v.rows[0].folderNote == "303 items");
         v.onToggleExpanded(0);
         check("and so does its last row", v.rows.size() == 3 && last() == "... 302 more items");
+    }
+
+    // Listing the rest of a folder
+    {
+        FakeSyncView v;
+        FakeEngineClient e;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "C:/R");
+        auto file = [](const std::string& name) { return DirChild{name, "file", 1, 1, 0.0, {}}; };
+        auto dir = [](const std::string& name, int count) { return DirChild{name, "dir", count - 1, count, 0.0, {}}; };
+        auto files = [&](int from, int to) {
+            std::vector<DirChild> l;
+            for (int i = from; i < to; ++i) l.push_back(file("f" + std::to_string(i)));
+            return l;
+        };
+        auto deleted = [&](int index, const std::string& path, int count, std::vector<DirChild> listed) {
+            auto item = makeItem(index, path, "left_to_right", false, true, 0, false, true);
+            item.root1->status = "deleted";
+            item.root2 = ReplicaState{"dir", "unchanged", "", count - 1, count, 0.0, "", {}, std::move(listed), 0};
+            return item;
+        };
+        auto name = [&](size_t row) { return row < v.rows.size() ? v.rows[row].rightName : std::string("none"); };
+        auto lastRow = [&]() { return v.rows.size() - 1; };
+
+        // Two pages. The first asks for at least what is there already.
+        e.nextScan.items    = {deleted(0, "x/a", 2501, files(0, 700))};
+        e.folders["0/"]     = files(0, 2500);
+        v.onCompare();
+        check("the last row opens", v.rows.size() == 702 && name(701) == "... 1,800 more items" && v.rows[701].expandable);
+        v.onToggleExpanded(701);
+        check("the first page replaces the sample", e.listCalled.size() == 1 && e.listCalled[0].offset == 0 &&
+              e.listCalled[0].limit == 1700 && !e.listCalled[0].left && e.listCalled[0].path.empty() &&
+              v.rows.size() == 1702 && name(1701) == "... 800 more items" && name(1700) == "f1699");
+        check("the totals stay", v.overview.itemCount == 2501 && v.stats.rightFiles == 2500 && v.stats.activeItems == 1);
+        v.onToggleExpanded(lastRow());
+        check("the next page completes it", e.listCalled[1].offset == 1700 && v.rows.size() == 2501 && name(2500) == "f2499");
+        v.onSetDirection({0}, "right_to_left");
+        check("a new direction keeps the listing", v.rows.size() == 2501 && v.rows[0].action == SyncActionIcon::CopyLeft);
+        v.onCompare();
+        check("a new comparison starts over", v.rows.size() == 702);
+
+        // Folders below: nothing listed, listed in part, changed there
+        auto part = dir("part", 11);
+        part.children = files(0, 4);
+        e.listCalled.clear();
+        e.nextScan.items      = {deleted(0, "b", 324, {part})};
+        auto edited = file("edited"), added = file("added");
+        edited.status = "modified";
+        added.status  = "created";
+        e.folders["0/"]       = {dir("part", 11), dir("sub", 301), added, edited, file("z")};
+        e.folders["0/part"]   = files(0, 10);
+        e.folders["0/sub"]    = {dir("deep", 300)};
+        e.folders["0/sub/deep"] = files(0, 299);
+        e.folders["0/sub/deep"].resize(299);
+        e.nextScan.items[0].root2->itemCount = 1 + 11 + 301 + 3;
+        v.onCompare();
+        check("each folder counts what it is missing", v.rows.size() == 8 && name(6) == "... 6 more items" &&
+              v.rows[6].indentDepth == 2 && name(7) == "... 304 more items" && v.rows[7].indentDepth == 1);
+        v.onToggleExpanded(7);
+        check("listing one level keeps what is known below", v.rows.size() == 11 && name(2) == "f0" &&
+              name(6) == "... 6 more items" && name(7) == "sub" && v.rows[7].expandable && !v.rows[7].expanded &&
+              v.rows[7].folderNote == "300 items" && name(10) == "z");
+        check("changes there are marked", v.rows[8].folderNote == "new" && v.rows[9].folderNote == "changed" &&
+              v.rows[10].folderNote.empty());
+        v.onToggleExpanded(6);
+        check("the partial one is completed", e.listCalled.back().path == "part" && v.rows.size() == 16);
+        const size_t sub = 12;
+        check("which moves the next folder down", name(sub) == "sub");
+        v.onToggleExpanded(sub);
+        check("a subfolder opens", e.listCalled.back().path == "sub" && v.rows[sub].expanded && name(sub + 1) == "deep");
+        v.onToggleExpanded(sub + 1);
+        check("and the one inside it", e.listCalled.back().path == "sub/deep" && v.rows.size() == 16 + 1 + 299);
+        check("the total still holds", v.overview.itemCount == 316 && v.stats.rightDirs + v.stats.rightFiles == 316);
+        const size_t calls = e.listCalled.size();
+        v.onToggleExpanded(sub);
+        check("closing needs no request", v.rows.size() == 16 && !v.rows[sub].expanded && e.listCalled.size() == calls);
+        auto search = v.filters;
+        search.searchText = "f298";
+        v.onFiltersChanged(search);
+        check("search looks into closed folders", v.rows.size() == 16 + 1 + 299);
+        v.onFiltersChanged({});
+        v.onToggleExpanded(sub);
+        check("opening again neither", v.rows.size() == 16 + 1 + 299 && e.listCalled.size() == calls);
+
+        // One request at a time, and none that could reach another item
+        e.nextScan.items = {deleted(0, "a", 101, {})};
+        e.folders["0/"]  = files(0, 100);
+        v.onCompare();
+        e.listCalled.clear();
+        e.deferList = true;
+        v.onToggleExpanded(1);
+        v.onToggleExpanded(1);
+        check("one request at a time", e.listCalled.size() == 1);
+        auto late = e.pendingList;
+        v.onCompare();
+        late();
+        check("a late page is dropped", v.rows.size() == 2 && name(1) == "100 items, not listed");
+        e.deferList = false;
+        v.onToggleExpanded(1);
+        check("and doesn't block the next", v.rows.size() == 101);
+
+        v.onCompare();
+        e.listCalled.clear();
+        e.deferDirection = true;
+        v.onSetDirection({0}, "right_to_left");
+        v.onToggleExpanded(1);
+        check("not while an edit is pending", e.listCalled.empty());
+        e.deferDirection = false;
+
+        // Something the engine can't count for us must not ask forever
+        e.nextScan.items = {deleted(0, "a", 101, {})};
+        e.folders["0/"].clear();
+        v.onCompare();
+        v.onToggleExpanded(1);
+        check("an empty answer ends the listing", v.rows.size() == 1);
+
+        // Failures
+        e.folders["0/"] = files(0, 100);
+        v.onCompare();
+        e.listError = "transient";
+        v.onToggleExpanded(1);
+        check("a failure is shown and can be retried", v.lastError == "refused" && v.rows[1].expandable);
+        e.listError = "unknown_method";
+        v.onToggleExpanded(1);
+        check("an earlier engine leaves the count", !v.rows[1].expandable && name(1) == "100 items, not listed" &&
+              v.status.find("can't list") != std::string::npos);
+    }
+    {
+        FakeSyncView v;
+        FakeEngineClient e;
+        SyncPresenter p(e, v);
+        e.emitReady();
+        v.onFolderPathChanged(0, false, "C:/L");
+        v.onFolderPathChanged(0, true, "C:/R");
+        v.onAddFolderPair();
+        v.onFolderPathChanged(1, false, "C:/L2");
+        v.onFolderPathChanged(1, true, "C:/R2");
+        auto item = makeItem(0, "a", "left_to_right", false, false, 0, true, false);
+        item.root1 = ReplicaState{"dir", "created", "", 2, 3, 0.0, "", {}, {}, 0};
+        e.nextScan.items = {item};
+        e.folders["0/"]  = {DirChild{"one", "file", 1, 1, 0.0, {}}, DirChild{"two", "file", 1, 1, 0.0, {}}};
+        v.onCompare();
+        check("one folder in each pair", v.rows.size() == 4 && v.rows[3].pairIndex == 1);
+        e.sessions.clear();
+        v.onToggleExpanded(3);
+        check("the pair's own comparison is asked", e.sessions == std::vector<int>{1} && e.listCalled.back().left &&
+              v.rows.size() == 5 && v.rows[4].leftName == "two" && v.rows[4].pairIndex == 1);
+        v.onSync();
+        check("Sync still starts with the first pair", e.sessions == std::vector<int>({1, 0, 1}) && e.syncCalls == 2);
     }
 
     // A sync that deletes a lot asks once before it starts

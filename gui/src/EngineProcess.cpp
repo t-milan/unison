@@ -86,6 +86,7 @@ DirChild parseDirChild(json::Value& v) {
     DirChild c;
     if (auto* n = v.get("name")) c.name = n->takeString();
     if (auto* t = v.get("type")) c.type = t->takeString();
+    if (auto* s = v.get("status")) c.status = s->takeString();
     if (auto* sz = v.get("size_bytes")) c.sizeBytes = sz->asInt64();
     if (auto* cnt = v.get("item_count")) c.itemCount = cnt->asInt();
     if (auto* mt = v.get("mtime"); mt && mt->isNumber()) c.mtime = mt->asDouble();
@@ -1032,6 +1033,28 @@ void EngineProcess::ignorePath(const std::string& relPath, const std::string& mo
             if (cb) {
                 post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
             }
+        },
+        std::move(onErr));
+}
+
+void EngineProcess::listFolder(int index, bool left, const std::string& path, int offset, int limit,
+                               std::function<void(FolderPage)> onOk, ErrorFn onErr) {
+    json::Object params;
+    params["index"]  = index;
+    params["side"]   = left ? "root1" : "root2";
+    params["path"]   = path;
+    params["offset"] = offset;
+    params["limit"]  = limit;
+    sendRequestWorker(
+        "list_folder", std::move(params),
+        [this, cb = std::move(onOk)](json::Value&& res) {
+            auto out = std::make_shared<FolderPage>();
+            if (auto* l = res.get("entries"); l && l->isArray()) {
+                for (auto& el : std::get<json::Array>(l->data))
+                    if (el.isObject()) out->entries.push_back(parseDirChild(el));
+            }
+            if (auto* x = res.get("total")) out->total = x->asInt();
+            if (cb) post([cb = std::move(cb), out = std::move(out)]() mutable { cb(std::move(*out)); });
         },
         std::move(onErr));
 }

@@ -116,6 +116,9 @@ val showArchive: archive -> unit
 val archiveSize : archive -> int * Uutil.Filesize.t
 val updateSize : Path.t -> Common.updateItem -> int * Uutil.Filesize.t
 
+(* The same, given what the archive has at the path *)
+val updateSizeFrom : archive -> Common.updateItem -> int * Uutil.Filesize.t
+
 (* The size recorded in the archive before an update *)
 val previousSize : Path.t -> Common.prevState -> int * Uutil.Filesize.t
 

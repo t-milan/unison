@@ -1,6 +1,6 @@
 # ADR-0016 · Reviewing large folder deletions
 
-**Accepted · December 24, 2026.** Steps 1 and 2 of the [order of work](#order-of-work) are implemented.
+**Accepted · December 24, 2026.** Steps 1 to 3 of the [order of work](#order-of-work) are implemented.
 
 ## Context
 
@@ -33,7 +33,7 @@ A new method in protocol version 2:
 
 `list_folder` `{index, side: "root1" | "root2", path?, offset?, limit?}` → `{entries, total}`
 
-- It lists **one level**, in the engine's name order. `path` is relative to the item and defaults to the item itself. `limit` defaults to 1,000, with a maximum of 5,000. `total` is the number of entries in that level.
+- It lists **one level**, in the engine's name order. `path` is relative to the item and defaults to the item itself. `limit` defaults to 1,000, with a maximum of 10,000, so that the first page can cover everything `scan` sent. `total` is the number of entries in that level.
 - An entry has `name`, `type`, `size_bytes`, `item_count`, `mtime` and, if it changed, `status`. Empty members are left out, as for items.
 - It combines the archive with the scan's changes, as `updateSizeRec` in [update.ml](../../src/update.ml) does for sizes. A changed folder is then listed completely.
 - It reads the retained scan and not the disk. The result stays the same between pages, and archive locks are unchanged. Direction changes don't affect it.
@@ -42,7 +42,7 @@ A new method in protocol version 2:
 
 The `children` of `scan` stay as they are, so small folders need no extra request and earlier desktops keep working.
 
-In the review, the remainder row gets a **Show more** action, and unlisted subfolders can be expanded. Each loads a page at a time. For several pairs, the presenter selects the item's session first. Replies from an earlier comparison are dropped, as for other requests.
+In the review, the remainder row of each folder opens like a folder and loads the next page. Unlisted subfolders can be expanded. The first page replaces what `scan` sent, which can have gaps, but keeps what is known of its subfolders. In a folder to be deleted, entries that changed there are marked. For several pairs, the presenter selects the item's session first. Replies from an earlier comparison are dropped, as for other requests.
 
 ### 3. Ask once, before Sync starts
 
@@ -81,7 +81,7 @@ Sync still deletes such a folder. Refusing would let temporary files block routi
 |---|---|---|
 | 1. Correct remainder (done) | Presenter | The first three cases above in the [presenter tests](../../gui/tests/SyncPresenter_test.cpp), a renamed folder. Size and date filters are still to be checked |
 | 2. Prompt (done) | Presenter, view, settings text | Several pairs, reversed directions, hidden deletions, both exits keep the review, `dangerous_paths` asks only once |
-| 3. `list_folder` | Engine, C++ client, presenter, [ADR-0005](0005-ipc-json-rpc-protocol.md) | [Live IPC tests](../../test/ipc_tests.ml): all pages together equal the files on disk for the first three cases, name order across pages, parked sessions, errors, an earlier engine |
+| 3. `list_folder` (done) | Engine, C++ client, presenter, [ADR-0005](0005-ipc-json-rpc-protocol.md) | [Live IPC tests](../../test/ipc_tests.ml): all pages together equal the files on disk for the first three cases, name order across pages, parked sessions, errors, an earlier engine |
 | 4. Excluded files | Engine, client | Case `d`, an excluded folder with contents, cancellation, a slow drive |
 
 Steps 1 and 2 need no engine change and remove the misleading counts. They can ship first.
@@ -89,4 +89,4 @@ Steps 1 and 2 need no engine change and remove the misleading counts. They can s
 ## Open questions
 
 - Should replacing a folder with a file count as a deletion in the prompt? It removes as much, but the plan calls it an update.
-- Search and **Overview** know only the listed entries. Should search ask the engine, or say that some folders aren't fully listed?
+- Search knows only the listed entries. **Overview** counts the others, but shows only listed subfolders. Should search ask the engine, or say that some folders aren't fully listed?

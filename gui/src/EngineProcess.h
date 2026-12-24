@@ -50,6 +50,8 @@ public:
                     ErrorFn onErr) override;
     void ignorePath(const std::string& relPath, const std::string& mode, std::function<void(IgnoreResult)> onOk,
                     ErrorFn onErr) override;
+    void listFolder(int index, bool left, const std::string& path, int offset, int limit,
+                    std::function<void(FolderPage)> onOk, ErrorFn onErr) override;
     void diffItem(int index, std::function<void(DiffResult)> onOk, ErrorFn onErr) override;
     void sync(bool confirmBigDeletes, std::function<void(SyncResult)> onOk, ErrorFn onErr) override;
     void replyPrompt(int promptId, bool accept) override;
