@@ -107,6 +107,15 @@ int main() {
     {
         std::vector<ReconItem> items{item(0, "a", "ok"), item(0, "b", "ok")};
         const auto r = makeSyncReport(items, {pairs[0]}, {State::Finished}, false, std::nullopt);
+        check("no old versions", r.oldVersions().empty());
+        auto kept = r;
+        kept.recycled = 1, kept.keptInFolder = 2, kept.folder = "E:/Old";
+        check("says where old versions are", contains(kept.toText(), "1 file or folder is in the Recycle Bin") &&
+              contains(kept.toText(), "2 files or folders are in E:/Old."));
+        check("explains a file in use", contains(explainError(ErrorStage::Item, "", "The old version of 'x' was left in "
+              "place, because it couldn't be moved to the Recycle Bin: it is open in another program.").title, "in use"));
+        check("explains other reasons", contains(explainError(ErrorStage::Item, "", "The old version of 'x' was left in "
+              "place, because it couldn't be moved to the folder E:/Old.").title, "couldn't be kept"));
         check("complete", r.outcome == Outcome::Complete && !r.needsAttention() && r.summary() == "2 completed" &&
               r.issues.empty() && r.finished > 0);
     }

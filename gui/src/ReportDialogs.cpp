@@ -9,6 +9,10 @@
 #include <memory>
 #include <string_view>
 
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+
 namespace unison {
 
 namespace {
@@ -47,6 +51,7 @@ constexpr std::string_view kReportMarkup = R"xaml(
             </ScrollViewer>
         </Border>
         <StackPanel row="3" orientation="horizontal" halign="right" padding="0" spacing="8" margin="0,6,0,0">
+            <Button id="reportBin" text="Open Recycle Bin" width="150" height="32" />
             <Button id="reportCopy" text="Copy report" width="120" height="32"
                     tooltip="Copy the full report, with technical details" />
             <Button id="reportClose" text="Close" width="96" height="32" default="true" cancel="true" />
@@ -129,6 +134,10 @@ velo::Window& showReportDialog(velo::Window& parent, const SyncReport& report) {
         body.add(pair.folders.left + "   |   " + pair.folders.right, Style::Caption, Tone::Secondary);
         body.add(pair.text());
     }
+    if (const auto old = report.oldVersions(); !old.empty()) {
+        body.heading("Deleted and replaced files");
+        body.add(old);
+    }
     for (const auto& issue : report.issues) {
         body.heading(issue.text.title + "   (" + std::to_string(issue.entries.size()) + ")");
         body.add(issue.text.happened);
@@ -152,6 +161,9 @@ velo::Window& showReportDialog(velo::Window& parent, const SyncReport& report) {
                  "left to do.");
     }
 
+    auto* bin = dialog.getById<velo::Button>("reportBin");
+    bin->setVisible(report.recycled > 0);
+    bin->onClick = [] { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); };
     copyOnClick(dialog.getById<velo::Button>("reportCopy"), report.toText());
     dialog.getById<velo::Button>("reportClose")->onClick = [&dialog] { dialog.close(); };
     return dialog;

@@ -59,6 +59,7 @@ SyncReport example() {
     auto report = makeSyncReport(items, {{"C:/Users/me/Documents", "[Backup]:/Documents"}, {"C:/Users/me/Pictures", "E:/Pictures"}},
                                  {SyncReport::PairState::Finished, SyncReport::PairState::Interrupted}, false, std::nullopt);
     report.config = "Backup";
+    report.recycled = 12;
     return report;
 }
 
@@ -93,7 +94,7 @@ int main(int argc, char** argv) {
         auto& dialog = showReportDialog(other, report);
         snapshot(dialog, dark ? "report-dark" : "report");
         auto* scroll = dialog.getById<velo::ScrollViewer>("reportScroll");
-        check("fits and scrolls", inside(dialog, "reportCopy") && inside(dialog, "reportClose") && inside(dialog, "reportTitle"));
+        check("fits and scrolls", inside(dialog, "reportBin") && inside(dialog, "reportCopy") && inside(dialog, "reportClose") && inside(dialog, "reportTitle"));
         scroll->scrollTo(0, 100000, velo::ScrollViewer::Scroll::Jump);
         snapshot(dialog, dark ? "report-end-dark" : "report-end");
         dialog.getById<velo::Button>("reportCopy")->click();

@@ -20,3 +20,4 @@ For the current implementation and remaining work, see [Architecture](../ARCHITE
 | [0012](0012-copy-verification.md) | File transfer verification and inline hashing | Accepted |
 | [0013](0013-remote-compatibility.md) | Remote synchronization compatibility | Accepted |
 | [0014](0014-windows-root-identity.md) | Windows replica directory identity | Accepted |
+| [0015](0015-recycle-bin.md) | Deleted and replaced files go to the Recycle Bin | Accepted |

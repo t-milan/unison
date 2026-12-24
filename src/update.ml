@@ -3140,6 +3140,10 @@ let collectChanges ~wantWatcher ~onRoot pathList subpaths =
                         Trace.statusDetail "Waiting for changes from server"
           | Local -> ())
 
+(* With the locks held and the right directories connected, before their
+   contents are read. Gets the local roots. *)
+let beforeCollecting : (Fspath.t list -> unit) ref = ref ignore
+
 let findUpdatesOnPaths ?(wantWatcher=false) ~onRoot pathList subpaths =
   Lwt_main.run
     (lockArchives () >>= (fun () ->
@@ -3161,6 +3165,9 @@ let findUpdatesOnPaths ?(wantWatcher=false) ~onRoot pathList subpaths =
           else
             Lwt.return ()
           end >>= fun () ->
+          !beforeCollecting (List.filter_map (function
+            | (Local, fspath) -> Some fspath
+            | (Remote _, _) -> None) (Globals.rootsInCanonicalOrder ()));
           let t = Trace.startTimer "Collecting changes" in
           collectChanges ~wantWatcher ~onRoot pathList subpaths
             >>= (fun updates ->

@@ -127,6 +127,11 @@ val windows_drive_labels : unit -> (char * string * int32) list
    the calling domain service cancellation. No callbacks on native workers. *)
 val with_read_poll : (unit -> unit) -> (unit -> 'a) -> 'a
 val windows_link_is_directory : fspath -> bool
+(* Largest item that the volume's Recycle Bin takes, or -1 without one. *)
+val windows_recycle_limit : fspath -> int64
+(* Move an item to the Recycle Bin. (0, its place there), or an error code of
+   win_recycle.c and an empty string. *)
+val windows_recycle : fspath -> int32 * string
 
 val putenv : string -> string -> unit
 val getenv : string -> string

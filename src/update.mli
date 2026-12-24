@@ -34,6 +34,9 @@ val storeRootsName : unit -> unit
 (* Retrieve the actual names of the roots *)
 val getRootsName : unit -> string
 
+(* Called for the local roots with the locks held, before they are scanned *)
+val beforeCollecting : (Fspath.t list -> unit) ref
+
 (* Perform update detection. Optionally, takes as input the list of
    paths known not to be synchronized and a list of paths not to
    check. Returns structures describing dirty files/dirs (1 per path
@@ -110,6 +113,7 @@ val useFastChecking : unit -> bool
 val showArchive: archive -> unit
 
 (* Compute the size of an update *)
+val archiveSize : archive -> int * Uutil.Filesize.t
 val updateSize : Path.t -> Common.updateItem -> int * Uutil.Filesize.t
 
 (* The size recorded in the archive before an update *)

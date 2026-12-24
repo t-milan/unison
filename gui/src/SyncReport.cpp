@@ -62,6 +62,16 @@ std::string SyncReport::summary() const {
                 "   ·   ");
 }
 
+std::string SyncReport::oldVersions() const {
+    if (!recycled && !keptInFolder) return {};
+    const auto items = [](int n) { return n == 1 ? "1 file or folder is in " : std::to_string(n) + " files or folders are in "; };
+    std::string text;
+    if (recycled) text = items(recycled) + "the Recycle Bin. Restore from there puts them back in their place.";
+    if (keptInFolder) text += (text.empty() ? "" : "\n") + items(keptInFolder) + folder + ".";
+    return text + "\nIf the job mirrors one side to the other, put them back on the side it copies from. On the other "
+                  "side, the next sync would remove them again.";
+}
+
 std::string SyncReport::toText() const {
     std::ostringstream out;
     out << title() << "\n";
@@ -73,6 +83,7 @@ std::string SyncReport::toText() const {
     for (const auto& pair : pairs)
         out << pair.number << ". " << pair.folders.left << "  |  " << pair.folders.right << "\n   " << pair.text()
             << "\n";
+    if (const auto old = oldVersions(); !old.empty()) out << "\nDeleted and replaced files\n" << old << "\n";
     for (const auto& issue : issues) {
         out << "\n" << issue.text.title << " (" << issue.entries.size() << ")\n" << issue.text.happened << "\n"
             << issue.text.next << "\n";

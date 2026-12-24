@@ -65,6 +65,9 @@ ProfileInfo parseProfileInfo(const json::Value& v) {
     if (auto* b = v.get("open_each_file")) info.settings.openEachFile = b->asBool(false);
     if (auto* c = v.get("compare_by")) info.settings.compareBy = compareByFromString(c->asString());
     if (auto* b = v.get("detect_moves")) info.settings.detectMoves = b->asBool(false);
+    // Null in jobs saved before the setting existed, which then use it
+    if (auto* b = v.get("recycle_bin")) info.settings.recycleBin = b->asBool(true);
+    if (auto* f = v.get("recycle_folder")) info.settings.recycleFolder = f->asString();
     if (auto* t = v.get("time_shift")) info.settings.timeShift = t->asString();
     if (auto* p = v.get("parallel_hash")) info.settings.parallelReads = parallelReadsFromString(p->asString());
     if (auto* m = v.get("sync_mode")) info.settings.syncMode = syncModeFromString(m->asString());
@@ -157,6 +160,17 @@ ReconItem parseReconItem(json::Value& v) {
     if (auto* x = v.get("bytes_to_right")) ri.bytesToRight = x->asInt64();
     if (auto* x = v.get("bytes_to_left")) ri.bytesToLeft = x->asInt64();
     if (auto* x = v.get("entries")) ri.entries = x->asInt();
+    if (auto* x = v.get("discards")) {
+        const auto parse = [x](const char* direction, Discards& out) {
+            const auto* d = x->get(direction);
+            if (!d) return;
+            if (auto* n = d->get("bin")) out.bin = n->asInt();
+            if (auto* n = d->get("folder")) out.folder = n->asInt();
+            if (auto* n = d->get("permanent")) out.permanent = n->asInt();
+        };
+        parse("left_to_right", ri.discardsRight);
+        parse("right_to_left", ri.discardsLeft);
+    }
     if (auto* x = v.get("file_type")) ri.fileType = x->takeString();
     if (auto* x = v.get("root1"); x && x->isObject()) ri.root1 = parseReplicaState(*x);
     if (auto* x = v.get("root2"); x && x->isObject()) ri.root2 = parseReplicaState(*x);
@@ -853,6 +867,8 @@ void EngineProcess::saveProfile(const ProfileInfo& profile, bool replace,
     params["open_each_file"]      = profile.settings.openEachFile;
     params["compare_by"]          = compareByToString(profile.settings.compareBy);
     params["detect_moves"]        = profile.settings.detectMoves;
+    params["recycle_bin"]         = profile.settings.recycleBin;
+    params["recycle_folder"]      = profile.settings.recycleFolder;
     params["time_shift"]          = profile.settings.timeShift;
     params["parallel_hash"]       = parallelReadsToString(profile.settings.parallelReads);
     params["sync_mode"]           = syncModeToString(profile.settings.syncMode);
@@ -1043,6 +1059,8 @@ void EngineProcess::sync(bool confirmBigDeletes, std::function<void(SyncResult)>
             if (auto* x = res.get("transferred")) out.transferred = x->asInt();
             if (auto* x = res.get("skipped")) out.skipped = x->asInt();
             if (auto* x = res.get("not_started")) out.notStarted = x->asInt();
+            if (auto* x = res.get("recycled")) out.recycled = x->asInt();
+            if (auto* x = res.get("kept_in_folder")) out.keptInFolder = x->asInt();
             if (auto* x = res.get("aborted")) out.aborted = x->asBool();
             if (auto* x = res.get("exit_code")) out.exitCode = x->asInt();
             if (auto* f = res.get("failed"); f && f->isArray()) {

@@ -164,6 +164,8 @@ private:
     };
     std::vector<PairPlan> pairPlans_;
     std::vector<SyncReport::PairState> pairStates_; // Of the current sync
+    int recycled_     = 0; // Old versions moved away in the current sync
+    int keptInFolder_ = 0;
     SyncProgressTracker progress_;
     bool pauseRequested_ = false;
     bool paused_         = false; // The engine has stopped working

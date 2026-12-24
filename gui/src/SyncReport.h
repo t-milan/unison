@@ -55,12 +55,17 @@ struct SyncReport {
     std::vector<Pair> pairs;
     std::vector<Issue> issues;
     std::optional<ErrorText> failure; // Why the whole sync stopped
+    // Files and folders that were deleted or replaced
+    int recycled     = 0; // In the Recycle Bin
+    int keptInFolder = 0;
+    std::string folder;
 
     std::string title() const;
     std::string summary() const; // One line
     // Worth interrupting the user for. A cancelled sync alone is not.
     bool needsAttention() const { return failure || !issues.empty() || total(&Pair::unknown) > 0; }
     int total(int Pair::*count) const;
+    std::string oldVersions() const; // Where they are and how to get them back. Empty without any
     std::string toText() const; // All of it, to paste elsewhere
 };
 

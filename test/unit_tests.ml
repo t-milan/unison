@@ -1775,8 +1775,62 @@ let archive_updates_child dir =
       ["Folder/a", prev; "Folder", Common.PrevDir dir_desc;
        "Folder/link", Common.PrevSymlink; "missing", Common.New])
 
-let test_archive_updates () =
-  Printf.printf "Testing archive updates...\n%!";
+let discard_child dir =
+  let (/) = Filename.concat in
+  let write p s = let c = open_out_bin p in output_string c s; close_out c in
+  let read p = let c = open_in_bin p in
+    Fun.protect ~finally:(fun () -> close_in c) (fun () -> really_input_string c (in_channel_length c)) in
+  let root = dir / "root" and keep = dir / "keep" in
+  List.iter (fun d -> Unix.mkdir d 0o700) [root; keep; root / "d"];
+  let fs p = Fspath.canonize (Some p) in
+  let r = fs root in
+  let away name place = Discard.away r (Path.fromString name) place (fs (root / name)) in
+  Prefs.loadStrings ["recyclebin = true"; "recyclefolder = " ^ keep];
+  Discard.start ();
+  let kept () = match Sys.readdir keep with
+    | [|day|] -> (match Sys.readdir (keep / day) with [|r|] -> keep / day / r | _ -> "") | _ -> "" in
+  write (root / "d" / "f") "one"; ignore (away "d/f" `Folder);
+  check "folder keeps the path" (not (Sys.file_exists (root / "d" / "f"))
+    && read (kept () / "d" / "f") = "one");
+  write (root / "d" / "f") "two"; ignore (away "d/f" `Folder);
+  check "folder keeps both versions" (read (kept () / "d" / "f") = "one"
+    && read (kept () / "d" / "f (2)") = "two");
+  write (root / "d" / "g") "inner";
+  Discard.bringBack (away "d" `Folder) (fs (root / "d"));
+  check "folder brought back" (read (root / "d" / "g") = "inner" && Discard.counts () = (0, 2, 0));
+
+  let records () = List.filter (String.starts_with ~prefix:"replacing.")
+    (Array.to_list (Sys.readdir (dir / "home"))) in
+  let source = root / ".new" and target = root / "t" in
+  let seen = ref false in
+  let replace place rename =
+    write target "old"; write source "new";
+    Discard.replace r (Path.fromString "t") place ~source:(fs source) ~target:(fs target) (fun () ->
+      seen := List.length (records ()) = 1 && not (Sys.file_exists target);
+      rename ()) in
+  let undone place =
+    let before = Discard.counts () in
+    check "a failed replacement is undone"
+      ((try replace place (fun () -> raise (Util.Transient "no")); false
+        with Util.Transient "no" -> true)
+       && !seen && read target = "old" && read source = "new" && records () = []
+       && Discard.counts () = before) in
+  replace `Folder (fun () -> Unix.rename source target);
+  check "replaced under a record" (!seen && read target = "new" && records () = []);
+  undone `Folder;
+  (* This leaves nothing in the real bin *)
+  if Discard.binLimit r <> None then undone `Bin;
+  (* As if the process had ended there *)
+  check "an interrupted replacement"
+    ((try replace `Folder (fun () -> Unix.mkdir target 0o700; raise (Util.Transient "no")); false
+      with Util.Transient _ -> true) && List.length (records ()) = 1);
+  Unix.rmdir target;
+  !Update.beforeCollecting [r];
+  check "is finished by the next scan" (read target = "new" && not (Sys.file_exists source)
+    && records () = [])
+
+let in_child name label =
+  Printf.printf "Testing %s...\n%!" label;
   with_temp_dir "unison_archive" (fun dir ->
     let home = Filename.concat dir "home" in
     Unix.mkdir home 0o700;
@@ -1787,11 +1841,16 @@ let test_archive_updates () =
            (Array.to_list (Unix.environment ())))) in
     let pid =
       Unix.create_process_env Sys.executable_name
-        [|Sys.executable_name; "archive-updates"; dir|] env
+        [|Sys.executable_name; name; dir|] env
         Unix.stdin Unix.stdout Unix.stderr in
-    check "archive updates" (snd (Unix.waitpid [] pid) = Unix.WEXITED 0))
+    check label (snd (Unix.waitpid [] pid) = Unix.WEXITED 0))
 
 let () =
+  if Array.length Sys.argv = 3 && Sys.argv.(1) = "discard" then begin
+    discard_child Sys.argv.(2);
+    Printf.printf "  %d checks of old versions passed, %d failed\n%!" !passed !failed;
+    exit (if !failed > 0 then 1 else 0)
+  end;
   if Array.length Sys.argv = 3 && Sys.argv.(1) = "archive-updates" then begin
     archive_updates_child Sys.argv.(2);
     Printf.printf "  %d archive checks passed, %d failed\n%!" !passed !failed;
@@ -1815,6 +1874,7 @@ let () =
   test_list_directory ();
   test_directory_stats ();
   test_storage_errors ();
-  test_archive_updates ();
+  in_child "archive-updates" "archive updates";
+  in_child "discard" "keeping old versions";
   Printf.printf "Unit & property tests: %d passed, %d failed\n%!" !passed !failed;
   if !failed > 0 then exit 1

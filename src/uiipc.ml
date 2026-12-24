@@ -401,6 +401,31 @@ let edits_to_json ~budget ri =
     if !budget > 0 then (decr budget; true) else (incr left; false)) all in
   shown, !left
 
+(* How many files and folders the item deletes or replaces in each direction,
+   by where they go *)
+let discards_to_json ri =
+  let direction name dir =
+    let places = Transport.discards dir ri in
+    let count place =
+      Json.int (List.length (List.filter ((=) place) places)) in
+    if places = [] then None else
+    Some (name, compact_object
+      ["bin", count `Bin; "folder", count `Folder; "permanent", count `Permanent]) in
+  match List.filter_map Fun.id
+    [direction "left_to_right" `LeftToRight; direction "right_to_left" `RightToLeft]
+  with
+  | [] -> Json.Null
+  | fields -> Json.Object fields
+
+(* The largest item for each side's Recycle Bin, or null without one *)
+let recycle_bins_to_json () =
+  if not (Discard.enabled ()) then Json.Null else
+  let limit = function
+    | (Common.Local, root) -> Json.opt Json.int64 (Discard.binLimit root)
+    | (Common.Remote _, _) -> Json.Null in
+  let left, right = Globals.roots () in
+  Json.Object ["root1", limit left; "root2", limit right]
+
 let recon_item_to_json ~budget ~edits_budget index ri =
   let path1 = Path.toString ri.path1 in
   let path2 = Path.toString ri.path2 in
@@ -466,6 +491,7 @@ let recon_item_to_json ~budget ~edits_budget index ri =
           ("entries", if changes = [] then Json.Null
                       else Json.int (Uicommon.Session.entry_count
                              (Common.inDirection Replica1ToReplica2 ri)));
+          ("discards", if Discard.enabled () then discards_to_json ri else Json.Null);
           ("root1", replica_content_to_json ~budget ri.path1 diff.rc1 diff.errors1);
           ("root2", replica_content_to_json ~budget ri.path2 diff.rc2 diff.errors2);
         ]
@@ -505,6 +531,8 @@ let parse_extra_profile_metadata name =
   let match_by_time = ref false in
   let time_shift = ref "" in
   let detect_moves = ref false in
+  let recycle_bin = ref None in
+  let recycle_folder = ref "" in
   let parallel_hash = ref "default" in
   let sync_mode = ref "two_way" in
   let min_size_val = ref 0L in
@@ -631,6 +659,11 @@ let parse_extra_profile_metadata name =
                     | "fastcheck" -> boolean fast_check
                     | "matchbytime" -> boolean match_by_time
                     | "moves-experimental" -> boolean detect_moves
+                    | "recyclebin" ->
+                        let on = ref false in
+                        boolean on;
+                        recycle_bin := Some !on
+                    | "recyclefolder" -> recycle_folder := v
                     | "timeshift" ->
                         if Props.parseTimeShifts v = None then problem ~setting:k "value"
                         else time_shift := v
@@ -663,6 +696,8 @@ let parse_extra_profile_metadata name =
      else if !match_by_time then "time_size" else "automatic"),
     !time_shift,
     !detect_moves,
+    !recycle_bin,
+    !recycle_folder,
     !parallel_hash,
     !sync_mode,
     !min_size_val,
@@ -685,6 +720,8 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
         compare_by,
         time_shift,
         detect_moves,
+        recycle_bin,
+        recycle_folder,
         parallel_hash,
         sync_mode,
         min_size_val,
@@ -733,6 +770,8 @@ let profile_info_to_json (name, (info : Uicommon.profileInfo)) =
       ("compare_by", Json.string compare_by);
       ("time_shift", Json.string time_shift);
       ("detect_moves", Json.bool detect_moves);
+      ("recycle_bin", Json.opt Json.bool recycle_bin);
+      ("recycle_folder", Json.string recycle_folder);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
@@ -1198,6 +1237,15 @@ let handle_save_profile params =
   if contains_newline time_shift || Props.parseTimeShifts time_shift = None then
     rpc_err "invalid_params" ("Invalid time shift: " ^ time_shift);
   let detect_moves = opt_bool params "detect_moves" false in
+  let recycle_bin = match Json.member "recycle_bin" params with
+    | Some (Json.Bool b) -> Some b
+    | None | Some Json.Null -> None
+    | Some _ -> rpc_err "invalid_params" "recycle_bin must be true or false"
+  in
+  let recycle_folder =
+    String.trim (Option.value ~default:"" (opt_string params "recycle_folder")) in
+  if contains_newline recycle_folder then
+    rpc_err "invalid_params" "recycle_folder must be a single line";
   let parallel_hash =
     match opt_string params "parallel_hash" with
     | Some (("default" | "true" | "false") as m) -> m
@@ -1270,6 +1318,9 @@ let handle_save_profile params =
       if compare_by = "content" then output_string ch "fastcheck = false\n";
       if compare_by = "time_size" then output_string ch "matchbytime = true\n";
       if detect_moves then output_string ch "moves-experimental = true\n";
+      Option.iter (Printf.fprintf ch "recyclebin = %b\n") recycle_bin;
+      if recycle_folder <> "" then
+        Printf.fprintf ch "recyclefolder = %s\n" recycle_folder;
       if time_shift <> "" then Printf.fprintf ch "timeshift = %s\n" time_shift;
       if parallel_hash <> "default" then Printf.fprintf ch "parallelhash = %s\n" parallel_hash);
   let pairs_json =
@@ -1297,6 +1348,8 @@ let handle_save_profile params =
       ("compare_by", Json.string compare_by);
       ("time_shift", Json.string time_shift);
       ("detect_moves", Json.bool detect_moves);
+      ("recycle_bin", Json.opt Json.bool recycle_bin);
+      ("recycle_folder", Json.string recycle_folder);
       ("parallel_hash", Json.string parallel_hash);
       ("sync_mode", Json.string sync_mode);
       ("min_size_value", Json.int64 min_size_val);
@@ -1635,6 +1688,7 @@ let handle_scan params =
           ( "dangerous_paths",
             Json.Array (List.map (fun p -> Json.string (Path.toString p)) res.dangerous_paths) );
           ("found_archives", Json.bool res.found_archives);
+          ("recycle_bins", recycle_bins_to_json ());
           ("equal_items", equal_json);
           ("equal_count", Json.int equal_count);
           ("equal_bytes", Json.int64 equal_bytes);
@@ -1978,6 +2032,7 @@ let handle_sync params =
         in
         let any_failures = res.failed_paths <> [] in
         let exit_code = Uicommon.exitCode (any_skipped, any_failures) in
+        let recycled, kept_in_folder, _ = Discard.counts () in
         Json.Object
           [
             ("transferred", Json.int res.transferred);
@@ -1997,6 +2052,8 @@ let handle_sync params =
                 (List.map (fun p -> Json.string (Path.toString p))
                    res.partial_paths) );
             ("not_started", Json.int res.not_started);
+            ("recycled", Json.int recycled);
+            ("kept_in_folder", Json.int kept_in_folder);
             ("aborted", Json.bool res.aborted);
             ("exit_code", Json.int exit_code);
           ]

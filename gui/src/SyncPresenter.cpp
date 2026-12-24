@@ -897,6 +897,10 @@ std::vector<std::string> SyncPresenter::buildPrefsList(const FolderPair& pair) c
     if (settings_.detectMoves && settings_.syncMode != SyncMode::UpdateLeft &&
         settings_.syncMode != SyncMode::UpdateRight)
         prefs.push_back("moves-experimental = true");
+    if (settings_.recycleBin) {
+        prefs.push_back("recyclebin = true");
+        if (!settings_.recycleFolder.empty()) prefs.push_back("recyclefolder = " + settings_.recycleFolder);
+    }
     if (settings_.compareBy == CompareBy::Content) prefs.push_back("fastcheck = false");
     if (!settings_.timeShift.empty()) prefs.push_back("timeshift = " + settings_.timeShift);
     if (settings_.parallelReads != ParallelReads::Automatic)
@@ -1137,6 +1141,7 @@ void SyncPresenter::runSync() {
     pauseRequested_ = paused_ = false;
     heldPair_ = nullptr;
     pairStates_.assign(pairs_.size(), SyncReport::PairState::NotReached);
+    recycled_ = keptInFolder_ = 0;
     progress_.start(toSeconds(lastProgressAt_));
     SyncProgressTracker::Counts counts;
     for (const auto& plan : pairPlans_) {
@@ -1206,6 +1211,8 @@ void SyncPresenter::syncPairStep(size_t stepIdx, std::vector<size_t> validPairIn
         engine_.sync(!settings_.confirmBigDeletes,
             [this, stepIdx, pair, validPairIndices](SyncResult res) mutable {
                 pairStates_[pair] = SyncReport::PairState::Finished;
+                recycled_ += res.recycled;
+                keptInFolder_ += res.keptInFolder;
                 syncPairStep(stepIdx + 1, std::move(validPairIndices), res.aborted);
             }, fail);
     };
@@ -1245,6 +1252,9 @@ void SyncPresenter::endSync(bool cancelled, std::optional<ErrorText> failure) {
 
     auto report   = makeSyncReport(allItems_, pairs_, pairStates_, cancelled, std::move(failure));
     report.config = activeConfig_;
+    report.recycled     = recycled_;
+    report.keptInFolder = keptInFolder_;
+    report.folder       = settings_.recycleFolder;
     if (report.failure) {
         const int done = report.total(&SyncReport::Pair::completed) + report.total(&SyncReport::Pair::partial);
         report.failure->effect = done == 0   ? "No change is known to have been completed."
@@ -1636,6 +1646,10 @@ void SyncPresenter::computeStats() {
         const bool right = item.direction == "left_to_right";
         auto& dest = right ? st.toRight : st.toLeft;
         (right ? plan.toRight : plan.toLeft) = true;
+        const auto& discards = right ? item.discardsRight : item.discardsLeft;
+        dest.discards.bin += discards.bin;
+        dest.discards.folder += discards.folder;
+        dest.discards.permanent += discards.permanent;
         if (item.isDeletion) {
             ++dest.deleted;
             ++st.countDeletes;
@@ -2385,6 +2399,13 @@ DualPaneRow SyncPresenter::makeDualPaneRow(const ReconItem& item, int indentDept
     }
     if (isRename(item) && item.changes.empty()) tip << "\nRenamed on the other side. Nothing is copied.";
     else if (isRename(item)) tip << "\nRenamed on the other side. Then only the changes inside are synchronized.";
+    if (row.action != SyncActionIcon::Conflict && row.action != SyncActionIcon::Excluded) {
+        const auto& old = item.direction == "right_to_left" ? item.discardsLeft : item.discardsRight;
+        if (old.bin) tip << "\nWhat it deletes or replaces goes to the Recycle Bin.";
+        if (old.folder) tip << "\nThe Recycle Bin can't take what it deletes or replaces. It is kept in "
+                            << settings_.recycleFolder << ".";
+        if (old.permanent) tip << "\nThe Recycle Bin can't take what it deletes or replaces. It is deleted permanently.";
+    }
     if (!item.problem.empty()) explain("Error", item.problem);
     if (!item.conflictReason.empty()) tip << "\nConflict: " << item.conflictReason;
     if (!item.syncError.empty()) explain("Sync failed", item.syncError);
@@ -2534,7 +2555,13 @@ DualPaneRow SyncPresenter::makeSubItemRow(const ReconItem& parent, const DirChil
 std::string SyncPresenter::formatSummaryBanner() const {
     std::ostringstream oss;
     if (stats_.activeItems) {
-        oss << "Review the arrows before synchronizing. Uncheck an action to skip it.";
+        const int permanent = stats_.toLeft.discards.permanent + stats_.toRight.discards.permanent;
+        if (permanent)
+            oss << permanent << (permanent == 1 ? " old version" : " old versions")
+                << " can't go to the Recycle Bin and will be deleted permanently. To keep "
+                << (permanent == 1 ? "it" : "them") << ", choose a folder in the settings (F8).";
+        else
+            oss << "Review the arrows before synchronizing. Uncheck an action to skip it.";
     } else if (stats_.countConflicts) {
         oss << "Choose a direction for each conflict or leave it unchecked.";
     } else {

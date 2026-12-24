@@ -94,6 +94,17 @@ external windows_file_stats : Unix.file_descr -> Unix.LargeFile.stats option =
   "win_file_stats"
 external physical_disk : string -> (unit -> unit) -> int option = "win_physical_disk"
 external drive_labels : (unit -> unit) -> (char * string * int32) list = "win_drive_labels"
+external recycle_limit : string -> (unit -> unit) -> int64 = "win_recycle_limit"
+let windows_recycle_limit path = recycle_limit path (Domain.DLS.get read_poll)
+external recycle : string -> string -> int32 * string = "win_recycle"
+let windows_recycle path =
+  (* The shell doesn't take the literal form of a path *)
+  let from n = String.sub path n (String.length path - n) in
+  let shell =
+    if String.starts_with ~prefix:"\\\\?\\UNC\\" path then "\\\\" ^ from 8
+    else if String.starts_with ~prefix:"\\\\?\\" path then from 4
+    else path in
+  recycle shell path
 let windows_drive_labels () = drive_labels (Domain.DLS.get read_poll)
 let windows_physical_disk path =
   let path = extendedPath path in

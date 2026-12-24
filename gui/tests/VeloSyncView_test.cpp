@@ -426,6 +426,17 @@ int main(int argc, char** argv) {
     fx.app.processEvents();
     sdltest::clickCenter(settingsDialog, "chkDetectMoves");
     fx.app.processEvents();
+    auto* binFolder = settingsDialog.getById<velo::TextBox>("txtRecycleFolder");
+    check("the Recycle Bin is on, with nothing for the rest",
+          settingsDialog.getById<velo::CheckBox>("chkRecycle")->isChecked() && binFolder->isEnabled() &&
+              binFolder->getText().empty());
+    sdltest::clickCenter(settingsDialog, "chkRecycle");
+    fx.app.processEvents();
+    check("the folder is only for the Recycle Bin", !binFolder->isEnabled());
+    sdltest::clickCenter(settingsDialog, "chkRecycle");
+    fx.app.processEvents();
+    binFolder->setText("E:/Old");
+    fx.app.processEvents();
     if (argc == 3 && std::string(argv[1]) == "--snapshots") {
         SDL_Surface* s = SDL_RenderReadPixels(SDL_GetRenderer(settingsDialog.sdlWindow()), nullptr);
         SDL_SavePNG(s, (std::string(argv[2]) + "/synchronization.png").c_str());
@@ -437,7 +448,8 @@ int main(int argc, char** argv) {
           presenter.settings().parallelReads == ParallelReads::Off && !win.hasDialog());
     check("Apply sets the comparison method and time shift",
           presenter.settings().compareBy == CompareBy::TimeSize && presenter.settings().timeShift == "1, 4:30" &&
-          presenter.settings().detectMoves &&
+          presenter.settings().detectMoves && presenter.settings().recycleBin &&
+              presenter.settings().recycleFolder == "E:/Old" &&
           win.getById<velo::Label>("lblModeBadge")->getText().find("Time and size  |  Time shift 1, 4:30") !=
               std::string::npos);
     sdltest::clickCenter(win, "btnFilter");

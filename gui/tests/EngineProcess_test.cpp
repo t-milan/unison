@@ -131,7 +131,7 @@ int main(int argc, char* argv[]) {
     bool listed = false, simple = false, restricted = false;
     engine.listProfiles([&](std::vector<unison::ProfileInfo> profiles) {
         for (const auto& profile : profiles) {
-            if (profile.name == "simple") simple = profile.guiCompatible;
+            if (profile.name == "simple") simple = profile.guiCompatible && profile.settings.recycleBin;
             if (profile.name == "restricted")
                 restricted = !profile.guiCompatible && profile.problems.size() == 1 && profile.problems[0].line == 3 &&
                              unison::explainProfile(profile).detail.find("\"path\"") != std::string::npos;
@@ -150,6 +150,8 @@ int main(int argc, char* argv[]) {
     serial.settings.compareBy     = unison::CompareBy::TimeSize;
     serial.settings.timeShift     = "1, 4:30";
     serial.settings.detectMoves   = true;
+    serial.settings.recycleBin    = false;
+    serial.settings.recycleFolder = "E:\\Old files";
     bool saved = false;
     engine.saveProfile(serial, false, [&](unison::ProfileInfo info) {
         saved = info.settings.parallelReads == unison::ParallelReads::Off;
@@ -162,7 +164,8 @@ int main(int argc, char* argv[]) {
             if (p.name == "serial")
                 loaded = p.guiCompatible && p.settings.parallelReads == unison::ParallelReads::Off &&
                          p.settings.compareBy == unison::CompareBy::TimeSize && p.settings.timeShift == "1, 4:30" &&
-                         p.settings.detectMoves;
+                         p.settings.detectMoves && !p.settings.recycleBin &&
+                         p.settings.recycleFolder == "E:\\Old files";
     }, nullptr);
     check("disabled parallel reads, comparison method and time shift reload", ui.waitUntil([&] { return loaded; }));
 

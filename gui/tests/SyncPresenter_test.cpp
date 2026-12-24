@@ -678,6 +678,17 @@ int main() {
     view.onSettingsChanged(eachFile);
     view.onCompare();
     check("file content forwarded alone", sentPref("fastcheck = false") && !sentPref("matchbytime = true"));
+    check("the Recycle Bin is used by default", sentPref("recyclebin = true"));
+    eachFile.recycleFolder = "E:\\Old";
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("with the folder for the rest", sentPref("recyclefolder = E:\\Old"));
+    eachFile.recycleBin = false;
+    view.onSettingsChanged(eachFile);
+    view.onCompare();
+    check("off sends neither", !sentPref("recyclebin = true") && !sentPref("recyclefolder = E:\\Old"));
+    eachFile.recycleBin = true;
+    eachFile.recycleFolder.clear();
     check("renames are copied by default", !sentPref("moves-experimental = true"));
     eachFile.detectMoves = true;
     view.onSettingsChanged(eachFile);
@@ -1179,6 +1190,8 @@ int main() {
         moved.bytesToRight = 30;
         moved.bytesToLeft  = 20;
         moved.entries      = 5;
+        moved.discardsRight = {2, 0, 1};
+        moved.discardsLeft  = {1, 0, 0};
         DirChild same;
         same.name = "same.jpg";
         same.type = "file";
@@ -1209,6 +1222,9 @@ int main() {
         check("the plan includes them", v.stats.toRight.renamed == 2 && v.stats.toRight.replaced == 2 &&
               v.stats.toRight.added == 1 && v.stats.toRight.deleted == 1 && v.stats.bytesToRight == 30 &&
               v.stats.activeItems == 1);
+        check("the plan says where old versions go", v.stats.toRight.discards.bin == 2 &&
+              v.stats.toRight.discards.permanent == 1 && v.stats.toLeft.discards.bin == 0 &&
+              v.rows[0].tooltip.find("It is deleted permanently") != std::string::npos);
         check("a deletion inside is counted under Deletes", v.stats.countDeletes == 1);
         ViewFilterState only;
         only.showLeftToRight = only.showRightToLeft = false;

@@ -484,8 +484,20 @@ constexpr std::string_view kSettingsDialogMarkup = R"xaml(
 
                     <!-- Card 2: Safety & Reconciliation -->
                     <Border row="1" background="card" borderbrush="card" cornerradius="8" padding="14,12">
-                        <Grid rows="auto,auto,auto,auto" rowspacing="8">
+                        <Grid rows="auto,auto,auto,auto,auto,auto" rowspacing="8">
                             <Label row="0" text="Safety and Reconciliation" style="bodystrong" />
+                            <Grid row="4" columns="*,auto" columnspacing="6">
+                                <CheckBox id="chkRecycle" column="0"
+                                          text="Move deleted and replaced files to the Recycle Bin"
+                                          checked="true" valign="center" />
+                                <InfoBadge id="infoRecycle" column="1" valign="center" />
+                            </Grid>
+                            <Grid row="5" columns="auto,*,auto" columnspacing="8">
+                                <Label column="0" text="If it can't take them:" valign="center" margin="28,0,0,0" />
+                                <TextBox id="txtRecycleFolder" column="1" height="32"
+                                         placeholder="Delete permanently, or choose a folder" />
+                                <Button id="btnRecycleFolder" column="2" text="Browse" width="90" height="32" />
+                            </Grid>
                             <Grid row="1" columns="*,auto" columnspacing="6">
                                 <CheckBox id="chkBigDel" column="0"
                                           text="Confirm before large deletions (root emptied)"
@@ -2602,6 +2614,9 @@ void VeloSyncView::setViewFilters(const ViewFilterState& filters, const ViewStat
             if (plan.properties) line << "   ·   " << plan.properties << " metadata";
             if (plan.deleted) line << "   ·   " << plan.deleted << (plan.deleted == 1 ? " deletion" : " deletions");
             line << "   ·   " << formatBytes(bytes);
+            if (plan.discards.bin) line << "   ·   " << plan.discards.bin << " to the Recycle Bin";
+            if (plan.discards.folder) line << "   ·   " << plan.discards.folder << " kept in a folder";
+            if (plan.discards.permanent) line << "   ·   " << plan.discards.permanent << " deleted permanently";
         }
         return line.str();
     };
@@ -2925,6 +2940,15 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
         "it must be the same. Otherwise, or if it was moved into a new folder, it is copied again and the old one is deleted, "
         "as without this setting.\n\n"
         "Compare shows each rename for review. This has no effect in the Update modes, which never delete.");
+
+    wireInfo(
+        "infoRecycle",
+        "Files and folders that Sync deletes, and the old versions of files that it replaces, go to the Recycle Bin of "
+        "their drive ('recyclebin' preference). Restore them there as usual.\n\n"
+        "Windows removes the oldest ones when the bin is full, and until then they take up space.\n\n"
+        "Network drives and most USB sticks have no Recycle Bin, and it doesn't take very large files. Compare shows how "
+        "many files that concerns. They are deleted permanently, unless you choose a folder for them here "
+        "('recyclefolder'). It must exist outside the folders you synchronize, and you empty it yourself.");
 
     wireInfo(
         "infoTimeShift",
@@ -3365,6 +3389,22 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (chkOpenEachFile) chkOpenEachFile->setChecked(settings_.openEachFile);
     auto* chkDetectMoves = dlg.getById<velo::CheckBox>("chkDetectMoves");
     chkDetectMoves->setChecked(settings_.detectMoves);
+    auto* chkRecycle       = dlg.getById<velo::CheckBox>("chkRecycle");
+    auto* txtRecycleFolder = dlg.getById<velo::TextBox>("txtRecycleFolder");
+    auto* btnRecycleFolder = dlg.getById<velo::Button>("btnRecycleFolder");
+    auto refreshRecycle    = [chkRecycle, txtRecycleFolder, btnRecycleFolder]() {
+        txtRecycleFolder->setEnabled(chkRecycle->isChecked());
+        btnRecycleFolder->setEnabled(chkRecycle->isChecked());
+    };
+    chkRecycle->setChecked(settings_.recycleBin);
+    chkRecycle->onChanged = refreshRecycle;
+    refreshRecycle();
+    txtRecycleFolder->setText(settings_.recycleFolder);
+    btnRecycleFolder->onClick = [&dlg, txtRecycleFolder]() {
+        velo::openFolderDialog(dlg, [txtRecycleFolder](std::optional<std::string> chosen) {
+            if (chosen) txtRecycleFolder->setText(*chosen);
+        }, txtRecycleFolder->getText());
+    };
     auto* optTimeSize  = dlg.getById<velo::RadioButton>("optCompareTimeSize");
     auto* optContent   = dlg.getById<velo::RadioButton>("optCompareContent");
     auto* txtTimeShift = dlg.getById<velo::TextBox>("txtTimeShift");
@@ -3424,7 +3464,7 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
     if (btnOk) {
         btnOk->onClick = [this, &dlg, draft, cmbSyncMode, chkSyncTimes, chkIgnoreArch, chkOpenEachFile, chkBigDel,
                           chkParallelHash, chkMerge, chkAuto, txtNewExcl, txtNewIncl, optTimeSize, optContent,
-                          txtTimeShift, chkDetectMoves]() {
+                          txtTimeShift, chkDetectMoves, chkRecycle, txtRecycleFolder]() {
             const std::string timeShift = txtTimeShift ? trimSpaces(txtTimeShift->getText()) : std::string();
             if (!isValidTimeShift(timeShift)) {
                 // The text under the box says what is wrong
@@ -3462,6 +3502,8 @@ velo::Window& VeloSyncView::openUnifiedSettingsDialog(int initialTab) {
                                                                              : CompareBy::Automatic;
             next.timeShift         = timeShift;
             next.detectMoves       = chkDetectMoves->isChecked();
+            next.recycleBin        = chkRecycle->isChecked();
+            next.recycleFolder     = trimSpaces(txtRecycleFolder->getText());
             next.syncTimes         = chkSyncTimes ? chkSyncTimes->isChecked() : true;
             next.ignoreArchives    = chkIgnoreArch ? chkIgnoreArch->isChecked() : false;
             next.openEachFile      = chkOpenEachFile ? chkOpenEachFile->isChecked() : false;

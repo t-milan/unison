@@ -19,6 +19,11 @@ val transportItem :
   -> (string->string->bool)           (* fn to display title / result of merge and confirm *)
   -> unit Lwt.t
 
+(* Where each file or folder goes that the item would delete or replace in the
+   given direction *)
+val discards :
+  [ `LeftToRight | `RightToLeft ] -> Common.reconItem -> Discard.place list
+
 (* Should be called respectively when starting the synchronization and
    once it is finished *)
 val logStart : unit -> unit

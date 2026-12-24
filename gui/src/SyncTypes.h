@@ -308,6 +308,8 @@ struct SyncSettings {
     bool openEachFile      = false;
     CompareBy compareBy    = CompareBy::Automatic;
     bool detectMoves       = false; // The engine's moves-experimental preference
+    bool recycleBin        = true;  // Keep what is deleted or replaced in the Recycle Bin
+    std::string recycleFolder;      // For what the Recycle Bin can't take. Empty deletes it permanently
     std::string timeShift; // Such as "1, 4:30". Empty for none.
     ParallelReads parallelReads = ParallelReads::Automatic;
     std::vector<std::string> ignorePatterns;
@@ -335,7 +337,7 @@ struct SyncSettings {
     bool operator==(const SyncSettings& o) const {
         const auto fields = [](const SyncSettings& s) {
             return std::tie(s.syncMode, s.confirmBigDeletes, s.confirmMerge, s.autoAccept, s.syncTimes,
-                            s.ignoreArchives, s.openEachFile, s.compareBy, s.detectMoves, s.timeShift, s.parallelReads,
+                            s.ignoreArchives, s.openEachFile, s.compareBy, s.detectMoves, s.recycleBin, s.recycleFolder, s.timeShift, s.parallelReads,
                             s.ignorePatterns, s.includePatterns, s.minSizeValue, s.minSizeUnit, s.maxSizeValue,
                             s.maxSizeUnit, s.timeSpanKind, s.timeSpanDays);
         };
@@ -410,6 +412,13 @@ struct FolderChange {
     double oldMtime      = 0.0;
 };
 
+// Where the files and folders go that an action deletes or replaces
+struct Discards {
+    int bin       = 0; // The Recycle Bin
+    int folder    = 0; // The folder chosen in the settings
+    int permanent = 0; // Nowhere
+};
+
 struct ReconItem {
     int index     = 0;
     int pairIndex = 0;
@@ -432,6 +441,8 @@ struct ReconItem {
     int64_t bytesToRight = 0;
     int64_t bytesToLeft  = 0;
     int entries          = 0; // The rename and what the changes cover
+    Discards discardsRight;   // If synchronized to the right. Zero with the Recycle Bin turned off
+    Discards discardsLeft;
     std::string fileType;
     std::optional<ReplicaState> root1;
     std::optional<ReplicaState> root2;
@@ -541,9 +552,11 @@ struct SyncResult {
     int skipped     = 0;
     std::vector<FailedItem> failed;
     std::vector<std::string> partial;
-    int notStarted = 0;
-    bool aborted   = false;
-    int exitCode   = 0;
+    int notStarted   = 0;
+    bool aborted     = false;
+    int exitCode     = 0;
+    int recycled     = 0; // Files and folders moved to the Recycle Bin
+    int keptInFolder = 0; // Or to the chosen folder
 };
 
 struct EngineReadyInfo {

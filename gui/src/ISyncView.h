@@ -153,6 +153,7 @@ struct DestinationPlan {
     int properties = 0;
     int renamed = 0;
     int deleted = 0;
+    Discards discards; // What becomes of the deleted and replaced files
 };
 
 struct ViewStats {

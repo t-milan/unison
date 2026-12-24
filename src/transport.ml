@@ -403,6 +403,40 @@ and propagateEdits root1 root2 reconItem dir onto id showMergeFn =
   in
   loop 0 None items
 
+(* Mirrors what doAction does. Undoing a rename and changes of properties
+   discard nothing. *)
+let rec discards dir reconItem =
+  let (root1, root2) = Globals.roots () in
+  let at (root, path) rc =
+    if rc.typ = `ABSENT then [] else
+    match root with
+    | (Local, fspath) -> [Discard.place fspath path (snd rc.size)]
+    | (Remote _, _) -> [`Permanent] in
+  match reconItem.replicas with
+  | Problem _ -> []
+  | Different {rc1; rc2; edits; _} ->
+      let from, target, root, path = match dir with
+        | `LeftToRight -> rc1, rc2, root2, reconItem.path2
+        | `RightToLeft -> rc2, rc1, root1, reconItem.path1 in
+      let here () = at (root, path) target in
+      let rename = isRename from target in
+      let inside onto = match edits with
+        | Some {inside; _} when rename ->
+            List.concat_map (fun ri ->
+              discards dir (rebase ~from:reconItem.path1 ~onto ri)) inside
+        | _ -> [] in
+      match from.status, target.status with
+      | `MovedOut (path', _, there), _ ->
+          at (root, path') there @ (if rename then inside path' else here ())
+      | `MovedIn (path', _, there), _ ->
+          here () @ (if rename then [] else at (root, path') there)
+      | _, `MovedOut (path', there, _) ->
+          if rename then inside path else at (root, path') there
+      | _, `MovedIn (path', there, _) ->
+          if rename then [] else here () @ at (root, path') there
+      | (`Unchanged | `PropsChanged), (`Unchanged | `PropsChanged) -> []
+      | _ -> here ()
+
 let transportItem reconItem id showMergeFn =
   let (root1,root2) = Globals.roots() in
   propagate root1 root2 reconItem id showMergeFn
@@ -413,6 +447,7 @@ let lastLogStart = ref 0.
 
 let logStart () =
   Abort.reset ();
+  Discard.start ();
   let t = Unix.gettimeofday () in
   lastLogStart := t;
   let tm = Util.localtime t in

@@ -150,6 +150,10 @@ let finishCopy copyInfo =
 
 (* ------------------------------------------------------------ *)
 
+(* [arch] describes what is there now *)
+let placeOf fspath localPath arch =
+  Discard.place fspath (Path.makeGlobal localPath) (snd (Update.archiveSize arch))
+
 let deleteLocal (fspathTo, (pathTo, ui, notDefault)) =
   debug (fun () ->
      Util.msg "deleteLocal [%s] (None, %s)\n"
@@ -160,7 +164,16 @@ let deleteLocal (fspathTo, (pathTo, ui, notDefault)) =
   (* (There is an unavoidable race condition here.) *)
   let prevArch = Update.checkNoUpdates fspathTo localPathTo ui in
   ignore (finishCopy copyInfo);
-  Stasher.backup fspathTo localPathTo `AndRemove prevArch;
+  begin match placeOf fspathTo localPathTo prevArch with
+  | `Permanent ->
+      Stasher.backup fspathTo localPathTo `AndRemove prevArch;
+      Discard.deletedPermanently ()
+  | (`Bin | `Folder) as where ->
+      Stasher.backup fspathTo localPathTo `ByCopying prevArch;
+      let (workingDir, realPath) = Fspath.findWorkingDir fspathTo localPathTo in
+      ignore (Discard.away fspathTo localPathTo where
+        (Fspath.concat workingDir realPath))
+  end;
   (* Archive update must be done last *)
   Update.replaceArchiveLocal fspathTo localPathTo Update.NoArchive;
   Lwt.return ()
@@ -402,6 +415,16 @@ let performRename fspathTo localPathTo (workingDirFrom, pathFrom)
               (filetypeTo = `SYMLINK &&
               (Os.readLink target Path.empty).directory = Some true))
         | _                       -> true (* Safe default *) in
+      let place =
+        if filetypeTo = `ABSENT then `Permanent
+        else placeOf fspathTo localPathTo prevArch in
+      match place with
+      | (`Bin | `Folder) as where ->
+          Stasher.backup fspathTo localPathTo `ByCopying prevArch;
+          Discard.replace fspathTo localPathTo where ~source ~target (fun () ->
+            Os.rename "renameLocal(4)" ?exdev source Path.empty target Path.empty)
+      | `Permanent ->
+      if filetypeTo <> `ABSENT then Discard.deletedPermanently ();
       if moveFirst then begin
         let exception Move_exdev in
         debug (fun() -> Util.msg "rename: moveFirst=true\n");

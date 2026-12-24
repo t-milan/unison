@@ -105,6 +105,16 @@ Changing the folders or settings of a job doesn't change the saved job. Until yo
 - After changing folders, mode or scan rules, compare again. Saving the current configuration keeps your review open. Cancel an unexpected bulk deletion and verify the paths, mounted drives and selected mode.
 - After Sync the list shows the previous comparison with read-only outcomes. **Not done** means the action never started or was cancelled halfway. **Not confirmed** means the sync stopped without reporting an outcome for it. Check both folders and press **F5** before retrying. A partial or cancelled sync may already have changed files.
 
+### Deleted and replaced files
+
+Files and folders that Sync deletes, and the old versions of files that it replaces, go to the Recycle Bin of their drive. Restore them there as usual. **Last sync** says how many there are and has a button that opens the bin. To delete permanently instead, turn off **Move deleted and replaced files to the Recycle Bin** under **Synchronization** (F8).
+
+- This is a safety net, not a backup. Windows removes the oldest items when the bin is full, and until then they take up space on the drive.
+- In a mirror job, put a file back on the side the job copies from. On the other side, the next sync removes it again.
+- Network drives and most USB sticks have no Recycle Bin, and it doesn't take very large items. The plan then shows **deleted permanently**. To keep these files, choose a folder for them under the same setting. It must exist outside the folders you synchronize. Each sync gets a subfolder with its date and time. The app never empties it.
+- If a file can't be moved to the Recycle Bin, for example because it is open, it stays in place and the action fails.
+- Moving a file to the bin takes about 0.03 seconds. That adds up if a sync replaces thousands of files. A deleted folder counts as one.
+
 ### After a sync
 
 **Last sync** at the bottom right, also in the **View** menu, shows how the last sync ended. For each folder pair it counts the actions that were completed, failed, skipped or not done. Problems are grouped by cause with advice on what to do. Point at a path to read the engine's own message. **Copy report** copies everything, including your folder and file names. Remove private names before you post it.

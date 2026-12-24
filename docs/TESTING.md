@@ -395,6 +395,19 @@ Working tree based on `457bf7e5` with VeloUI at `c8ee1c0`. The bundled engine ma
 - The real presenter, view and engine synchronized 4,000 small files and four 300 MB files offscreen in disposable folders, with a pause after 2.5 seconds. Item counts stood still during the pause. All files arrived with the right sizes. The run also led to a faster reaction of the estimate to a slowing drive.
 - Not checked: the window on a real display, minimizing, displays at different scales, screen readers, slow drives and network shares, and a pause long enough for a remote connection to time out.
 
+### Recycle Bin
+
+Working tree based on `71e90ad5`, December 24, 2026, on NVMe with NTFS. The engine is SHA-256 prefix `a25dede1` and the bundled copy matches.
+
+- `test_recycle_bin` in [ipc_tests.ml](../test/ipc_tests.ml) uses the real Recycle Bin and then removes only its own entries. Run it alone by adding `recycle` after the engine's path. It covers deletions, replacements, type changes, read-only files, ignored files inside a deleted folder, both directions, a renamed folder with changes, files in use, sparse files over the bin's limit, the chosen folder's checks and an interrupted replacement. Each case compares the review's counts with the result.
+- [Unit tests](../test/unit_tests.ml) cover the chosen folder, undoing a failed replacement and finishing an interrupted one.
+- Outside the repository, the engine was killed 24 times at random moments while it replaced 24 files. Every old version was in place or in the bin. Four times a file was missing, and the next scan finished the replacement. There were no conflicts or leftover files.
+- A replica reached through `\\localhost\C$` kept a file and a folder in a chosen folder on the drive letter, by copying. The first version failed for the folder, because Windows doesn't rename across the two.
+- A 53 GB sparse file was moved to the chosen folder. Before, Sync read all of it to check that it hadn't changed, as it does for any deletion.
+- The real window and engine ran offscreen at 100% scale with a renamed folder, changes and deletions. The settings, plan and report were checked by eye.
+
+Not checked: hard drives, FAT32, exFAT, USB sticks, real network shares, a full bin, and other display scales. The button that opens the Recycle Bin wasn't clicked.
+
 ### Renames and moves
 
 `test_moves` in [ipc_tests.ml](../test/ipc_tests.ml) runs each case with Automatic, Time and size and File content:

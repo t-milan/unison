@@ -544,6 +544,252 @@ let test_compare_methods c tmp =
      ["time_shift", Json.string "1\nroot = x"]; ["compare_by", Json.string "size"]];
   ignore (ok "delete_profile" ["name", Json.string "method"])
 
+(* The bin's entries for items that were below [tmp]: original path, place in
+   the bin and description file. Others belong to the user. *)
+let recycled_from tmp =
+  let marker = String.lowercase_ascii (Filename.basename tmp) in
+  let contains s sub =
+    let n = String.length sub in
+    let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
+    at 0 in
+  let bin = String.sub tmp 0 2 ^ "\\$Recycle.Bin" in
+  (* Sys.readdir aborts OCaml 5.5 on another user's folder there *)
+  let list d = match Unix.opendir d with
+    | exception Unix.Unix_error _ -> []
+    | h -> Fun.protect ~finally:(fun () -> Unix.closedir h) (fun () ->
+        let rec go l = match Unix.readdir h with
+          | "." | ".." -> go l | n -> go (n :: l) | exception End_of_file -> l
+          (* A name of the user's that isn't valid Unicode *)
+          | exception Sys_error _ -> go l in
+        go []) in
+  List.concat_map (fun user ->
+    let dir = Filename.concat bin user in
+    List.filter_map (fun name ->
+      if String.length name < 3 || String.sub name 0 2 <> "$I" then None else
+      let info = Filename.concat dir name in
+      match read_text info with
+      | exception Sys_error _ -> None
+      | text ->
+          (* UTF-16 after a 28-byte header. The test's names are ASCII. *)
+          let path = String.concat "" (List.filter_map (fun i ->
+            let c = text.[28 + 2 * i] in
+            if c = '\000' then None else Some (String.make 1 c))
+            (List.init (max 0 ((String.length text - 28) / 2)) Fun.id)) in
+          if contains (String.lowercase_ascii path) marker then
+            Some (path, Filename.concat dir ("$R" ^ String.sub name 2 (String.length name - 2)), info)
+          else None) (list dir)) (list bin)
+
+let empty_test_bin tmp =
+  List.iter (fun (_, item, info) ->
+    if Sys.file_exists item then Unix.chmod item 0o666;
+    rm_rf item; Sys.remove info) (recycled_from tmp)
+
+let test_recycle_bin c tmp unison_dir =
+  let (/) = Filename.concat in
+  let call name args = call_with_prompt_handler c name (Json.Object args) in
+  let ok name args = expect_ok ("recycle " ^ name) (call name args) in
+  let put path text = write_text path text; Unix.utimes path 1_600_000_000. 1_600_000_000. in
+  let count = ref 0 in
+  let pair () =
+    incr count;
+    let dir side = let p = tmp / Printf.sprintf "bin%d_%s" !count side in Unix.mkdir p 0o700; p in
+    let left = dir "left" in
+    (* Emptying a folder would ask first *)
+    put (left / "stay") "stay";
+    left, dir "right" in
+  let scanned = ref Json.Null in
+  let on = "recyclebin = true" in
+  let open_ prefs (left, right) =
+    call "open_profile" ["root1", Json.string left; "root2", Json.string right;
+      "prefs", Json.Array (List.map Json.string ("times = true" :: prefs))] in
+  let scan prefs roots =
+    ignore (expect_ok "recycle open" (open_ prefs roots));
+    scanned := ok "scan" [];
+    match Json.member "items" !scanned with Some (Json.Array l) -> l | _ -> [] in
+  let text name item = match Json.member name item with Some (Json.String s) -> s | _ -> "" in
+  let number name v = match Json.member name v with Some (Json.Int n) -> Int64.to_int n | _ -> 0 in
+  let discards ?(dir = "left_to_right") item =
+    match Option.bind (Json.member "discards" item) (Json.member dir) with
+    | Some d -> number "bin" d, number "folder" d, number "permanent" d
+    | None -> 0, 0, 0 in
+  let review items = List.sort compare (List.map (fun i -> text "path" i, discards i) items) in
+  (* Recycled, kept in the folder, and the errors *)
+  let sync () =
+    let r = ok "sync" [] in
+    number "recycled" r, number "kept_in_folder" r,
+    match Json.member "failed" r with
+    | Some (Json.Array l) -> List.map (text "error") l | _ -> [] in
+  let mentions sub s =
+    let n = String.length sub in
+    let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in at 0 in
+  let settle roots = ignore (scan [on] roots); ignore (sync ()) in
+  let from_bin path =
+    let same (p, _, _) = Filename.basename p = Filename.basename path
+      && Filename.basename (Filename.dirname p) = Filename.basename (Filename.dirname path) in
+    List.filter same (recycled_from tmp) in
+  let kept path = match from_bin path with [_, item, _] -> Some item | _ -> None in
+
+  (* Portable: the setting is stored, and changes nothing elsewhere *)
+  let save extra = call "save_profile" (["name", Json.string "bin"; "root1", Json.string tmp;
+    "root2", Json.string (tmp / "x"); "overwrite", Json.bool true] @ extra) in
+  let saved extra = ignore (expect_ok "save" (save extra));
+    match Json.member "profiles" (ok "list_profiles" []) with
+    | Some (Json.Array l) -> List.find (fun p -> text "name" p = "bin") l | _ -> Json.Null in
+  check "recycle bin: not decided in old jobs"
+    (Json.member "recycle_bin" (saved []) = Some Json.Null);
+  let p = saved ["recycle_bin", Json.bool true; "recycle_folder", Json.string "D:\\Old files"] in
+  check "recycle bin: setting is stored" (Json.member "recycle_bin" p = Some (Json.Bool true)
+    && text "recycle_folder" p = "D:\\Old files" && Json.member "gui_compatible" p = Some (Json.Bool true));
+  check "recycle bin: off is stored"
+    (Json.member "recycle_bin" (saved ["recycle_bin", Json.bool false]) = Some (Json.Bool false));
+  ignore (ok "delete_profile" ["name", Json.string "bin"]);
+
+  let (left, right) as roots = pair () in
+  put (left / "f") "old"; settle roots;
+  Sys.remove (left / "f");
+  let items = scan [] roots in
+  check "recycle bin: off by default" (List.for_all (fun i -> Json.member "discards" i = None) items);
+  let items = scan [on] roots in
+  let limit = Option.bind (Json.member "recycle_bins" !scanned) (Json.member "root2") in
+  match limit with
+  | None | Some Json.Null ->
+      check "recycle bin: deleted for good without one" (review items = ["f", (0, 0, 1)]
+        && sync () = (0, 0, []) && not (Sys.file_exists (right / "f")));
+      if Sys.win32 then print_endline "SKIP: no Recycle Bin for the temporary directory"
+  | Some limit ->
+  let limit = Option.get (Json.as_int64 limit) in
+  Fun.protect ~finally:(fun () -> empty_test_bin tmp) (fun () ->
+    check "recycle bin: deletion reviewed" (review items = ["f", (1, 0, 0)]);
+    check "recycle bin: deletion" (sync () = (1, 0, []) && not (Sys.file_exists (right / "f"))
+      && Option.map read_text (kept (right / "f")) = Some "old");
+    check "recycle bin: deletion settles" (scan [on] roots = []);
+
+    let (left, right) as roots = pair () in
+    List.iter (fun (n, t) -> put (left / n) t)
+      ["change", "before"; "turn", "file"; "ro", "read"; "page.htm", "page"];
+    List.iter (fun d -> Unix.mkdir (left / d) 0o700) ["dir"; "dir/sub"; "page_files"; "into"];
+    put (left / "dir/sub/x") "deep"; put (left / "page_files/i") "img"; put (left / "into/y") "inner";
+    settle roots;
+    put (right / "dir/note.skip") "ignored";
+    Unix.chmod (right / "ro") 0o444;
+    write_text (left / "change") "after!"; Sys.remove (left / "turn"); Unix.mkdir (left / "turn") 0o700;
+    put (left / "turn/z") "now a folder"; rm_rf (left / "ro"); Sys.remove (left / "page.htm");
+    rm_rf (left / "dir"); rm_rf (left / "into"); put (left / "into") "now a file";
+    put (left / "new") "new";
+    let prefs = [on; "ignore = Name *.skip"; "perms = 0"] in
+    check "recycle bin: mixed review" (review (scan prefs roots)
+      = ["change", (1, 0, 0); "dir", (1, 0, 0); "into", (1, 0, 0); "new", (0, 0, 0);
+         "page.htm", (1, 0, 0); "ro", (1, 0, 0); "turn", (1, 0, 0)]);
+    let r, _, errors = sync () in
+    List.iter prerr_endline errors;
+    check "recycle bin: mixed sync" (r = 6 && errors = []
+      && read_text (right / "change") = "after!" && read_text (right / "turn/z") = "now a folder"
+      && read_text (right / "into") = "now a file" && not (Sys.file_exists (right / "dir")));
+    let old name = kept (right / name) in
+    check "recycle bin: old versions" (Option.map read_text (old "change") = Some "before"
+      && Option.map read_text (old "turn") = Some "file"
+      && Option.map (fun d -> read_text (d / "y")) (old "into") = Some "inner"
+      && Option.map (fun d -> read_text (d / "sub/x") ^ read_text (d / "note.skip")) (old "dir")
+         = Some "deepignored");
+    check "recycle bin: companion folder stays" (Sys.file_exists (right / "page_files/i"));
+    check "recycle bin: mixed settles" (scan prefs roots = []);
+
+    (* The other side, and the opposite direction of the same item *)
+    write_text (right / "change") "from the right";
+    let items = scan prefs roots in
+    check "recycle bin: replacing on the left" (List.map (discards ~dir:"right_to_left") items = [1, 0, 0]);
+    check "recycle bin: replaced on the left" (sync () = (1, 0, [])
+      && Option.map read_text (kept (left / "change")) = Some "after!");
+
+    (* A rename with changes inside *)
+    let (left, right) as roots = pair () in
+    Unix.mkdir (left / "a") 0o700;
+    List.iter (fun n -> put (left / "a" / n) (n ^ n)) ["1"; "2"; "3"; "4"; "5"];
+    settle roots;
+    Sys.rename (left / "a") (left / "b");
+    write_text (left / "b/1") "edited"; Sys.remove (left / "b/2");
+    let prefs = [on; "moves-experimental = true"] in
+    check "recycle bin: rename reviewed" (review (scan prefs roots) = ["a", (2, 0, 0)]);
+    check "recycle bin: rename" (sync () = (2, 0, [])
+      && Option.map read_text (kept (right / "b/1")) = Some "11"
+      && Option.map read_text (kept (right / "b/2")) = Some "22"
+      && from_bin (right / "a") = [] && scan prefs roots = []);
+
+    (* In use: nothing may be lost, and a retry must work *)
+    let (left, right) as roots = pair () in
+    put (left / "gone") "gone"; put (left / "edit") "edit"; settle roots;
+    Sys.remove (left / "gone"); write_text (left / "edit") "newer";
+    ignore (scan [on] roots);
+    let busy = List.map (fun n -> Unix.openfile (right / n) [Unix.O_RDONLY] 0) ["gone"; "edit"] in
+    let r, _, errors = sync () in
+    List.iter Unix.close busy;
+    check "recycle bin: files in use" (r = 0 && List.length errors = 2
+      && List.for_all (mentions "open in another program") errors
+      && read_text (right / "gone") = "gone" && read_text (right / "edit") = "edit");
+    check "recycle bin: no record stays"
+      (not (Array.exists (String.starts_with ~prefix:"replacing.") (Sys.readdir unison_dir)));
+    check "recycle bin: retried" (List.length (scan [on] roots) = 2 && sync () = (2, 0, [])
+      && read_text (right / "edit") = "newer");
+
+    (* Too big. Sparse, and equal by time and size, so nothing is read. *)
+    let huge path =
+      put path "";
+      Sys.command (Printf.sprintf "fsutil sparse setflag %s >NUL 2>&1" (Filename.quote path)) = 0
+      && (Unix.LargeFile.truncate path (Int64.add limit (Int64.div limit 10L));
+          Unix.utimes path 1_600_000_000. 1_600_000_000.; true) in
+    let (left, right) as roots = pair () in
+    Unix.mkdir (left / "d") 0o700; put (left / "d/x") "x"; settle roots;
+    if List.for_all huge [left / "huge"; right / "huge"; right / "d/h.skip"]
+    then begin
+      let prefs = [on; "matchbytime = true"; "ignore = Name *.skip"] in
+      ignore (scan prefs roots);
+      Sys.remove (left / "huge"); rm_rf (left / "d");
+      check "recycle bin: too big reviewed"
+        (review (scan prefs roots) = ["d", (1, 0, 0); "huge", (0, 0, 1)]);
+      (* Deleting it would read all of it first *)
+      ignore (ok "set_direction" ["indices", Json.Array [Json.int 1]; "direction", Json.string "skip"]);
+      let r, _, errors = sync () in
+      check "recycle bin: ignored files make it too big" (r = 0 && List.length errors = 1
+        && List.for_all (mentions "too big") errors && Sys.file_exists (right / "d/h.skip")
+        && Sys.file_exists (right / "d/x"));
+      let keep = tmp / "keep" in
+      let into folder = ("recyclefolder = " ^ folder) :: prefs in
+      let refused prefs = ignore (expect_ok "open" (open_ prefs roots));
+        Json.member "error" (call "scan" []) <> None in
+      check "recycle bin: folder must exist" (refused (into keep));
+      check "recycle bin: folder must be outside" (refused (into (right / "d")) && refused (into tmp));
+      Unix.mkdir keep 0o700;
+      check "recycle bin: folder reviewed"
+        (review (scan (into keep) roots) = ["d", (1, 0, 0); "huge", (0, 1, 0)])
+    end else print_endline "SKIP: no sparse files";
+
+    (* The process ended after the old version was moved away *)
+    let (left, right) as roots = pair () in
+    put (left / "doc") "one"; settle roots;
+    write_text (left / "doc") "two!";
+    let staged = right / ".unison.doc.0123.unison.tmp" in
+    write_text staged "two!"; Unix.utimes staged 1_600_000_100. 1_600_000_100.;
+    let archives = Array.to_list (Sys.readdir unison_dir)
+      |> List.filter (String.starts_with ~prefix:"ar") in
+    let slash = String.map (function '\\' -> '/' | c -> c) in
+    let record time = Printf.sprintf "%S %S %S\n" (slash (right / "doc")) (slash staged)
+      (Printf.sprintf "file 4 %s" time) in
+    (* Only this pair's archive hashes matter. The others see no target gap
+       because their roots are never opened again. *)
+    let write time = List.iter (fun a -> write_text
+      (unison_dir / ("replacing." ^ String.sub a 2 (String.length a - 2))) (record time)) archives in
+    Sys.remove (right / "doc"); write "1600000999";
+    check "recycle bin: a changed copy isn't used"
+      (List.exists (fun i -> text "direction" i = "conflict") (scan [on] roots)
+       && not (Sys.file_exists (right / "doc")));
+    write "1600000100";
+    ignore (scan [on] roots);
+    check "recycle bin: interrupted replacement is finished"
+      (read_text (right / "doc") = "two!" && not (Sys.file_exists staged));
+    Array.iter (fun n -> if String.starts_with ~prefix:"replacing." n then Sys.remove (unison_dir / n))
+      (Sys.readdir unison_dir);
+    ignore (ok "close_profile" []))
+
 let test_moves c tmp =
   let ok method_name args =
     call_with_prompt_handler c method_name (Json.Object args) |> expect_ok ("move " ^ method_name) in
@@ -925,6 +1171,8 @@ let () =
     exit 2
   end;
   let unison_bin = Sys.argv.(1) in
+  (* A second argument runs only the Recycle Bin cases *)
+  let recycle_only = Array.length Sys.argv > 2 in
   let tmp = make_temp_dir "unison_ipc_test" in
   let unison_dir = Filename.concat tmp "unison_home" in
   let root1 = Filename.concat tmp "root1" in
@@ -935,6 +1183,13 @@ let () =
   Fun.protect
     ~finally:(fun () -> try rm_rf tmp with _ -> ())
     (fun () ->
+      if recycle_only then begin
+        let c = spawn_ipc unison_bin unison_dir in
+        test_recycle_bin c tmp unison_dir;
+        ignore (call_with_prompt_handler c "quit" (Json.Object []));
+        Printf.printf "Recycle Bin tests: %d passed, %d failed\n%!" !passed !failed;
+        exit (if !failed > 0 then 1 else 0)
+      end;
       test_archive_recovery unison_bin tmp;
       let c = spawn_ipc unison_bin unison_dir in
 
@@ -1660,6 +1915,7 @@ let () =
       test_refused_folder c tmp;
       test_compare_methods c tmp;
       test_moves c tmp;
+      test_recycle_bin c tmp unison_dir;
       test_pause c tmp;
       ignore
         (call_with_prompt_handler c "quit" (Json.Object []) |> expect_ok "quit");
