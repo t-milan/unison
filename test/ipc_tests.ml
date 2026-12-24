@@ -860,7 +860,9 @@ let test_list_folder c tmp =
   check "deleted folder is listed completely" (same ~limit:400 a right "a" && same ~limit:40 b right "b");
   check "changed folder is listed with its unchanged contents" (same ~limit:9 cc right "c");
   let l, total = page (list b "") in
-  check "names are in the engine's order" (List.map (text "name") l = ["sub0"; "sub1"; "Sub2"] && total = 3);
+  check "names are in the engine's order" (* Case counts on Linux *)
+    (List.map (text "name") l = (if Sys.win32 then ["sub0"; "sub1"; "Sub2"] else ["Sub2"; "sub0"; "sub1"])
+     && total = 3);
   let l, total = page (list a "") in
   check "a page has 1,000 entries by default" (List.length l = 1000 && total = 1100);
   check "a page past the end is empty" (page (list a "" ~more:["offset", Json.int 1100]) = ([], 1100));
