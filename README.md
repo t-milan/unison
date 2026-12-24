@@ -2,12 +2,12 @@
 
 veloUnison is a Windows-first file synchronizer forked from [Unison 2.54.0](https://github.com/bcpierce00/unison). It compares two folders, shows what changed on each side and lets you review what will be copied, replaced or deleted. The Windows desktop app uses VeloUI. A shared OCaml engine also provides the text interface and remote server on Windows and Linux.
 
-**Development build.** The engine still reports `2.54.0-fork`. The next milestone is a portable Windows preview for folders on locally attached SSDs and hard drives. Faster repeat comparisons and responsive review of large file lists come first. See the [roadmap](docs/ROADMAP.md) for current work and release criteria.
+**Early preview.** [Download veloUnison 0.1.0-preview.1](https://github.com/t-milan/unison/releases/tag/v0.1.0-preview.1) as a portable zip for 64-bit Windows. It is meant for folders on locally attached SSDs and hard drives. The programs aren't signed yet, so Windows may warn about an unknown publisher. The engine still reports `2.54.0-fork`. See the [roadmap](docs/ROADMAP.md) for current work and release criteria.
 
 ## Try it with disposable folders
 
-1. [Build the engine and desktop application](INSTALL.md) from a checkout with submodules.
-2. Start `gui/build/bin/unison-gui.exe`. Choose two test folders and keep **Two-way** selected.
+1. [Download the preview](https://github.com/t-milan/unison/releases/tag/v0.1.0-preview.1) and extract the whole zip, or [build it yourself](INSTALL.md) from a checkout with submodules.
+2. Start `unison-gui.exe` from the extracted folder, or from `gui/build/bin` in your own build. Choose two test folders and keep **Two-way** selected.
 3. Click **Compare** and review the arrows, conflicts and proposed deletions. **Synchronize** applies the selected operations. Compare again to verify the result.
 
 Read the [user guide](docs/USER_GUIDE.md) for filters, saved jobs, other sync modes and recovery.
